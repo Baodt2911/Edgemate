@@ -83,6 +83,18 @@ fn hide_now(app: &AppHandle) {
     let _ = win.hide();
 }
 
+/// Give the dock keyboard focus (called when the user clicks into it: Muffin does not focus
+/// DOCK-type windows on click by itself).
+#[tauri::command]
+pub fn focus_dock(app: AppHandle) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = h.get_webview_window(DOCK) {
+            crate::dock::focus(&win);
+        }
+    });
+}
+
 #[tauri::command]
 pub fn hide_dock(app: AppHandle) {
     hide(&app);

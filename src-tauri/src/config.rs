@@ -39,7 +39,8 @@ impl Default for AppConfig {
     fn default() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         Self {
-            hotkey_toggle: "Super+A".into(),
+            // Super is taken by the Cinnamon menu on Linux; Ctrl+Alt+A works everywhere.
+            hotkey_toggle: "Ctrl+Alt+A".into(),
             dock_width: WIDTH_DEFAULT,
             language: Language::System,
             default_agent: AgentKind::Agy,
@@ -75,7 +76,7 @@ mod tests {
     #[test]
     fn default_values() {
         let c = AppConfig::default();
-        assert_eq!(c.hotkey_toggle, "Super+A");
+        assert_eq!(c.hotkey_toggle, "Ctrl+Alt+A");
         assert_eq!(c.dock_width, 420);
         assert_eq!(c.language, Language::System);
         assert_eq!(c.default_agent, AgentKind::Agy);

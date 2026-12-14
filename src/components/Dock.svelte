@@ -55,8 +55,11 @@
       api.hideDock().catch((err) => showToast(String(err)));
     };
     window.addEventListener("keydown", esc);
+    // Clicking into the dock must give it the keyboard (the WM will not do it for a dock window).
+    const grabFocus = () => { if (!document.hasFocus()) api.focusDock().catch(() => {}); };
+    window.addEventListener("pointerdown", grabFocus, true);
     const glassTimer = setInterval(() => { if (document.visibilityState === "visible") refreshGlass(); }, 20000);
-    return () => { clearInterval(glassTimer); window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
+    return () => { clearInterval(glassTimer); window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
   });
 
   function newChat() {
@@ -85,7 +88,7 @@
     const f = await api.pickFolder().catch(() => null);
     if (f && canChangeFolder(chat)) folder = f;
   }
-  function openSettings() { menuOpen = false; showToast(t("settingsSoon", lang, { hotkey: cfg?.hotkey_toggle ?? "Super+A" })); }
+  function openSettings() { menuOpen = false; showToast(t("settingsSoon", lang, { hotkey: cfg?.hotkey_toggle ?? "Ctrl+Alt+A" })); }
   async function copyHint(h: string) {
     try { await navigator.clipboard.writeText(h); showToast(t("copied", lang), 1200); } catch { showToast(t("copyFailed", lang), 2000); }
   }
@@ -103,7 +106,7 @@
       </button>
       {#if menuOpen}
         <div class="menu" role="menu">
-          <button type="button" role="menuitem" onclick={() => { menuOpen = false; api.hideDock(); }}>{t("hideDock", lang)} <small>{cfg?.hotkey_toggle ?? "Super+A"}</small></button>
+          <button type="button" role="menuitem" onclick={() => { menuOpen = false; api.hideDock(); }}>{t("hideDock", lang)} <small>{cfg?.hotkey_toggle ?? "Ctrl+Alt+A"}</small></button>
           <button type="button" role="menuitem" onclick={openSettings}>{t("settings", lang)}</button>
           <button type="button" role="menuitem" onclick={() => api.quitApp()}>{t("quit", lang)}</button>
         </div>

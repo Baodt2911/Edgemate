@@ -109,6 +109,15 @@ pub fn prepare(win: &WebviewWindow) {
     let _ = win;
 }
 
+/// Ask the WM for keyboard focus on the dock.
+pub fn focus(win: &WebviewWindow) {
+    #[cfg(target_os = "linux")]
+    if let Some(id) = x11::xid(win) {
+        let _ = x11::activate(id);
+    }
+    let _ = win.set_focus();
+}
+
 pub fn before_show(app: &AppHandle, win: &WebviewWindow) {
     let _ = show(app, win);
 }
