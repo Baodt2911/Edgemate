@@ -24,7 +24,7 @@ Mã nguồn mở (MIT), cài được trên Linux, Windows, macOS; mỗi ngườ
 - Icon ở tray / menu bar; menu: Hiện/Ẩn, Cài đặt, Thoát. Cài đặt là popup nhỏ.
 - Agent: Claude Code, Codex, Antigravity (agy); người dùng thêm được agent ACP khác bằng cấu hình (lệnh + tham số).
 - Hiển thị markdown + code block có nút copy; streaming câu trả lời; nút dừng.
-- **Chọn model và mức suy nghĩ** ở ô nhập: chip "model · mức" mở popover gồm tab agent, danh sách model (đọc lúc chạy từ CLI: `claude --model` alias, `codex app-server` model list, `agy models`), và thanh chọn mức suy nghĩ theo những mức CLI đó hỗ trợ.
+- **Chọn model và mức suy nghĩ** ở ô nhập: chip "model · mức" mở popover gồm tab agent, danh sách model (chỉ tên model, không mô tả) (đọc lúc chạy từ CLI: `claude --model` alias, `codex app-server` model list, `agy models`), và thanh chọn mức suy nghĩ theo những mức CLI đó hỗ trợ.
 - **Hai vòng tròn ở hàng dưới ô nhập** (cạnh nút gửi), số % nằm giữa vòng; vàng ≥70%, đỏ ≥85%:
   - **Context**: token đã dùng / cửa sổ context của model trong hội thoại hiện tại. Bấm → chi tiết: x / y token, còn lại, thanh chia phần (hệ thống + công cụ, CLAUDE.md/AGENTS.md/skill/MCP, hội thoại), ghi chú agent tự nén, nút Hội thoại mới. Nguồn: Claude `usage` trong stream-json, Codex `thread/tokenUsage/updated`, agy nếu ACP báo.
   - **Quota**: khung đang gần hết nhất của agent đang chọn. Bấm → chi tiết kiểu T3 Code: mỗi khung (5 giờ, tuần, tuần theo model…) một dòng gồm tên khung, thanh % đã dùng, thời gian tới lúc đặt lại (giữ đơn giản, không hiện nhịp tiêu thụ); dưới cùng là tóm tắt hai agent còn lại.
