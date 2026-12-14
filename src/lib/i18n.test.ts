@@ -17,3 +17,11 @@ test("t has both languages for every key", () => {
 test("t fills variables", () => {
   expect(t("newChatWith", "en", { agent: "Codex" })).toContain("Codex");
 });
+
+import { noticeText as nt } from "./i18n";
+import { it as it2, expect as ex2 } from "vitest";
+it2("switch and moved notices have their own text", () => {
+  ex2(nt("switched:claude", "vi", (a) => (a === "claude" ? "Claude" : a))).toBe("Đã chuyển sang Claude");
+  ex2(nt("switched:codex", "en", () => "Codex")).toBe("Switched to Codex");
+  ex2(nt("context_moved", "en")).toContain("new session");
+});

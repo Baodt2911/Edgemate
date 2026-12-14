@@ -20,13 +20,15 @@ export const hotkeyError = () => invoke<string | null>("hotkey_error");
 export const glassBackground = () => invoke<string | null>("glass_background");
 
 export interface SendOptions {
+  /** The text with its image markers, kept for the transcript (the agent gets `text`). */
+  raw?: string;
   images?: string[];
   skills?: { name: string; path: string }[];
   model?: string | null;
   effort?: string | null;
 }
 export const sendPrompt = (convId: string, agent: AgentKind, text: string, cwd: string | null, opts: SendOptions = {}) =>
-  invoke<number>("send_prompt", { convId, agent, text, cwd, images: opts.images ?? [], skills: opts.skills ?? [], model: opts.model ?? null, effort: opts.effort ?? null });
+  invoke<number>("send_prompt", { convId, agent, text, raw: opts.raw ?? null, cwd, images: opts.images ?? [], skills: opts.skills ?? [], model: opts.model ?? null, effort: opts.effort ?? null });
 export type CatalogStatus = "ready" | "loading" | "not_found" | "signed_out" | "failed";
 export interface ModelInfo { id: string; name: string; efforts: string[]; default_effort: string | null; is_default: boolean; images: boolean }
 export interface CommandInfo { name: string; description: string }
@@ -63,3 +65,34 @@ export const onDockShown = (f: () => void): Promise<UnlistenFn> => listen("dock-
 export const onOpenSettings = (f: () => void): Promise<UnlistenFn> => listen("open-settings", () => f());
 export const onHotkeyError = (f: (message: string) => void): Promise<UnlistenFn> =>
   listen<{ message: string }>("hotkey-error", (e) => f(e.payload.message));
+
+// ---- conversation history (plan 3)
+export interface ConvChoice { agent: AgentKind; model: string | null; effort: string | null }
+export interface ConvSummary { id: string; title: string; updated_at: number; agent: AgentKind; running: boolean; unread: boolean }
+export type MsgStatus = "done" | "running" | "interrupted" | "error";
+export interface StoredMessage {
+  seq: number;
+  role: "user" | "assistant" | "notice";
+  text: string;
+  agent: AgentKind | null;
+  model: string | null;
+  status: MsgStatus;
+  images: string[];
+  tools: { kind: import("./activity").ToolKind }[];
+}
+export interface Conversation { id: string; folder: string; choice: ConvChoice; messages: StoredMessage[] }
+export const listConversations = (query: string, offset: number, limit: number) => invoke<ConvSummary[]>("list_conversations", { query, offset, limit });
+export const loadConversation = (id: string) => invoke<Conversation | null>("load_conversation", { id });
+/** The dock now shows `id` (null: a new chat); its finished replies count as seen. */
+export const openConversation = (id: string | null) => invoke<void>("open_conversation", { id });
+/** Switch the conversation to another agent; refused with "busy" while it replies. */
+export const switchAgent = (id: string, choice: ConvChoice) => invoke<void>("switch_agent", { id, choice });
+export const setChoice = (id: string, choice: ConvChoice) => invoke<void>("set_choice", { id, choice });
+export const deleteConversation = (id: string) => invoke<void>("delete_conversation", { id });
+export const deleteAllConversations = () => invoke<void>("delete_all_conversations");
+/** A saved image of a conversation as a data URL. */
+export const imageData = (path: string) => invoke<string>("image_data", { path });
+export const onConversationUpdated = (f: (s: ConvSummary) => void): Promise<UnlistenFn> => listen<ConvSummary>("conversation-updated", (e) => f(e.payload));
+/** A conversation was deleted ("*": all of them). */
+export const onConversationDeleted = (f: (id: string) => void): Promise<UnlistenFn> => listen<string>("conversation-deleted", (e) => f(e.payload));
+

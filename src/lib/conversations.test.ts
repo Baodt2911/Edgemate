@@ -1,0 +1,49 @@
+import { describe, it, expect } from "vitest";
+import { upsertSummary, removeSummary, createDrafts, relativeTime } from "./conversations";
+import type { ConvSummary } from "./api";
+
+const s = (id: string, updated_at: number, extra: Partial<ConvSummary> = {}): ConvSummary => ({ id, title: id, updated_at, agent: "codex", running: false, unread: false, ...extra });
+
+describe("conversation list", () => {
+  it("upsert keeps newest first and replaces an entry", () => {
+    let l = upsertSummary([], s("a", 1));
+    l = upsertSummary(l, s("b", 3));
+    l = upsertSummary(l, s("c", 2));
+    expect(l.map((x) => x.id)).toEqual(["b", "c", "a"]);
+    l = upsertSummary(l, s("a", 5, { running: true }));
+    expect(l.map((x) => x.id)).toEqual(["a", "b", "c"]);
+    expect(l[0].running).toBe(true);
+    expect(l.length).toBe(3);
+  });
+  it("remove takes one entry, or all with *", () => {
+    const l = [s("a", 2), s("b", 1)];
+    expect(removeSummary(l, "a").map((x) => x.id)).toEqual(["b"]);
+    expect(removeSummary(l, "*")).toEqual([]);
+  });
+});
+
+describe("drafts", () => {
+  it("drafts are per conversation", () => {
+    const d = createDrafts();
+    d.set("c1", { text: "one", atts: [] });
+    d.set("c2", { text: "two", atts: [] });
+    expect(d.get("c1").text).toBe("one");
+    expect(d.get("c2").text).toBe("two");
+    expect(d.get("c3")).toEqual({ text: "", atts: [] });
+    d.set("c1", { text: "", atts: [] });
+    expect(d.get("c1").text).toBe("");
+  });
+});
+
+describe("relative time", () => {
+  const now = Date.UTC(2026, 11, 14, 12, 0, 0);
+  it("vi and en", () => {
+    expect(relativeTime(now - 20_000, now, "vi")).toBe("vừa xong");
+    expect(relativeTime(now - 5 * 60_000, now, "vi")).toBe("5 phút");
+    expect(relativeTime(now - 3 * 3600_000, now, "en")).toBe("3 h");
+    expect(relativeTime(now - 26 * 3600_000, now, "vi")).toBe("hôm qua");
+    expect(relativeTime(now - 26 * 3600_000, now, "en")).toBe("yesterday");
+    expect(relativeTime(now - 4 * 86400_000, now, "en")).toBe("4 d");
+    expect(relativeTime(now - 40 * 86400_000, now, "vi")).toMatch(/\d/);
+  });
+});

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { applyEvent, canChangeFolder, canStartNewChat, createChat, revertLastTurn, userMessage } from "./chatStore";
+import { applyEvent, canChangeFolder, canStartNewChat, createChat, revertLastTurn, userMessage, chatFromStored } from "./chatStore";
 import { summarizeActivity } from "./activity";
 
 const d = (text: string) => ({ type: "text_delta", conv_id: "c1", text }) as const;
@@ -77,4 +77,28 @@ test("a refused turn can keep the user's text when it cannot go back to the comp
   const s = revertLastTurn(userMessage(createChat("c1"), "hi"), true);
   expect(s.messages.map((m) => [m.role, m.text])).toEqual([["user", "hi"]]);
   expect(s.running).toBe(false);
+});
+
+test("a stored conversation becomes the chat state", () => {
+  const s = chatFromStored({
+    id: "c9",
+    folder: "/w",
+    choice: { agent: "claude", model: "opus", effort: null },
+    messages: [
+      { seq: 1, role: "user", text: "look", agent: null, model: null, status: "done", images: ["/d/a.png"], tools: [] },
+      { seq: 2, role: "assistant", text: "partial", agent: "codex", model: "gpt", status: "interrupted", images: [], tools: [{ kind: "command" }] },
+      { seq: 3, role: "notice", text: "switched:claude", agent: "claude", model: null, status: "done", images: [], tools: [] },
+    ],
+  });
+  expect(s.convId).toBe("c9");
+  expect(s.running).toBe(false);
+  expect(s.messages[0]).toMatchObject({ role: "user", text: "look", imagePaths: ["/d/a.png"], images: [] });
+  expect(s.messages[1]).toMatchObject({ role: "assistant", text: "partial", agent: "codex", model: "gpt", status: "interrupted" });
+  expect(s.messages[1].tools).toEqual([{ kind: "command", title: "" }]);
+  expect(s.messages[2]).toMatchObject({ role: "notice", text: "switched:claude" });
+});
+
+test("the answer of a new turn carries the agent and model that give it", () => {
+  const s = userMessage(createChat("c1"), "hi", [], { agent: "codex", model: "gpt" });
+  expect(s.messages[1]).toMatchObject({ role: "assistant", agent: "codex", model: "gpt" });
 });

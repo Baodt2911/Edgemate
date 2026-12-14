@@ -55,11 +55,28 @@ const MESSAGES = {
   imageUnsupported: { vi: "Chỉ nhận ảnh PNG, JPEG, GIF hoặc WebP.", en: "Only PNG, JPEG, GIF or WebP images can be attached." },
   tooManyImages: { vi: "Mỗi tin nhắn tối đa 10 ảnh.", en: "Up to 10 images per message." },
   notice_images_unsupported: { vi: "Agent này không nhận ảnh. Tin nhắn chưa được gửi.", en: "This agent doesn't accept images. The message was not sent." },
+  notice_switched: { vi: "Đã chuyển sang {agent}", en: "Switched to {agent}" },
+  notice_context_moved: { vi: "Agent không còn nhớ phiên cũ: đã mở phiên mới và chuyển lại phần chat trước.", en: "The agent no longer had the old session: a new session was started with the earlier chat." },
+  history: { vi: "Lịch sử hội thoại", en: "Chat history" },
+  searchHistory: { vi: "Tìm trong hội thoại…", en: "Search chats…" },
+  deleteChat: { vi: "Xoá hội thoại", en: "Delete chat" },
+  deleteAll: { vi: "Xoá tất cả", en: "Delete all" },
+  deleteAllConfirm: { vi: "Xoá tất cả hội thoại và ảnh của chúng? Không hoàn tác được.", en: "Delete every chat and its images? This cannot be undone." },
+  deleteConfirm: { vi: "Xoá hội thoại này?", en: "Delete this chat?" },
+  noChats: { vi: "Chưa có hội thoại nào.", en: "No chats yet." },
+  noMatches: { vi: "Không tìm thấy hội thoại nào.", en: "No chats match." },
+  interrupted: { vi: "Câu trả lời bị ngắt (app đã đóng).", en: "The reply was cut off (the app closed)." },
+  answerFailed: { vi: "Câu trả lời dừng vì lỗi.", en: "The reply stopped with an error." },
+  err_limit: { vi: "Đang có 4 câu trả lời chạy. Chờ một cái xong rồi gửi lại.", en: "Four replies are running. Wait for one to finish, then send again." },
+  running: { vi: "Đang trả lời", en: "Replying" },
+  unreadReply: { vi: "Có trả lời mới", en: "New reply" },
   notice_effort_next_chat: { vi: "Mức suy nghĩ mới sẽ áp dụng từ hội thoại sau.", en: "The new thinking level applies from the next chat." },
 } as const;
 
 /** Text for a notice code (unknown codes fall back to the restart notice). */
-export function noticeText(code: string, lang: Lang): string {
+export function noticeText(code: string, lang: Lang, agentName: (agent: string) => string = (a) => a): string {
+  if (code.startsWith("switched:")) return t("notice_switched", lang, { agent: agentName(code.slice("switched:".length)) });
+  if (code === "context_moved") return t("notice_context_moved", lang);
   if (code === "images_unsupported") return t("notice_images_unsupported", lang);
   if (code === "effort_next_chat") return t("notice_effort_next_chat", lang);
   return t("contextLost", lang);

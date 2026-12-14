@@ -1,4 +1,5 @@
 import type { ToolKind } from "./activity";
+import type { AgentKind, Conversation, MsgStatus } from "./api";
 
 export type ErrorCode = "not_found" | "auth_required" | "start_timeout" | "start_failed" | "crashed" | "request_failed" | "session_lost" | "busy";
 
@@ -15,6 +16,13 @@ export interface Msg {
   tools: { kind: ToolKind; title: string }[];
   /** Image URLs of a user message, in [Image #n] order. */
   images?: string[];
+  /** Saved image files of a reopened message (their URLs are loaded when shown). */
+  imagePaths?: string[];
+  /** Who answered (assistant messages). */
+  agent?: AgentKind | null;
+  model?: string | null;
+  /** How a saved answer ended (interrupted: the app closed while it ran). */
+  status?: MsgStatus;
 }
 
 export interface ChatState {
@@ -38,13 +46,31 @@ export function canStartNewChat(s: ChatState): boolean {
   return !s.running;
 }
 
-/** Add the user's message and an empty assistant message that events will fill. */
-export function userMessage(s: ChatState, text: string, images: string[] = []): ChatState {
+/** Add the user's message and an empty assistant message (by `by`) that events will fill. */
+export function userMessage(s: ChatState, text: string, images: string[] = [], by: { agent: AgentKind; model: string | null } | null = null): ChatState {
   return {
     ...s,
     running: true,
     error: undefined,
-    messages: [...s.messages, { role: "user", text, tools: [], images }, { role: "assistant", text: "", tools: [] }],
+    messages: [...s.messages, { role: "user", text, tools: [], images }, { role: "assistant", text: "", tools: [], agent: by?.agent ?? null, model: by?.model ?? null }],
+  };
+}
+
+/** A conversation loaded from the history (not running: a live turn's events continue it). */
+export function chatFromStored(c: Conversation): ChatState {
+  return {
+    convId: c.id,
+    running: false,
+    messages: c.messages.map((m) => ({
+      role: m.role,
+      text: m.text,
+      tools: m.tools.map((t) => ({ kind: t.kind, title: "" })),
+      images: [],
+      imagePaths: m.images,
+      agent: m.agent,
+      model: m.model,
+      status: m.status,
+    })),
   };
 }
 
