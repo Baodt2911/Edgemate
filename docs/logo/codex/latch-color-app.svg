@@ -1,17 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
     <linearGradient id="pearl" x2=".4" y2="1">
-      <stop stop-color="#fff2d5"/><stop offset="1" stop-color="#f0ac80"/>
+      <stop stop-color="#30343a"/><stop offset="1" stop-color="#050608"/>
     </linearGradient>
     <linearGradient id="iron" x2=".8" y2="1">
-      <stop stop-color="#285c75"/><stop offset="1" stop-color="#182e4a"/>
+      <stop stop-color="#ffffff"/><stop offset="1" stop-color="#aeb8c0"/>
     </linearGradient>
     <radialGradient id="bead" cx=".32" cy=".2" r=".82">
-      <stop stop-color="#c9fff6"/><stop offset=".55" stop-color="#4ac7c2"/><stop offset="1" stop-color="#157d95"/>
+      <stop stop-color="#ffffff"/><stop offset=".55" stop-color="#d5dce2"/><stop offset="1" stop-color="#8f9ba5"/>
     </radialGradient>
+  <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".2"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
   </defs>
-  <rect x=".5" y=".5" width="63" height="63" rx="15" fill="url(#pearl)" stroke="#c97d6a"/>
+  <rect x=".5" y=".5" width="63" height="63" rx="15" fill="url(#pearl)" stroke="#555b62"/>
+  <path d="M1 29V15A14 14 0 0 1 15 1h34a14 14 0 0 1 14 14v7C43 18 25 30 1 29z" fill="url(#gloss)"/>
   <path fill="url(#iron)" d="M16 14q0-3 3-3h16a21 21 0 0 1 0 42H19q-3 0-3-3v-5q0-3 3-3h16a10 10 0 0 0 0-20H19q-3 0-3-3z"/>
-  <path fill="#fff2d5" opacity=".19" d="M24 11v11h-5q-3 0-3-3v-5q0-3 3-3zm0 31v11h-5q-3 0-3-3v-5q0-3 3-3z"/>
+  <path fill="#30343a" opacity=".19" d="M24 11v11h-5q-3 0-3-3v-5q0-3 3-3zm0 31v11h-5q-3 0-3-3v-5q0-3 3-3z"/>
   <circle cx="16" cy="32" r="7" fill="url(#bead)"/>
 </svg>

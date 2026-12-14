@@ -46,12 +46,12 @@
     ['Perch', 'A little bird looks inward from the right, keeping you company as you work.'],
     ['Pleat', 'Frosted panes fan out from the right like the dock opening on a keystroke.'],
     ['Latch', 'A sideways magnet catches a bead, just as the dock snaps to the right edge.'],
-    ['Perch Color', 'A bright sea-blue tile and warm wing give the companion a lively presence.'],
-    ['Pleat Color', 'Cool aqua glass catches the light as the dock opens.'],
-    ['Latch Color', 'A warm tile pairs with a deep blue latch and an aqua bead.']
+    ['Perch Glass', 'A silver bird rests on a glossy black tile.'],
+    ['Pleat Glass', 'Silver glass folds stand out against a reflective black tile.'],
+    ['Latch Glass', 'A silver latch and bead sit on a polished black tile.']
   ]
   for (const [index, [name, idea]] of directions.entries()) {
-    const file = name.toLowerCase().replace(' ', '-')
+    const file = name.toLowerCase().replace(' glass', '-color')
     const card = document.createElement('article')
     card.innerHTML = `
       <h2>${name}<span>0${index + 1}</span></h2>

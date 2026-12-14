@@ -1,19 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
     <linearGradient id="smoke" x2="1" y2="1">
-      <stop stop-color="#13546c"/><stop offset=".6" stop-color="#1a354e"/><stop offset="1" stop-color="#14223a"/>
+      <stop stop-color="#35393f"/><stop offset=".6" stop-color="#101216"/><stop offset="1" stop-color="#050608"/>
     </linearGradient>
     <linearGradient id="pane" x2="1" y2=".4">
-      <stop stop-color="#d4fff5"/><stop offset="1" stop-color="#4bc7c4"/>
+      <stop stop-color="#ffffff"/><stop offset="1" stop-color="#b8c0c7"/>
     </linearGradient>
     <linearGradient id="fold" x2=".8" y2=".9">
-      <stop stop-color="#185477"/><stop offset="1" stop-color="#72bdcf"/>
+      <stop stop-color="#626b74"/><stop offset="1" stop-color="#a0aab3"/>
     </linearGradient>
     <linearGradient id="lip" x2=".2" y2="1">
-      <stop stop-color="#fff"/><stop offset="1" stop-color="#78d9e5"/>
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#c5cdd3"/>
     </linearGradient>
+  <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".2"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
   </defs>
-  <rect x=".5" y=".5" width="63" height="63" rx="15" fill="url(#smoke)" stroke="#5d9bad"/>
+  <rect x=".5" y=".5" width="63" height="63" rx="15" fill="url(#smoke)" stroke="#555b62"/>
+  <path d="M1 29V15A14 14 0 0 1 15 1h34a14 14 0 0 1 14 14v7C43 18 25 30 1 29z" fill="url(#gloss)"/>
   <path fill="url(#fold)" d="M25 12l14 9v31l-14-9z"/>
   <path fill="url(#pane)" d="M11 24q0-3 3-5l11-7v31l-11 7q-3 2-3-1z"/>
   <path fill="url(#lip)" d="M39 21l11-7q3-2 3 1v25q0 3-3 5l-11 7z"/>
