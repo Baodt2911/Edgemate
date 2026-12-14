@@ -211,8 +211,9 @@ pub fn plan_send(h: &Arc<History>, conv: &str, folder: &str, choice: &ConvChoice
     let fallback = resume.as_ref().map(|_| {
         let (h, conv, text) = (h.clone(), conv.to_string(), text.to_string());
         Fallback(Arc::new(move || {
-            let all = h.items_between(&conv, 0, question).unwrap_or_default();
-            Prompt::text(with_question(build(&all, Mode::Full, DEFAULT_BUDGET, agent_name), &text))
+            // A read error gives no fallback: the turn fails rather than sending the bare question.
+            let all = h.items_between(&conv, 0, question).ok()?;
+            Some(Prompt::text(with_question(build(&all, Mode::Full, DEFAULT_BUDGET, agent_name), &text)))
         }))
     });
     Ok(Planned { text: text_out, start: Start { resume, fallback }, question, answer, slash })
@@ -349,7 +350,7 @@ mod tests {
         assert!(p.text.contains("MISSED-Q") && p.text.contains("MISSED-A"), "{}", p.text);
         assert!(!p.text.contains("SEEN-Q") && !p.text.contains("SEEN-A"), "{}", p.text);
         assert_eq!(p.start.resume.as_deref(), Some("th-1"));
-        let fb = (p.start.fallback.expect("fallback with the whole history").0)();
+        let fb = (p.start.fallback.expect("fallback with the whole history").0)().unwrap();
         assert!(fb.text.contains("SEEN-Q") && fb.text.contains("MISSED-A") && fb.text.ends_with("back"));
         assert!(!fb.text.contains("[User; question]\nback"), "the question itself is not history");
     }

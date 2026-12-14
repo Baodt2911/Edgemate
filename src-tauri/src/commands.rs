@@ -244,7 +244,7 @@ pub async fn send_prompt(
     let base = prompt.clone();
     let start = Start {
         resume: planned.start.resume,
-        fallback: planned.start.fallback.map(|f| Fallback(Arc::new(move || Prompt { text: (f.0)().text, ..base.clone() }))),
+        fallback: planned.start.fallback.map(|f| Fallback(Arc::new(move || (f.0)().map(|p| Prompt { text: p.text, ..base.clone() })))),
     };
     tauri::async_runtime::spawn(async move {
         // The manager's observer records every event (in order, the end before the slot frees);

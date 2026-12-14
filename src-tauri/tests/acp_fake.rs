@@ -290,7 +290,9 @@ async fn a_follow_up_sent_on_turn_end_is_accepted() {
             _ => {}
         }
     }
-    assert!(m.reserve("c1").is_ok(), "slot must be free when the terminal event arrives");
+    let again = m.reserve("c1");
+    assert!(again.is_ok(), "slot must be free when the terminal event arrives");
+    m.release("c1", again.unwrap());
     h.await.unwrap();
 }
 
@@ -827,12 +829,14 @@ async fn blocked_and_closing_refuse_reservations() {
     let m = SessionManager::new(factory(vec![]));
     m.block("c1");
     assert_eq!(m.reserve_for("c1", AgentKind::Agy), Err(Reject::Busy));
-    assert!(m.reserve_for("c2", AgentKind::Agy).is_ok());
+    let t2 = m.reserve_for("c2", AgentKind::Agy).unwrap();
     m.unblock("c1");
-    assert!(m.reserve_for("c1", AgentKind::Agy).is_ok());
+    let t1 = m.reserve_for("c1", AgentKind::Agy).unwrap();
     m.block_all(true);
     assert_eq!(m.reserve_for("c3", AgentKind::Agy), Err(Reject::Busy));
     m.block_all(false);
+    m.release("c1", t1);
+    m.release("c2", t2);
     m.shutdown_all().await;
     assert_eq!(m.reserve_for("c4", AgentKind::Agy), Err(Reject::Busy), "closing");
 }
@@ -855,4 +859,66 @@ async fn observer_sees_the_end_before_the_slot_is_free() {
     let end = s.iter().find(|(n, _)| n == "TurnEnd").expect("terminal observed");
     assert!(end.1, "observed while the turn still held its slot: {s:?}");
     m.shutdown_all().await;
+}
+
+// ---- second review: one-lock manager
+
+#[tokio::test]
+async fn stop_before_dispatch_gives_the_slot_back() {
+    let m = SessionManager::new(factory(vec![])).with_max_live(1);
+    let t = m.reserve_for("a", AgentKind::Agy).unwrap();
+    assert!(m.cancel_turn("a", t).await);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    m.run_reserved("a", AgentKind::Agy, std::env::temp_dir(), Prompt::text("hi"), tx).await;
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
+    let b = m.reserve_for("b", AgentKind::Agy).expect("the claim was given back");
+    m.release("b", b);
+    assert_eq!(m.live().await, 0);
+}
+
+#[tokio::test]
+async fn displacing_a_process_never_kills_its_new_turn() {
+    let log = tmp();
+    let m = Arc::new(SessionManager::new(factory(vec![("FAKE_LOG", log.path().display().to_string())])).with_max_live(2));
+    turn(&m, "a", AgentKind::Agy).await;
+    turn(&m, "b", AgentKind::Agy).await;
+    // x displaces a (oldest idle) but is still planning; meanwhile a is used again.
+    let tx_id = m.reserve_for("x", AgentKind::Agy).unwrap();
+    turn(&m, "a", AgentKind::Agy).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    m.run_reserved("x", AgentKind::Agy, std::env::temp_dir(), Prompt::text("hi"), tx).await;
+    let _ = tx_id;
+    let p = pids(log.path());
+    assert_eq!(p.len(), 4, "a, b, a again, x: {p:?}");
+    assert!(running(p[2]), "a's new process survives x's start");
+    assert!(m.live().await <= 2);
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn a_stopping_process_keeps_its_slot_until_gone() {
+    let log = tmp();
+    let m = Arc::new(SessionManager::new(factory(vec![("FAKE_IGNORE_EOF", "1".into()), ("FAKE_IGNORE_TERM", "1".into()), ("FAKE_LOG", log.path().display().to_string())])).with_max_live(1));
+    turn(&m, "a", AgentKind::Agy).await;
+    let m2 = m.clone();
+    let reap = tokio::spawn(async move { m2.reap_idle(Duration::ZERO).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(m.reserve_for("b", AgentKind::Agy), Err(Reject::Limit), "a is still stopping");
+    reap.await.unwrap();
+    let b = m.reserve_for("b", AgentKind::Agy).expect("free once a is gone");
+    m.release("b", b);
+}
+
+#[tokio::test]
+async fn quit_waits_for_a_turn_still_being_planned() {
+    let m = Arc::new(SessionManager::new(factory(vec![])));
+    let t = m.reserve_for("a", AgentKind::Agy).unwrap();
+    let m2 = m.clone();
+    let quit = tokio::spawn(async move { m2.shutdown_all().await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!quit.is_finished(), "the reserved turn is admitted work");
+    let (tx, _rx) = mpsc::unbounded_channel();
+    m.run_reserved("a", AgentKind::Agy, std::env::temp_dir(), Prompt::text("hi"), tx).await;
+    tokio::time::timeout(Duration::from_secs(5), quit).await.expect("quit returns once the turn ended").unwrap();
+    let _ = t;
 }
