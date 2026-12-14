@@ -169,6 +169,13 @@ impl Drop for Group {
 /// `want_stdout`; the command leads its own process group, which is killed when it ends or is
 /// dropped. Nothing it prints is logged.
 pub async fn run_oneshot(spec: &LaunchSpec, timeout: Duration, want_stdout: bool) -> OneShotResult {
+    run_oneshot_in(spec, timeout, want_stdout, None).await
+}
+
+/// `run_oneshot` that lists its process in `live` while it runs: the pid is unlisted when the
+/// command ended by itself, and stays listed when it was cut off (timeout, dropped), so Quit can
+/// wait until it is really gone.
+pub async fn run_oneshot_in(spec: &LaunchSpec, timeout: Duration, want_stdout: bool, live: Option<&Mutex<HashSet<u32>>>) -> OneShotResult {
     let Ok((program, args)) = resolve(spec) else { return OneShotResult::NotFound };
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args)
@@ -181,6 +188,9 @@ pub async fn run_oneshot(spec: &LaunchSpec, timeout: Duration, want_stdout: bool
     cmd.process_group(0);
     let Ok(mut child) = cmd.spawn() else { return OneShotResult::Failed };
     let _group = Group(child.id());
+    if let (Some(l), Some(pid)) = (live, child.id()) {
+        l.lock().unwrap().insert(pid);
+    }
     let stdout = child.stdout.take();
     let work = async {
         let mut out = Vec::new();
@@ -192,7 +202,11 @@ pub async fn run_oneshot(spec: &LaunchSpec, timeout: Duration, want_stdout: bool
         let (status, _) = tokio::join!(child.wait(), read);
         (status, out)
     };
-    match tokio::time::timeout(timeout, work).await {
+    let ended = tokio::time::timeout(timeout, work).await;
+    if let (Ok(_), Some(l), Some(pid)) = (&ended, live, child.id()) {
+        l.lock().unwrap().remove(&pid);
+    }
+    match ended {
         Err(_) => OneShotResult::TimedOut,
         Ok((Err(_), _)) => OneShotResult::Failed,
         Ok((Ok(st), out)) => {
@@ -272,15 +286,18 @@ impl AgentControl {
     /// the chats did not stop in time.
     async fn stop(&self, agent: AgentKind) -> bool {
         self.mgr.block_agent(agent);
+        // From here no probe of the agent starts or reports, until sending is open again.
+        self.catalogs.seal(agent);
         let stopped = match self.stop_wait {
             Some(w) => self.mgr.discard_agent_within(agent, w).await,
             None => self.mgr.discard_agent(agent).await,
         };
         if !stopped {
             self.mgr.unblock_agent(agent);
+            self.catalogs.unseal(agent);
             return false;
         }
-        self.hub.cancel_agent(agent);
+        self.hub.cancel_agent(agent).await;
         self.catalogs.forget_agent(agent).await;
         true
     }
@@ -293,6 +310,7 @@ impl AgentControl {
     }
 
     fn resume(&self, agent: AgentKind) {
+        self.catalogs.unseal(agent);
         self.mgr.unblock_agent(agent);
     }
 }
@@ -347,6 +365,8 @@ pub struct ProviderManager {
     /// Pids of sign-in processes that are ours to stop at Quit.
     live: Arc<Mutex<HashSet<u32>>>,
     closing: AtomicBool,
+    /// Turns true at Quit: running reads and sign-outs stop at once.
+    quit: tokio::sync::watch::Sender<bool>,
     next_flow: AtomicU64,
 }
 
@@ -357,7 +377,16 @@ impl ProviderManager {
 
     pub fn with_limits(oneshot: OneShotFor, limit: Duration, codex_wait: Duration) -> Arc<Self> {
         let state = [AgentKind::Agy, AgentKind::Codex, AgentKind::Claude].into_iter().map(|a| (a, ProviderStatus::new(a))).collect();
-        Arc::new(Self { oneshot, limit, codex_wait, state: Mutex::new(state), hooks: Mutex::default(), refreshing: Mutex::default(), auth: Mutex::default(), flows: Mutex::default(), logging_out: Mutex::default(), live: Default::default(), closing: AtomicBool::new(false), next_flow: AtomicU64::new(1) })
+        Arc::new(Self { oneshot, limit, codex_wait, state: Mutex::new(state), hooks: Mutex::default(), refreshing: Mutex::default(), auth: Mutex::default(), flows: Mutex::default(), logging_out: Mutex::default(), live: Default::default(), closing: AtomicBool::new(false), quit: tokio::sync::watch::channel(false).0, next_flow: AtomicU64::new(1) })
+    }
+
+    /// One short command of ours: listed for Quit, and cut off by it.
+    async fn run(&self, spec: &LaunchSpec, timeout: Duration, want_stdout: bool) -> OneShotResult {
+        let mut quit = self.quit.subscribe();
+        tokio::select! {
+            r = run_oneshot_in(spec, timeout, want_stdout, Some(&self.live)) => r,
+            _ = quit.wait_for(|q| *q) => OneShotResult::Failed,
+        }
     }
 
     /// Replace the hooks that are set in `h` (the others stay).
@@ -455,6 +484,23 @@ impl ProviderManager {
         if !self.refreshing.lock().unwrap().insert(agent) {
             return self.status(agent);
         }
+        self.read_status(agent).await
+    }
+
+    /// Like `refresh_now`, but for after a sign-in or sign-out: a read that began before the change
+    /// may hold the old state, so it is waited out and a read of our own follows.
+    pub async fn refresh_fresh(&self, agent: AgentKind) -> ProviderStatus {
+        for _ in 0..3000 {
+            if self.refreshing.lock().unwrap().insert(agent) {
+                return self.read_status(agent).await;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.status(agent)
+    }
+
+    /// The read itself; the caller has marked `agent` as refreshing.
+    async fn read_status(&self, agent: AgentKind) -> ProviderStatus {
         let _done = Done(&self.refreshing, agent);
         self.update(agent, |s| s.auth_status = AuthStatus::Loading);
         match agent {
@@ -465,7 +511,7 @@ impl ProviderManager {
 
     async fn refresh_cli(&self, agent: AgentKind) -> ProviderStatus {
         let version = async {
-            match run_oneshot(&(self.oneshot)(agent, OneShot::Version), self.limit, true).await {
+            match self.run(&(self.oneshot)(agent, OneShot::Version), self.limit, true).await {
                 OneShotResult::Stdout(s) => parse_version(&s),
                 _ => None,
             }
@@ -488,7 +534,7 @@ impl ProviderManager {
     async fn read_auth(&self, agent: AgentKind) -> (AuthStatus, Option<String>) {
         let spec = (self.oneshot)(agent, OneShot::AuthStatus);
         match agent {
-            AgentKind::Claude => match run_oneshot(&spec, self.limit, true).await {
+            AgentKind::Claude => match self.run(&spec, self.limit, true).await {
                 OneShotResult::Stdout(s) => match serde_json::from_str::<Value>(s.trim()).ok().and_then(|v| claude_account(&v)) {
                     Some((true, plan)) => (AuthStatus::SignedIn, plan),
                     Some((false, _)) => (AuthStatus::SignedOut, None),
@@ -497,7 +543,7 @@ impl ProviderManager {
                 OneShotResult::NotFound => (AuthStatus::NotFound, None),
                 _ => (AuthStatus::Unknown, None),
             },
-            _ => match run_oneshot(&spec, self.limit, false).await {
+            _ => match self.run(&spec, self.limit, false).await {
                 OneShotResult::Exit(0) => (AuthStatus::SignedIn, None),
                 OneShotResult::Exit(1) => (AuthStatus::SignedOut, None),
                 OneShotResult::NotFound => (AuthStatus::NotFound, None),
@@ -508,7 +554,7 @@ impl ProviderManager {
 
     async fn refresh_codex(&self) -> ProviderStatus {
         let spec = (self.oneshot)(AgentKind::Codex, OneShot::Version);
-        let version = match run_oneshot(&spec, self.limit, true).await {
+        let version = match self.run(&spec, self.limit, true).await {
             OneShotResult::Stdout(s) => parse_version(&s),
             OneShotResult::NotFound => {
                 return self.update(AgentKind::Codex, |s| {
@@ -525,7 +571,7 @@ impl ProviderManager {
             p();
         }
         let deadline = tokio::time::Instant::now() + self.codex_wait;
-        while self.status(AgentKind::Codex).auth_status == AuthStatus::Loading && tokio::time::Instant::now() < deadline {
+        while self.status(AgentKind::Codex).auth_status == AuthStatus::Loading && tokio::time::Instant::now() < deadline && !self.closing.load(SeqCst) {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         self.update(AgentKind::Codex, |s| {
@@ -712,12 +758,12 @@ impl ProviderManager {
         let auth = self.auth();
         let started = tokio::time::Instant::now();
         let res = tokio::select! {
-            r = run_oneshot(&spec, auth.limit, false) => r,
+            r = self.run(&spec, auth.limit, false) => r,
             _ = cancel.notified() => return LoginState::Idle,
         };
         match res {
             OneShotResult::Exit(0) => {
-                self.refresh_now(agent).await;
+                self.refresh_fresh(agent).await;
                 self.changed(agent);
                 LoginState::Idle
             }
@@ -740,7 +786,7 @@ impl ProviderManager {
                 _ = tokio::time::sleep(auth.poll) => {}
             }
             if self.read_auth(agent).await.0 == AuthStatus::SignedIn {
-                self.refresh_now(agent).await;
+                self.refresh_fresh(agent).await;
                 self.changed(agent);
                 return LoginState::Idle;
             }
@@ -827,6 +873,15 @@ impl ProviderManager {
             return Err("busy".into());
         }
         let _done = Done(&self.logging_out, agent);
+        let mut quit = self.quit.subscribe();
+        tokio::select! {
+            r = self.logout_steps(agent) => r,
+            // Quit: the steps are dropped (their processes die with them; `shutdown` waits for that).
+            _ = quit.wait_for(|q| *q) => Err("busy".into()),
+        }
+    }
+
+    async fn logout_steps(self: &Arc<Self>, agent: AgentKind) -> Result<(), String> {
         self.cancel_login(agent).await?;
         let auth = self.auth();
         self.update(agent, |s| s.login = LoginState::LoggingOut);
@@ -845,7 +900,7 @@ impl ProviderManager {
                 }
                 None => false,
             },
-            _ => matches!(run_oneshot(&(self.oneshot)(agent, OneShot::Logout), self.limit.max(Duration::from_secs(5)), false).await, OneShotResult::Exit(0)),
+            _ => matches!(self.run(&(self.oneshot)(agent, OneShot::Logout), self.limit.max(Duration::from_secs(5)), false).await, OneShotResult::Exit(0)),
         };
         if signed_out {
             if let Some(c) = &auth.control {
@@ -859,7 +914,7 @@ impl ProviderManager {
         if agent == AgentKind::Codex && signed_out {
             self.on_codex_account(&AccountInfo { signed_in: false, kind: None, plan_type: None });
         } else {
-            self.refresh_now(agent).await;
+            self.refresh_fresh(agent).await;
         }
         self.changed(agent);
         if signed_out { Ok(()) } else { Err("failed".into()) }
@@ -869,6 +924,7 @@ impl ProviderManager {
     /// when this returns.
     pub async fn shutdown(&self) {
         self.closing.store(true, SeqCst);
+        let _ = self.quit.send(true);
         let flows: Vec<Flow> = self.flows.lock().unwrap().drain().map(|(_, f)| f).collect();
         for f in &flows {
             f.handle.abort();

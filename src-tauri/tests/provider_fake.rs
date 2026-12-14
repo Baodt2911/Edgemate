@@ -722,3 +722,65 @@ async fn a_finished_codex_login_reports_a_change_even_when_the_status_was_unknow
     until("signed in", || login_of(&pm, AgentKind::Codex) == LoginState::Idle && pm.status(AgentKind::Codex).auth_status == AuthStatus::SignedIn).await;
     until("changed", || !changes.lock().unwrap().is_empty()).await;
 }
+
+#[tokio::test]
+async fn a_read_after_sign_in_waits_for_the_running_read_and_runs_its_own() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let (pm, _) = manager(fake(&[("FAKE_LOG", log.path().display().to_string()), ("FAKE_READ_DELAY", "300".into())]), LIMIT);
+    let (a, b) = tokio::join!(pm.refresh_now(AgentKind::Claude), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        pm.refresh_fresh(AgentKind::Claude).await
+    });
+    let _ = a;
+    assert_eq!(b.auth_status, AuthStatus::SignedIn);
+    assert_eq!(logged_pids(&log).len(), 4, "two reads of version and status, not one shared");
+}
+
+#[tokio::test]
+async fn a_finished_cli_login_reads_the_status_again_even_while_a_read_runs() {
+    let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (pm, _, _) = login_manager(fake(&[st(&state), lg(&log), ("FAKE_READ_DELAY", "400".into())]), &[]);
+    let p2 = pm.clone();
+    let running = tokio::spawn(async move { p2.refresh_now(AgentKind::Claude).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    pm.login(AgentKind::Claude).unwrap();
+    until("login ended", || login_of(&pm, AgentKind::Claude) == LoginState::Idle && logged(&log).contains("login:")).await;
+    let _ = running.await;
+    until("the second read ran", || logged_pids(&log).len() >= 5).await;
+    assert_eq!(pm.status(AgentKind::Claude).auth_status, AuthStatus::SignedIn);
+}
+
+#[tokio::test]
+async fn quit_stops_a_running_logout_and_waits_for_its_process() {
+    let (state, log) = (state_file("in"), tempfile::NamedTempFile::new().unwrap());
+    let (w, ctl) = world(vec![], None);
+    let (pm, _, _) = login_manager(fake(&[st(&state), lg(&log), ("FAKE_DELAY", "20000".into())]), &[]);
+    pm.set_control(ctl);
+    let p2 = pm.clone();
+    let out = tokio::spawn(async move { p2.logout(AgentKind::Claude).await });
+    until("logout started", || logged(&log).contains("logout:")).await;
+    let pids = logged_pids(&log);
+    assert!(!pids.is_empty() && pids.iter().all(|p| !pid_gone(*p)));
+    tokio::time::timeout(Duration::from_secs(5), pm.shutdown()).await.expect("shutdown hung");
+    for p in &pids {
+        assert!(pid_gone(*p), "the logout process {p} outlived shutdown");
+    }
+    let r = tokio::time::timeout(Duration::from_secs(5), out).await.expect("the logout command never returned").unwrap();
+    assert!(r.is_err());
+    let _ = w;
+}
+
+#[tokio::test]
+async fn quit_stops_a_running_status_read_and_waits_for_its_process() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let (pm, _) = manager(fake(&[("FAKE_HANG_STATUS", "1".into()), ("FAKE_LOG", log.path().display().to_string())]), LIMIT);
+    let p2 = pm.clone();
+    let out = tokio::spawn(async move { p2.refresh_now(AgentKind::Claude).await });
+    until("status read started", || logged_pids(&log).len() >= 2).await;
+    let pids = logged_pids(&log);
+    tokio::time::timeout(Duration::from_secs(5), pm.shutdown()).await.expect("shutdown hung");
+    for p in &pids {
+        assert!(pid_gone(*p), "the status process {p} outlived shutdown");
+    }
+    tokio::time::timeout(Duration::from_secs(5), out).await.expect("the refresh never returned").unwrap();
+}

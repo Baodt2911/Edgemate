@@ -619,15 +619,28 @@ pub fn codex_extras_sink(app: AppHandle, quotas: Arc<crate::quota::QuotaStore>, 
         if let Some(a) = &x.account {
             providers.on_codex_account(a);
         }
-        let Some(limits) = x.rate_limits else { return };
-        let mut q = crate::quota::from_codex(&limits, now);
-        if q.plan.is_none() {
-            q.plan = x.account.and_then(|a| a.plan_type).or_else(|| quotas.raw(AgentKind::Codex).and_then(|o| o.plan));
+        if let Some(q) = fold_codex_extras(&quotas, x, now) {
+            let _ = app.emit("quota-updated", q);
         }
-        quotas.put(q);
-        quotas.note_read(AgentKind::Codex, now);
-        let _ = app.emit("quota-updated", quotas.get(AgentKind::Codex, now));
     })
+}
+
+/// What a Codex probe read goes into the store. Returns the state to announce, or None when
+/// nothing changed. A signed-out account has no quota: the old numbers are erased (the CLI may
+/// have signed out outside the app) and the empty state is announced.
+pub fn fold_codex_extras(quotas: &crate::quota::QuotaStore, x: crate::agent::catalog::CodexExtras, now: i64) -> Option<crate::quota::QuotaState> {
+    if x.account.as_ref().is_some_and(|a| !a.signed_in) {
+        quotas.clear(AgentKind::Codex);
+        return Some(quotas.get(AgentKind::Codex, now));
+    }
+    let limits = x.rate_limits?;
+    let mut q = crate::quota::from_codex(&limits, now);
+    if q.plan.is_none() {
+        q.plan = x.account.and_then(|a| a.plan_type).or_else(|| quotas.raw(AgentKind::Codex).and_then(|o| o.plan));
+    }
+    quotas.put(q);
+    quotas.note_read(AgentKind::Codex, now);
+    Some(quotas.get(AgentKind::Codex, now))
 }
 
 /// Ask for a Codex account probe (no catalog probe covers it at the moment).
@@ -1256,6 +1269,30 @@ mod tests {
         assert!(matches!(route_rate(&empty, AgentKind::Codex, &RateSource::CodexReread, 6), RateRoute::Reread));
         // agy has no quota: nothing is taken from it.
         assert!(matches!(route_rate(&empty, AgentKind::Agy, &RateSource::CodexReread, 6), RateRoute::Nothing));
+    }
+
+    #[test]
+    fn codex_extras_fold_into_the_quota_store() {
+        use crate::agent::catalog::{AccountInfo, CodexExtras};
+        let s = store();
+        let limits = json!({"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 30, "windowDurationMins": 300, "resetsAt": 4102444800i64}, "planType": "pro"}, "ordinaryUsageAllowed": true});
+        let acct = |signed_in| Some(AccountInfo { signed_in, kind: None, plan_type: None });
+        // Signed in with numbers: stored, to be announced.
+        let q = fold_codex_extras(&s, CodexExtras { account: acct(true), rate_limits: Some(limits.clone()) }, 10).expect("announce");
+        assert_eq!(q.windows[0].used_percent, Some(30));
+        assert!(s.raw(AgentKind::Codex).is_some());
+        // Signed in, no numbers this time: nothing changes.
+        assert!(fold_codex_extras(&s, CodexExtras { account: acct(true), rate_limits: None }, 11).is_none());
+        assert!(s.raw(AgentKind::Codex).is_some());
+        // Signed out outside the app (the CLI): the old account's numbers go and the dock is told.
+        let q = fold_codex_extras(&s, CodexExtras { account: acct(false), rate_limits: None }, 12).expect("announce the empty state");
+        assert!(q.windows.is_empty() && q.plan.is_none());
+        assert!(s.raw(AgentKind::Codex).is_none(), "stale numbers of the old account stay");
+        // Nothing known about the account and no numbers: nothing to say.
+        assert!(fold_codex_extras(&s, CodexExtras { account: None, rate_limits: None }, 13).is_none());
+        // Numbers read for a signed-out account are not stored either.
+        assert!(fold_codex_extras(&s, CodexExtras { account: acct(false), rate_limits: Some(limits) }, 14).is_some_and(|q| q.windows.is_empty()));
+        assert!(s.raw(AgentKind::Codex).is_none());
     }
 
     #[test]

@@ -349,3 +349,45 @@ async fn forget_agent_erases_only_that_agent_and_stops_its_probe() {
     // A new probe can start afterwards.
     assert!(store.refresh(spec(AgentKind::Codex, &[]), std::env::temp_dir(), T, |_| {}));
 }
+
+#[tokio::test]
+async fn a_sealed_agent_is_not_probed_and_unseal_opens_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let store = Arc::new(CatalogStore::new(dir.path().to_path_buf(), || 1_000));
+    store.seal(AgentKind::Codex);
+    let s = spec(AgentKind::Codex, &[("FAKE_LOG", log.path().display().to_string())]);
+    assert!(!store.refresh(s.clone(), std::env::temp_dir(), T, |_| {}), "refused while sealed");
+    assert!(!store.probing(AgentKind::Codex), "and not queued for later");
+    // Another agent is not affected.
+    assert!(store.refresh(spec(AgentKind::Claude, &[]), std::env::temp_dir(), T, |_| {}));
+    store.unseal(AgentKind::Codex);
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let d2 = done.clone();
+    assert!(store.refresh(s, std::env::temp_dir(), T, move |_| d2.store(true, std::sync::atomic::Ordering::SeqCst)));
+    for _ in 0..200 {
+        if done.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the probe after unseal never finished");
+}
+
+#[tokio::test]
+async fn a_probe_that_started_before_a_seal_delivers_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(CatalogStore::new(dir.path().to_path_buf(), || 1_000));
+    let delivered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let d2 = delivered.clone();
+    // The fake answers after a delay; the sign-out comes in between and the probe is not aborted
+    // (as if its result were already being handled).
+    let s = spec(AgentKind::Codex, &[("FAKE_INIT_DELAY", "500".into())]);
+    assert!(store.refresh(s, std::env::temp_dir(), T, move |_| d2.store(true, std::sync::atomic::Ordering::SeqCst)));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    store.seal(AgentKind::Codex);
+    store.unseal(AgentKind::Codex);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!delivered.load(std::sync::atomic::Ordering::SeqCst), "the old account's catalog was stored");
+    assert_eq!(store.get(AgentKind::Codex, "").0.status, CatalogStatus::Loading);
+}

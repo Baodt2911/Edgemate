@@ -390,6 +390,10 @@ pub struct CatalogStore {
     gate: Mutex<Option<Gate>>,
     /// Hears the account and limits a Codex probe read along with the catalog.
     extras: Option<ExtrasSink>,
+    /// Agents being signed out: no probe of theirs starts and none reports.
+    sealed: Mutex<HashSet<AgentKind>>,
+    /// Bumped on every seal, unseal and forget: a probe started under an older number reports nothing.
+    epochs: Mutex<HashMap<AgentKind, u64>>,
 }
 
 /// Gives a probe its process slot (dropped when the probe ends), or None when none is free.
@@ -416,6 +420,8 @@ impl CatalogStore {
             now: Arc::new(now),
             gate: Mutex::new(None),
             extras: None,
+            sealed: Mutex::default(),
+            epochs: Mutex::default(),
         }
     }
 
@@ -425,11 +431,44 @@ impl CatalogStore {
         self
     }
 
-    /// Hand what a Codex probe read to the sink (not after Quit).
-    pub fn report_extras(&self, x: CodexExtras) {
+    /// Hand what a Codex probe read to the sink (not after Quit, and not when the agent was signed
+    /// out or sealed since the probe started under `epoch`).
+    pub fn report_extras(&self, epoch: u64, x: CodexExtras) {
         if let (Some(f), false) = (&self.extras, self.closing()) {
-            f(x);
+            if self.current(AgentKind::Codex, epoch) {
+                f(x);
+            }
         }
+    }
+
+    /// The agent is being signed out: nothing of it starts or reports until `unseal`, and what is
+    /// running now no longer counts.
+    pub fn seal(&self, agent: AgentKind) {
+        self.sealed.lock().unwrap().insert(agent);
+        self.bump(agent);
+    }
+
+    pub fn unseal(&self, agent: AgentKind) {
+        self.sealed.lock().unwrap().remove(&agent);
+        self.bump(agent);
+    }
+
+    pub fn is_sealed(&self, agent: AgentKind) -> bool {
+        self.sealed.lock().unwrap().contains(&agent)
+    }
+
+    fn bump(&self, agent: AgentKind) {
+        *self.epochs.lock().unwrap().entry(agent).or_default() += 1;
+    }
+
+    /// The number a probe of `agent` takes when it starts.
+    pub fn epoch(&self, agent: AgentKind) -> u64 {
+        self.epochs.lock().unwrap().get(&agent).copied().unwrap_or(0)
+    }
+
+    /// A probe that started under `epoch` may still deliver: no sign-out since, none going on.
+    pub fn current(&self, agent: AgentKind, epoch: u64) -> bool {
+        !self.is_sealed(agent) && self.epoch(agent) == epoch
     }
 
     /// A probe of `agent` is running or waiting (a Codex one carries the account and limits too).
@@ -536,7 +575,7 @@ impl CatalogStore {
         let dir = cwd.display().to_string();
         // Admission and registration under one lock with Quit: no probe can slip past shutdown.
         let mut tasks = self.tasks.lock().unwrap();
-        if self.closing() {
+        if self.closing() || self.is_sealed(agent) {
             return false;
         }
         // One probe per agent at a time; a busy agent probes this folder next (no slot is taken,
@@ -562,13 +601,14 @@ impl CatalogStore {
             None => None,
         };
         self.note_attempt(agent, &dir);
+        let epoch = self.epoch(agent);
         let me = self.clone();
         let live = self.live.clone();
         let h = tauri::async_runtime::spawn(async move {
             let (c, extras) = fetch_tracked(&spec, &cwd, timeout, Some(&live)).await;
-            if !me.closing() {
+            if !me.closing() && me.current(agent, epoch) {
                 if let Some(x) = extras {
-                    me.report_extras(x);
+                    me.report_extras(epoch, x);
                 }
                 me.put(c);
                 done(me.get(agent, &dir).0);
@@ -587,6 +627,7 @@ impl CatalogStore {
     /// Sign-out: stop the probe of `agent` and drop what waits, and erase every catalog of that
     /// agent (memory and disk) so nothing of the old account stays. Other agents are untouched.
     pub async fn forget_agent(&self, agent: AgentKind) {
+        self.bump(agent);
         self.pending.lock().unwrap().retain(|(a, _), _| *a != agent);
         let running = self.aborts.lock().unwrap().remove(&agent);
         if let Some(h) = running {

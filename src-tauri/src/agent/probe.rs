@@ -53,7 +53,7 @@ impl ProbeHub {
     /// Read Codex's account and limits in a process of its own. Nothing happens when a Codex
     /// catalog probe runs or waits (its extras cover this) or one of ours already does.
     pub fn request_codex(self: &Arc<Self>, spec: LaunchSpec, cwd: PathBuf) {
-        if self.closing.load(SeqCst) || self.catalogs.probing(AgentKind::Codex) {
+        if self.closing.load(SeqCst) || self.catalogs.is_sealed(AgentKind::Codex) || self.catalogs.probing(AgentKind::Codex) {
             return;
         }
         {
@@ -72,8 +72,9 @@ impl ProbeHub {
         self.start_waiting();
     }
 
-    /// Drop what waits and stop what runs for `agent` (e.g. after sign-out).
-    pub fn cancel_agent(&self, agent: AgentKind) {
+    /// Drop what waits and stop what runs for `agent` (e.g. after sign-out); returns when the run
+    /// has ended and its process is gone, so nothing of it can still arrive.
+    pub async fn cancel_agent(&self, agent: AgentKind) {
         let run = {
             let mut st = self.state.lock().unwrap();
             st.pending.remove(&agent);
@@ -81,6 +82,19 @@ impl ProbeHub {
         };
         if let Some(h) = run {
             h.abort();
+            let _ = h.await;
+            self.wait_gone().await;
+        }
+    }
+
+    /// Wait (up to 2 s) until the processes of probes that ended are gone.
+    async fn wait_gone(&self) {
+        let pids: Vec<u32> = self.live.lock().unwrap().drain().collect();
+        for _ in 0..100 {
+            if !pids.iter().any(|p| super::catalog::process_running(*p)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
@@ -94,6 +108,10 @@ impl ProbeHub {
             if st.running.contains_key(&agent) {
                 continue;
             }
+            if agent == AgentKind::Codex && self.catalogs.is_sealed(agent) {
+                st.pending.remove(&agent);
+                continue;
+            }
             // A catalog probe appeared meanwhile: it reads the same things.
             if agent == AgentKind::Codex && self.catalogs.probing(AgentKind::Codex) {
                 st.pending.remove(&agent);
@@ -105,10 +123,11 @@ impl ProbeHub {
             let run = self.next_run.fetch_add(1, SeqCst);
             st.runs.insert(agent, run);
             let me = self.clone();
+            let epoch = self.catalogs.epoch(agent);
             let h = tauri::async_runtime::spawn(async move {
                 let found = read_codex_extras(&w.spec, &w.cwd, me.limit, &me.live).await;
                 if let Some(x) = found {
-                    me.catalogs.report_extras(x);
+                    me.catalogs.report_extras(epoch, x);
                 }
                 {
                     let mut st = me.state.lock().unwrap();
@@ -138,13 +157,7 @@ impl ProbeHub {
         for h in runs {
             let _ = h.await;
         }
-        let pids: Vec<u32> = self.live.lock().unwrap().drain().collect();
-        for _ in 0..100 {
-            if !pids.iter().any(|p| super::catalog::process_running(*p)) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        self.wait_gone().await;
     }
 }
 
@@ -358,6 +371,50 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert_eq!(got.lock().unwrap().len(), 1);
+        hub.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancel_agent_returns_when_the_probe_process_is_gone() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let (cat, got, _d) = catalogs();
+        let held = Arc::new(AtomicUsize::new(0));
+        let hub = ProbeHub::new(counting_gate(4, held.clone()), cat);
+        hub.request_codex(spec(&[("FAKE_HANG_INIT", "1".into()), ("FAKE_LOG", log.path().display().to_string())]), std::env::temp_dir());
+        let pid = first_pid(log.path()).await;
+        tokio::time::timeout(Duration::from_secs(5), hub.cancel_agent(AgentKind::Codex)).await.expect("cancel hung");
+        assert!(!running(pid), "probe {pid} still runs after cancel_agent returned");
+        assert!(got.lock().unwrap().is_empty());
+        hub.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sealed_agent_starts_no_probe_and_a_stale_result_is_dropped() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let (cat, got, _d) = catalogs();
+        let hub = ProbeHub::new(counting_gate(4, Default::default()), cat.clone());
+        cat.seal(AgentKind::Codex);
+        hub.request_codex(spec(&[("FAKE_LOG", log.path().display().to_string())]), std::env::temp_dir());
+        hub.kick();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(pids(log.path()).is_empty(), "no probe while the agent is signed out");
+        // A result of a probe that started before the seal is not delivered, even after unseal.
+        let started = cat.epoch(AgentKind::Codex);
+        let late = || CodexExtras { account: None, rate_limits: None, ..Default::default() };
+        cat.unseal(AgentKind::Codex);
+        cat.report_extras(started - 1, late());
+        assert!(got.lock().unwrap().is_empty(), "an old account's result arrived");
+        cat.report_extras(cat.epoch(AgentKind::Codex), late());
+        assert_eq!(got.lock().unwrap().len(), 1, "a fresh probe reports");
+        // Open again: the ask runs.
+        hub.request_codex(spec(&[("FAKE_LOG", log.path().display().to_string())]), std::env::temp_dir());
+        for _ in 0..200 {
+            if !pids(log.path()).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(pids(log.path()).len(), 1);
         hub.shutdown().await;
     }
 }
