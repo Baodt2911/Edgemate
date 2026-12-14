@@ -59,7 +59,11 @@
     {#if images.length}
       <div class="imgs">
         {#each images as url, i (i)}
-          <button type="button" class="imgbtn" onclick={() => onimage?.(url, "[Image #" + (i + 1) + "]")}><img src={url} alt={"[Image #" + (i + 1) + "]"} /></button>
+          {#if url}
+            <button type="button" class="imgbtn" onclick={() => onimage?.(url, "[Image #" + (i + 1) + "]")}><img src={url} alt={"[Image #" + (i + 1) + "]"} /></button>
+          {:else}
+            <span class="imgmissing">{t("imageMissing", lang)}</span>
+          {/if}
         {/each}
       </div>
     {/if}

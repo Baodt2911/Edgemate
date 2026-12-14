@@ -47,3 +47,18 @@ describe("relative time", () => {
     expect(relativeTime(now - 40 * 86400_000, now, "vi")).toMatch(/\d/);
   });
 });
+
+import { placeInDrafts } from "./conversations";
+import { reserve } from "./attachments";
+
+describe("images finishing after the user left their chat", () => {
+  it("land in the draft that holds their place", () => {
+    const d = createDrafts();
+    const r = reserve("look ", 5, 7);
+    d.set("c1", { text: r.text, atts: [] });
+    d.set("c2", { text: "other", atts: [] });
+    expect(placeInDrafts(d, 7, [{ id: "a", path: "/p.png", url: "u" }])).toBe("c1");
+    expect(d.get("c1").atts.map((a) => a.id)).toEqual(["a"]);
+    expect(placeInDrafts(d, 99, [])).toBe(null);
+  });
+});

@@ -14,7 +14,7 @@
   import { whenSubscribed } from "$lib/ready";
   import Picker from "./Picker.svelte";
   import History from "./History.svelte";
-  import { createDrafts, removeSummary, upsertSummary } from "$lib/conversations";
+  import { createDrafts, placeInDrafts, removeSummary, upsertSummary } from "$lib/conversations";
   import { agentMeta } from "$lib/agents";
   import { canSwitchAgent, chipLabel, imagesAllowed, resolveChoice, effortForModel, acceptCatalog, type Choice } from "$lib/picker";
   import { skillRefs } from "$lib/autocomplete";
@@ -35,18 +35,36 @@
     const kept = acceptCatalog(catalogs[c.agent], c, workDir());
     if (kept) catalogs[c.agent] = kept;
   };
-  const loadCatalog = (a: api.AgentKind) => api.agentCatalog(a, workDir()).then(keepCatalog).catch(() => {});
-  const catalog = $derived(catalogs[agent]);
+  const loadCatalog = (a: api.AgentKind, cacheOnly = false) => api.agentCatalog(a, workDir(), cacheOnly).then(keepCatalog).catch(() => {});
+  /** The agent's catalog for this chat's folder only (another project's commands and skills never apply). */
+  const catalog = $derived.by(() => {
+    const c = catalogs[agent];
+    const dir = folder ?? cfg?.default_cwd ?? null;
+    return c && (!dir || !c.cwd || c.cwd === dir) ? c : null;
+  });
   /** The model and level of the open conversation (null: the agent's saved default). */
   let convChoice = $state<Choice | null>(null);
-  const choice = $derived<Choice | null>(resolveChoice(catalog, convChoice ?? cfg?.choices?.[agent] ?? null));
+  // While the catalog loads, the saved choice stands (a send then keeps the chat's model and level).
+  const choice = $derived<Choice | null>(resolveChoice(catalog, convChoice ?? cfg?.choices?.[agent] ?? null) ?? convChoice ?? cfg?.choices?.[agent] ?? null);
   // Saved conversations (☰), and what was typed in each one.
   let convs = $state<api.ConvSummary[]>([]);
   let historyOpen = $state(false);
   let histQuery = $state("");
   let histTimer: ReturnType<typeof setTimeout> | undefined;
+  // The list answers one query at a time: older answers and pages are dropped.
+  let histGen = 0;
+  let histOffset = 0;
+  let histPaging = false;
   const drafts = createDrafts();
+  /** The new chat not sent yet (its draft comes back with New chat). */
+  let unsavedId: string | null = null;
+  // A reopened chat that is still replying is shown from the history, reloaded until it ends.
+  let following: string | null = null;
+  let followTimer: ReturnType<typeof setInterval> | undefined;
+  let openSeq = 0;
+  // Saved images as data URLs (a bounded cache).
   const imageUrls = new Map<string, string>();
+  const IMAGE_CACHE = 60;
   let menuOpen = $state(false);
   let hotkeyWarn = $state<string | null>(null);
   let folder = $state<string | null>(null);
@@ -67,9 +85,22 @@
   // Apply streamed events at most once per animation frame (long answers stay smooth).
   const enqueue = createFrameBatcher<AgentEvent>((events) => {
     let s = chat;
-    for (const e of events) s = applyEvent(s, e);
+    let mine = false;
+    for (const e of events) {
+      if (e.conv_id !== s.convId) continue;
+      if (following === e.conv_id) {
+        // Shown from the history: the stream would duplicate or skip text. The end reloads it.
+        if (e.type === "turn_end" || e.type === "error") stopFollowing(true);
+        continue;
+      }
+      mine = true;
+      s = applyEvent(s, e);
+    }
     chat = s;
-    queueMicrotask(() => chatEl && (chatEl.scrollTop = chatEl.scrollHeight));
+    // Only this chat's replies scroll, and only when the reader is at the end.
+    if (mine && chatEl && chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 120) {
+      queueMicrotask(() => chatEl && (chatEl.scrollTop = chatEl.scrollHeight));
+    }
   });
 
   function showToast(msg: string, ms = 6000) { toast = msg; setTimeout(() => (toast = null), ms); }
@@ -88,6 +119,7 @@
   const onShown = () => { slideIn(); away = false; glass.refresh(); composer?.focus(); };
 
   onMount(() => {
+    unsavedId = chat.convId; // the chat shown at start is the unsent new one
     const un: Promise<() => void>[] = [];
     api.getConfig().then((c) => { cfg = c; agent = c.last_agent ?? "agy"; if (c.language !== "system") lang = c.language; }).catch(() => {});
     // Kept until dismissed: the dock may first be opened from the tray long after startup.
@@ -97,9 +129,16 @@
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(enqueue));
     un.push(api.onCatalogUpdated(keepCatalog));
-    un.push(api.onConversationUpdated((s) => (convs = upsertSummary(convs, s))));
+    un.push(api.onConversationUpdated((s) => {
+      if (following === s.id && !s.running) stopFollowing(true);
+      // A search shows Rust's matches: another chat finishing asks again rather than joining.
+      if (histQuery) { clearTimeout(histTimer); histTimer = setTimeout(refreshList, 300); }
+      else convs = upsertSummary(convs, s);
+    }));
     un.push(api.onConversationDeleted((id) => {
       convs = removeSummary(convs, id);
+      imageUrls.clear();
+      if (id !== "*") drafts.set(id, { text: "", atts: [] });
       if (id === "*" || id === chat.convId) startFresh();
     }));
     refreshList();
@@ -126,29 +165,61 @@
     return () => { window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
   });
 
-  /** A new chat; the current one keeps running and stays in the list (☰). */
+  /** A new chat (the unsent one, with its draft, if there is one); the current chat keeps
+   *  running and stays in the list (☰). */
   function newChat() {
+    if (chat.messages.length === 0) { composer?.focus(); return; }
     if (composer) drafts.set(chat.convId, composer.draft());
-    startFresh();
+    startFresh(unsavedId);
   }
-  function startFresh() {
-    chat = createChat(crypto.randomUUID());
+  function startFresh(reuse: string | null = null) {
+    stopFollowing(false);
+    openSeq++;
+    const id = reuse ?? crypto.randomUUID();
+    unsavedId = id;
+    chat = createChat(id);
     turns.reset();
     folder = null;
     convChoice = null;
-    composer?.setDraft("", []);
+    const d = drafts.get(id);
+    composer?.setDraft(d.text, d.atts);
     api.openConversation(null).catch(() => {});
     loadCatalog(agent); // back to the default folder's commands and skills
     composer?.focus();
   }
+  function stopFollowing(reload: boolean) {
+    clearInterval(followTimer);
+    const id = following;
+    following = null;
+    if (reload && id && chat.convId === id) reloadShown(id, false);
+  }
+  /** Show conversation `id` from the history again (a reopened chat that is still replying). */
+  async function reloadShown(id: string, keepFollowing: boolean) {
+    const c = await api.loadConversation(id).catch(() => null);
+    if (!c || chat.convId !== id) return;
+    chat = { ...chatFromStored(c), running: c.running };
+    if (keepFollowing && !c.running) stopFollowing(false);
+    loadImages(id);
+    if (chatEl && chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 120) queueMicrotask(() => chatEl && (chatEl.scrollTop = chatEl.scrollHeight));
+  }
   function refreshList() {
-    api.listConversations(histQuery, 0, 50).then((l) => (convs = l)).catch(() => {});
+    const gen = ++histGen;
+    api.listConversations(histQuery, 0, 50).then((l) => {
+      if (gen !== histGen) return;
+      convs = l;
+      histOffset = l.length;
+    }).catch(() => {});
   }
   function moreList() {
-    api.listConversations(histQuery, convs.length, 50).then((l) => {
+    if (histPaging) return;
+    histPaging = true;
+    const gen = histGen;
+    api.listConversations(histQuery, histOffset, 50).then((l) => {
+      if (gen !== histGen) return;
+      histOffset += l.length;
       const have = new Set(convs.map((c) => c.id));
       convs = [...convs, ...l.filter((c) => !have.has(c.id))];
-    }).catch(() => {});
+    }).catch(() => {}).finally(() => (histPaging = false));
   }
   function searchList(q: string) {
     histQuery = q;
@@ -164,9 +235,15 @@
     historyOpen = false;
     if (id === chat.convId) return;
     if (composer) drafts.set(chat.convId, composer.draft());
+    const my = ++openSeq;
     const c = await api.loadConversation(id).catch(() => null);
-    if (!c) return;
-    chat = { ...chatFromStored(c), running: convs.find((s) => s.id === id)?.running ?? false };
+    if (!c || my !== openSeq) return; // a later open (or New chat) won
+    stopFollowing(false);
+    chat = { ...chatFromStored(c), running: c.running };
+    if (c.running) {
+      following = id;
+      followTimer = setInterval(() => reloadShown(id, true), 700);
+    }
     turns.reset();
     agent = c.choice.agent;
     convChoice = c.choice.model ? { model: c.choice.model, effort: c.choice.effort } : null;
@@ -174,7 +251,7 @@
     const d = drafts.get(id);
     composer?.setDraft(d.text, d.atts);
     api.openConversation(id).catch(() => {});
-    loadCatalog(agent);
+    loadCatalog(agent, true); // the cache only: opening a chat starts no CLI
     loadImages(id);
     queueMicrotask(() => chatEl && (chatEl.scrollTop = chatEl.scrollHeight));
   }
@@ -184,10 +261,25 @@
     for (const p of want) {
       if (imageUrls.has(p)) continue;
       const url = await api.imageData(p).catch(() => null);
-      if (url) imageUrls.set(p, url);
+      if (url) {
+        if (imageUrls.size >= IMAGE_CACHE) imageUrls.delete(imageUrls.keys().next().value!);
+        imageUrls.set(p, url);
+      }
     }
     if (chat.convId !== id) return;
     chat = { ...chat, messages: chat.messages.map((m) => (m.imagePaths?.length ? { ...m, images: m.imagePaths.map((p) => imageUrls.get(p) ?? "") } : m)) };
+  }
+  /** "Codex · GPT-6.2-Sol": who gave an answer (the model by its catalog name when known). */
+  function answerLabel(m: (typeof chat.messages)[number]): string {
+    if (m.role !== "assistant" || !m.agent) return agentName;
+    const name = agentMeta(m.agent).name;
+    if (!m.model) return name;
+    const model = catalogs[m.agent]?.models.find((x) => x.id === m.model)?.name ?? m.model;
+    return name + " · " + model;
+  }
+  /** Images finished for a chat the user left go to that chat's draft. */
+  function orphan(placeId: number, atts: Att[]) {
+    placeInDrafts(drafts, placeId, atts);
   }
   async function removeConv(id: string) {
     await api.deleteConversation(id).catch(() => {});
@@ -206,15 +298,24 @@
     }
     chat = userMessage(chat, raw, atts.map((a) => a.url), { agent, model: choice?.model ?? null });
     const convId = chat.convId;
+    if (unsavedId === convId) unsavedId = null;
     const skills = agent === "codex" ? skillRefs(text, catalog?.skills ?? []) : [];
     const sent = api.sendPrompt(convId, agent, text, folder, { raw, images: imagesInOrder(atts), skills, model: choice?.model ?? null, effort: choice?.effort ?? null });
     turns.begin(sent);
     sent.catch((err) => {
-      if (chat.convId !== convId) return;
       // Refused before the agent got it: the draft comes back, unless something newer was typed
       // meanwhile (then the refused text stays readable in the transcript).
       const e = String(err);
-      const why = e.includes("busy") ? "err_busy" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : null;
+      const why = e.includes("busy") ? "err_busy" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : e.includes("history_failed") ? "err_history" : null;
+      if (chat.convId !== convId) {
+        // The user left that chat: its draft waits there.
+        if (why && handBack(drafts.get(convId))) {
+          drafts.set(convId, { text: raw, atts });
+          if (!unsavedId && !convs.some((s) => s.id === convId)) unsavedId = convId;
+          showToast(t(why, lang), 4000);
+        }
+        return;
+      }
       if (why) {
         const back = !!composer && handBack(composer.draft());
         chat = revertLastTurn(chat, !back);
@@ -239,12 +340,16 @@
   }
   /** Another agent continues the same chat: nothing is sent now; the next message carries the
    *  earlier conversation to it (handoff, in Rust). */
-  function pickAgent(k: api.AgentKind) {
+  async function pickAgent(k: api.AgentKind) {
     if (k === agent) return;
     if (!canSwitchAgent(chat)) { showToast(t("err_busy", lang), 3000); return; }
     if (chat.messages.length) {
       const c = cfg?.choices?.[k];
-      api.switchAgent(chat.convId, { agent: k, model: c?.model ?? null, effort: c?.effort ?? null }).catch(() => {});
+      const convId = chat.convId;
+      // Shown only once Rust recorded it (a refused switch changes nothing).
+      const ok = await api.switchAgent(convId, { agent: k, model: c?.model ?? null, effort: c?.effort ?? null }).then(() => true, () => false);
+      if (!ok) { showToast(t("err_busy", lang), 3000); return; }
+      if (chat.convId !== convId) return;
       chat = { ...chat, messages: [...chat.messages, { role: "notice", text: "switched:" + k, tools: [] }] };
     }
     agent = k;
@@ -326,7 +431,7 @@
       <div class="empty"><img class="agico big" class:inv={meta.invert} src={meta.icon} alt="" /><div>{t("newChatWith", lang, { agent: agentName })}</div></div>
     {/if}
     {#each chat.messages as m, i (i)}
-      <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} status={m.status} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} onimage={(url, label) => (lightbox = { url, label })} />
+      <Message role={m.role} text={m.text} agentName={answerLabel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} onimage={(url, label) => (lightbox = { url, label })} />
     {/each}
     {#if chat.error}
       <div class="err">
@@ -338,7 +443,7 @@
       </div>
     {/if}
   </div>
-  <Composer bind:this={composer} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? (pickerOpen = false) : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
+  <Composer bind:this={composer} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? (pickerOpen = false) : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onorphan={orphan} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
   {#if pickerOpen}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="pickback" onclick={() => (pickerOpen = false)}></div>

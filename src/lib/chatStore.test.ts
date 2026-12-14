@@ -83,6 +83,7 @@ test("a stored conversation becomes the chat state", () => {
   const s = chatFromStored({
     id: "c9",
     folder: "/w",
+    running: false,
     choice: { agent: "claude", model: "opus", effort: null },
     messages: [
       { seq: 1, role: "user", text: "look", agent: null, model: null, status: "done", images: ["/d/a.png"], tools: [] },

@@ -67,6 +67,8 @@ const MESSAGES = {
   noMatches: { vi: "Không tìm thấy hội thoại nào.", en: "No chats match." },
   interrupted: { vi: "Câu trả lời bị ngắt (app đã đóng).", en: "The reply was cut off (the app closed)." },
   answerFailed: { vi: "Câu trả lời dừng vì lỗi.", en: "The reply stopped with an error." },
+  err_history: { vi: "Không ghi được lịch sử nên tin nhắn chưa được gửi.", en: "The history could not be written, so the message was not sent." },
+  imageMissing: { vi: "Ảnh không còn", en: "Image missing" },
   err_limit: { vi: "Đang có 4 câu trả lời chạy. Chờ một cái xong rồi gửi lại.", en: "Four replies are running. Wait for one to finish, then send again." },
   running: { vi: "Đang trả lời", en: "Replying" },
   unreadReply: { vi: "Có trả lời mới", en: "New reply" },

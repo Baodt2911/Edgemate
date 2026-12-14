@@ -35,7 +35,7 @@ export interface CommandInfo { name: string; description: string }
 export interface SkillInfo { name: string; description: string; path: string }
 export interface Catalog { agent: AgentKind; status: CatalogStatus; models: ModelInfo[]; commands: CommandInfo[]; skills: SkillInfo[]; fetched_at: number; cwd: string }
 /** The cached catalog for the conversation's folder (a probe starts in the background if due). */
-export const agentCatalog = (agent: AgentKind, cwd: string | null = null) => invoke<Catalog>("agent_catalog", { agent, cwd });
+export const agentCatalog = (agent: AgentKind, cwd: string | null = null, cacheOnly = false) => invoke<Catalog>("agent_catalog", { agent, cwd, cacheOnly });
 export const refreshCatalog = (agent: AgentKind, cwd: string | null = null) => invoke<void>("refresh_catalog", { agent, cwd });
 /** A probe finished; the payload is the stored catalog (no need to ask again). */
 export const onCatalogUpdated = (f: (c: Catalog) => void): Promise<UnlistenFn> => listen<Catalog>("catalog-updated", (e) => f(e.payload));
@@ -79,7 +79,7 @@ export interface StoredMessage {
   images: string[];
   tools: { kind: import("./activity").ToolKind }[];
 }
-export interface Conversation { id: string; folder: string; choice: ConvChoice; messages: StoredMessage[] }
+export interface Conversation { id: string; folder: string; running: boolean; choice: ConvChoice; messages: StoredMessage[] }
 export const listConversations = (query: string, offset: number, limit: number) => invoke<ConvSummary[]>("list_conversations", { query, offset, limit });
 export const loadConversation = (id: string) => invoke<Conversation | null>("load_conversation", { id });
 /** The dock now shows `id` (null: a new chat); its finished replies count as seen. */

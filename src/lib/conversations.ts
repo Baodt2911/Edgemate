@@ -1,5 +1,5 @@
 import type { ConvSummary } from "./api";
-import type { Att } from "./attachments";
+import { fill, type Att } from "./attachments";
 import type { Lang } from "./i18n";
 
 /** Insert or replace an entry; newest first. */
@@ -18,6 +18,7 @@ export interface Draft { text: string; atts: Att[] }
 export function createDrafts() {
   const m = new Map<string, Draft>();
   return {
+    entries: (): [string, Draft][] => [...m.entries()],
     get: (id: string): Draft => m.get(id) ?? { text: "", atts: [] },
     set: (id: string, d: Draft) => {
       if (d.text === "" && d.atts.length === 0) m.delete(id);
@@ -36,4 +37,17 @@ export function relativeTime(ts: number, now: number, lang: Lang): string {
   if (s < 2 * 86400) return vi ? "hôm qua" : "yesterday";
   if (s < 30 * 86400) return vi ? `${Math.floor(s / 86400)} ngày` : `${Math.floor(s / 86400)} d`;
   return new Date(ts).toLocaleDateString(vi ? "vi-VN" : "en-US", { day: "numeric", month: "short" });
+}
+
+/** Images read after the user left their chat go into the draft that holds their place.
+ *  Returns that chat's id, or null when no draft has the place (it was deleted: images dropped). */
+export function placeInDrafts(drafts: ReturnType<typeof createDrafts>, placeId: number, atts: Att[]): string | null {
+  for (const [id, d] of drafts.entries()) {
+    const r = fill(d.text, d.atts, placeId, atts);
+    if (r) {
+      drafts.set(id, { text: r.text, atts: r.atts });
+      return id;
+    }
+  }
+  return null;
 }

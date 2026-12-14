@@ -22,6 +22,10 @@ const fake = {
   deleteConversation: vi.fn(),
   deleteAllConversations: vi.fn(),
   cancelPrompt: vi.fn(),
+  agentCatalog: vi.fn(),
+  switchFail: false,
+  loads: 0,
+  oldRunning: false,
 };
 vi.mock("$lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
@@ -33,7 +37,7 @@ vi.mock("$lib/api", async () => {
     glassBackground: () => Promise.resolve(null),
     focusDock: () => Promise.resolve(),
     hideDock: () => Promise.resolve(),
-    agentCatalog: (agent: string) => Promise.resolve({ agent, status: "loading", models: [], commands: [], skills: [], fetched_at: 0, cwd: "" }),
+    agentCatalog: (agent: string, cwd: string | null, cacheOnly?: boolean) => { fake.agentCatalog(agent, cwd, cacheOnly); return Promise.resolve({ agent, status: "loading", models: [], commands: [], skills: [], fetched_at: 0, cwd: "" }); },
     onCatalogUpdated: listen("catalog"),
     onDockShown: listen("shown"),
     onDockHidden: listen("hidden"),
@@ -50,13 +54,14 @@ vi.mock("$lib/api", async () => {
     listConversations: (...a: unknown[]) => { fake.listConversations(...a); return Promise.resolve(fake.list); },
     loadConversation: (id: string) => {
       fake.loadConversation(id);
-      return Promise.resolve({ id, folder: "/w", choice: { agent: "codex", model: null, effort: null }, messages: [
+      fake.loads++;
+      return Promise.resolve({ id, folder: "/w", running: fake.oldRunning, choice: { agent: "codex", model: null, effort: null }, messages: [
         { seq: 1, role: "user", text: "old question", agent: null, model: null, status: "done", images: [], tools: [] },
-        { seq: 2, role: "assistant", text: "old answer", agent: "codex", model: "gpt-6.2-sol", status: "done", images: [], tools: [] },
+        { seq: 2, role: "assistant", text: fake.oldRunning ? "snapshot v" + fake.loads : "old answer", agent: "codex", model: "gpt-6.2-sol", status: fake.oldRunning ? "running" : "done", images: [], tools: [] },
       ] });
     },
     openConversation: (...a: unknown[]) => { fake.openConversation(...a); return Promise.resolve(); },
-    switchAgent: (...a: unknown[]) => { fake.switchAgent(...a); return Promise.resolve(); },
+    switchAgent: (...a: unknown[]) => { fake.switchAgent(...a); return fake.switchFail ? Promise.reject("busy") : Promise.resolve(); },
     setChoice: () => Promise.resolve(),
     deleteConversation: (...a: unknown[]) => { fake.deleteConversation(...a); return Promise.resolve(); },
     deleteAllConversations: (...a: unknown[]) => { fake.deleteAllConversations(...a); return Promise.resolve(); },
@@ -89,6 +94,10 @@ beforeEach(() => {
   for (const k of Object.keys(handlers)) delete handlers[k];
   fake.list = [OLD];
   fake.sends = [];
+  fake.switchFail = false;
+  fake.loads = 0;
+  fake.oldRunning = false;
+  fake.agentCatalog.mockClear();
   for (const f of [fake.sendPrompt, fake.listConversations, fake.loadConversation, fake.openConversation, fake.switchAgent, fake.deleteConversation, fake.deleteAllConversations, fake.cancelPrompt]) f.mockClear();
 });
 async function launch() {
@@ -209,5 +218,98 @@ describe("agent switch in a chat", () => {
     await settle();
     expect(fake.sendPrompt.mock.calls[1][0]).toBe(conv);
     expect(fake.sendPrompt.mock.calls[1][1]).toBe("claude");
+  });
+});
+
+const openRow = async (i = 0) => { await openHistory(); (rows()[i].querySelector(".open") as HTMLElement).click(); await settle(); };
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+describe("review fixes", () => {
+  it("a reopened running chat follows its history instead of the live stream", async () => {
+    fake.oldRunning = true;
+    fake.list = [{ ...OLD, running: true }];
+    await launch();
+    await openRow();
+    expect(document.body.textContent).toContain("snapshot v1");
+    handlers.agent({ type: "text_delta", conv_id: "c-old", text: "LIVE-DUP" });
+    await wait(900);
+    await settle();
+    expect(document.body.textContent).not.toContain("LIVE-DUP");
+    expect(fake.loads).toBeGreaterThanOrEqual(2);
+    fake.oldRunning = false;
+    handlers.updated({ ...OLD, running: false, updated_at: Date.now() });
+    await settle();
+    await wait(50);
+    await settle();
+    expect(document.body.textContent).toContain("old answer");
+    const after = fake.loads;
+    await wait(900);
+    expect(fake.loads).toBe(after);
+  });
+
+  it("a refused agent switch changes nothing", async () => {
+    await launch();
+    type("hi");
+    enter();
+    fake.sends[0].resolve(1);
+    await settle();
+    handlers.agent({ type: "turn_end", conv_id: fake.sendPrompt.mock.calls[0][0], stop_reason: "end_turn" });
+    await wait(50);
+    await settle();
+    fake.switchFail = true;
+    (document.querySelector(".crow .chipbtn") as HTMLButtonElement).click();
+    flushSync();
+    ([...document.querySelectorAll(".agents .ag")].find((b) => b.textContent?.includes("Claude")) as HTMLButtonElement).click();
+    await settle();
+    expect(document.body.textContent).not.toContain("Switched to");
+    type("next");
+    enter();
+    await settle();
+    expect(fake.sendPrompt.mock.calls[1][1]).toBe("codex");
+  });
+
+  it("an unsaved draft comes back with New chat", async () => {
+    await launch();
+    type("unsent words");
+    await openRow();
+    btn("New chat").click();
+    await settle();
+    expect(box().value).toBe("unsent words");
+  });
+
+  it("a send refused after leaving keeps its draft", async () => {
+    await launch();
+    type("hi");
+    enter();
+    await settle();
+    await openRow();
+    fake.sends[0].reject("limit");
+    await settle();
+    btn("New chat").click();
+    await settle();
+    expect(box().value).toBe("hi");
+  });
+
+  it("a search is not disturbed by other chats finishing", async () => {
+    await launch();
+    await openHistory();
+    const s = document.querySelector(".hist input") as HTMLInputElement;
+    s.value = "kiwi";
+    s.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(200);
+    await settle();
+    handlers.updated({ id: "other", title: "other chat", updated_at: Date.now(), agent: "claude", running: false, unread: true });
+    await wait(400);
+    await settle();
+    expect(rows().map((r) => r.querySelector(".title")?.textContent)).toEqual(["old question"]);
+  });
+
+  it("answers show the model that gave them, and opening reads the catalog cache only", async () => {
+    await launch();
+    fake.agentCatalog.mockClear();
+    await openRow();
+    expect(document.body.textContent).toContain("Codex · GPT-6.2-Sol");
+    expect(fake.agentCatalog.mock.calls.every((c) => c[2] === true)).toBe(true);
+    expect(fake.agentCatalog).toHaveBeenCalled();
   });
 });

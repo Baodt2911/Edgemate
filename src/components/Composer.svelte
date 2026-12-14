@@ -8,13 +8,15 @@
   import { submitDraft } from "$lib/draft";
   import Suggest, { type SuggestItem } from "./Suggest.svelte";
 
-  let { dragging = false, lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal }: {
+  let { onorphan = () => {}, dragging = false, lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal }: {
     dragging?: boolean; lang: Lang; agentName: string; chip?: string; chipLocked?: boolean; onchip?: () => void; folderLabel: string; folderLocked?: boolean; running?: boolean;
     /** The agent's `/` commands; `skills` is null for agents without `$` (all but Codex). */
     commands?: api.CommandInfo[]; skills?: api.SkillInfo[] | null; cwd?: string;
     /** Returns false when the dock refused the send (the draft is then kept). */
     onsend: (text: string, atts: Att[]) => boolean; onstop: () => void; onfolder: () => void;
     onerror: (key: MsgKey) => void; onimage: (url: string, label: string) => void; onlocal: (cmd: string) => void;
+    /** Images whose place is no longer in this draft (the user switched chats meanwhile). */
+    onorphan?: (placeId: number, atts: Att[]) => void;
   } = $props();
 
   // ---- / $ @ suggestions
@@ -172,7 +174,10 @@
     const ok = files.filter((f) => !f.error && f.path && f.url).map((f) => ({ id: crypto.randomUUID(), path: f.path!, url: f.url! }));
     const caret = ta?.selectionStart ?? text.length;
     const r = fill(text, atts, id, ok);
-    if (!r) return;
+    if (!r) {
+      if (ok.length) onorphan(id, ok);
+      return;
+    }
     text = r.text;
     atts = r.atts;
     if (document.activeElement === ta) caretTo(caret > r.at ? Math.max(r.at, caret + r.delta) : caret);
