@@ -1,4 +1,4 @@
-import { syncTokens, type Att } from "./attachments";
+import { plainText, syncTokens, type Att } from "./attachments";
 
 /** Send what the composer holds. Tokens are re-synced first (a deleted token drops its image);
  *  the composer is cleared only if the send was accepted, so a refused send loses nothing. */
@@ -6,7 +6,7 @@ export function submitDraft(text: string, atts: Att[], send: (text: string, atts
   const s = syncTokens(text, atts);
   const v = s.text.trim();
   if (!v && s.atts.length === 0) return { text, atts };
-  return send(v, s.atts) ? { text: "", atts: [] } : { text, atts };
+  return send(plainText(v), s.atts) ? { text: "", atts: [] } : { text, atts };
 }
 
 export interface Serial {

@@ -6,8 +6,21 @@ export const MAX_IMAGES = 10;
 export const MAX_BYTES = 5 * 1024 * 1024;
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
-const TOKEN = /\[Image #(\d+)\]/g;
-export const token = (n: number) => `[Image #${n}]`;
+/** An invisible marker inside the tokens Edgemate inserts, so "[Image #1]" typed by hand is only
+ *  text and can never take an image. It is removed before sending (plainText). */
+const MARK = "\u{200b}";
+const TOKEN = new RegExp(String.raw`\[Image #(\d+)${MARK}\]`, "g");
+export const token = (n: number) => `[Image #${n}${MARK}]`;
+
+/** The reverse of plainText for a draft handed back: plain tokens #1..#count become image tokens. */
+export function markTokens(text: string, count: number): string {
+  return text.replace(/\[Image #(\d+)\]/g, (m, k) => (Number(k) >= 1 && Number(k) <= count ? token(Number(k)) : m));
+}
+
+/** The text as the agent should get it: plain [Image #n] tokens. */
+export function plainText(text: string): string {
+  return text.replaceAll(MARK, "");
+}
 
 /** Re-derive the images from the text: a token #k refers to atts[k-1]; images whose token is gone
  *  are dropped, a repeated token is removed, tokens are renumbered 1..n in text order. A token

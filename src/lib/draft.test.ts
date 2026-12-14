@@ -1,14 +1,14 @@
 import { describe, it, expect, vi } from "vitest";
 import { submitDraft, createSerial } from "./draft";
-import type { Att } from "./attachments";
+import { token, type Att } from "./attachments";
 
 const att = (id: string): Att => ({ id, path: "/a/" + id, url: "u" + id });
 
 describe("submitDraft", () => {
   it("a refused send keeps the untrimmed text and every image", () => {
     const atts = [att("a")];
-    const r = submitDraft("  look [Image #1]  ", atts, () => false);
-    expect(r).toEqual({ text: "  look [Image #1]  ", atts });
+    const r = submitDraft("  look " + token(1) + "  ", atts, () => false);
+    expect(r).toEqual({ text: "  look " + token(1) + "  ", atts });
   });
   it("an accepted send clears the composer", () => {
     expect(submitDraft("hi", [], () => true)).toEqual({ text: "", atts: [] });
@@ -17,6 +17,11 @@ describe("submitDraft", () => {
     const send = vi.fn(() => true);
     submitDraft("only text", [att("a")], send);
     expect(send).toHaveBeenCalledWith("only text", []);
+  });
+  it("the agent gets plain [Image #n] tokens", () => {
+    const send = vi.fn(() => true);
+    submitDraft("see " + token(1), [att("a")], send);
+    expect(send).toHaveBeenCalledWith("see [Image #1]", [att("a")]);
   });
   it("nothing to send leaves everything as it is", () => {
     const send = vi.fn(() => true);

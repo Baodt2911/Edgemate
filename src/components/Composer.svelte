@@ -2,7 +2,7 @@
   import { tick } from "svelte";
   import { t, type Lang, type MsgKey } from "$lib/i18n";
   import { composerHeight } from "$lib/composerSize";
-  import { checkImage, insertImage, removeImage, syncTokens, MAX_IMAGES, type Att } from "$lib/attachments";
+  import { checkImage, insertImage, markTokens, removeImage, syncTokens, MAX_IMAGES, type Att } from "$lib/attachments";
   import * as api from "$lib/api";
   import { acceptAt, edgemateCommands, rank, trigger, type Trigger } from "$lib/autocomplete";
   import { createSerial, submitDraft } from "$lib/draft";
@@ -104,7 +104,7 @@
 
   export function focus() { ta?.focus(); }
   /** Put a draft back (a rejected send, or a new chat that keeps what was typed). */
-  export function setDraft(v: string, images: Att[] = []) { text = v; atts = images; ta?.focus(); }
+  export function setDraft(v: string, images: Att[] = []) { text = markTokens(v, images.length); atts = images; ta?.focus(); }
   export function draft(): { text: string; atts: Att[] } { return { text, atts }; }
 
   async function caretTo(pos: number) {
