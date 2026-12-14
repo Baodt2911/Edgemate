@@ -7,12 +7,14 @@
   import { handBack } from "$lib/draft";
   import { detectLanguage, t, type Lang, type MsgKey } from "$lib/i18n";
   import { summarizeActivity } from "$lib/activity";
-  import { applyEvent, canChangeFolder, canStartNewChat, createChat, revertLastTurn, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
+  import { applyEvent, canChangeFolder, chatFromStored, createChat, revertLastTurn, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
   import { createFrameBatcher } from "$lib/markdown";
   import * as api from "$lib/api";
   import { createGlass } from "$lib/glass";
   import { whenSubscribed } from "$lib/ready";
   import Picker from "./Picker.svelte";
+  import History from "./History.svelte";
+  import { createDrafts, removeSummary, upsertSummary } from "$lib/conversations";
   import { agentMeta } from "$lib/agents";
   import { canSwitchAgent, chipLabel, imagesAllowed, resolveChoice, effortForModel, acceptCatalog, type Choice } from "$lib/picker";
   import { skillRefs } from "$lib/autocomplete";
@@ -35,7 +37,16 @@
   };
   const loadCatalog = (a: api.AgentKind) => api.agentCatalog(a, workDir()).then(keepCatalog).catch(() => {});
   const catalog = $derived(catalogs[agent]);
-  const choice = $derived<Choice | null>(resolveChoice(catalog, cfg?.choices?.[agent] ?? null));
+  /** The model and level of the open conversation (null: the agent's saved default). */
+  let convChoice = $state<Choice | null>(null);
+  const choice = $derived<Choice | null>(resolveChoice(catalog, convChoice ?? cfg?.choices?.[agent] ?? null));
+  // Saved conversations (☰), and what was typed in each one.
+  let convs = $state<api.ConvSummary[]>([]);
+  let historyOpen = $state(false);
+  let histQuery = $state("");
+  let histTimer: ReturnType<typeof setTimeout> | undefined;
+  const drafts = createDrafts();
+  const imageUrls = new Map<string, string>();
   let menuOpen = $state(false);
   let hotkeyWarn = $state<string | null>(null);
   let folder = $state<string | null>(null);
@@ -86,6 +97,13 @@
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(enqueue));
     un.push(api.onCatalogUpdated(keepCatalog));
+    un.push(api.onConversationUpdated((s) => (convs = upsertSummary(convs, s))));
+    un.push(api.onConversationDeleted((id) => {
+      convs = removeSummary(convs, id);
+      if (id === "*" || id === chat.convId) startFresh();
+    }));
+    refreshList();
+    api.openConversation(null).catch(() => {});
     un.push(api.onFilesDropping((d) => (composer ? composer.dropStarted(d.id, d.count) : api.importDrop(d.id, 0).catch(() => {}))));
     un.push(api.onDragState((over) => (dragging = over)));
     for (const a of ["agy", "codex", "claude"] as const) loadCatalog(a);
@@ -96,6 +114,7 @@
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (menuOpen) { menuOpen = false; return; }
+      if (historyOpen) { historyOpen = false; return; }
       if (pickerOpen) { pickerOpen = false; return; }
       if (lightbox) return;
       api.hideDock().catch((err) => showToast(String(err)));
@@ -107,15 +126,74 @@
     return () => { window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
   });
 
+  /** A new chat; the current one keeps running and stays in the list (☰). */
   function newChat() {
-    if (!canStartNewChat(chat)) { showToast(t("newChatBlocked", lang), 3000); return; }
-    // The old chat can never be reached again: stop its agent now.
-    api.closeConversation(chat.convId).catch(() => {});
+    if (composer) drafts.set(chat.convId, composer.draft());
+    startFresh();
+  }
+  function startFresh() {
     chat = createChat(crypto.randomUUID());
     turns.reset();
     folder = null;
+    convChoice = null;
+    composer?.setDraft("", []);
+    api.openConversation(null).catch(() => {});
     loadCatalog(agent); // back to the default folder's commands and skills
     composer?.focus();
+  }
+  function refreshList() {
+    api.listConversations(histQuery, 0, 50).then((l) => (convs = l)).catch(() => {});
+  }
+  function moreList() {
+    api.listConversations(histQuery, convs.length, 50).then((l) => {
+      const have = new Set(convs.map((c) => c.id));
+      convs = [...convs, ...l.filter((c) => !have.has(c.id))];
+    }).catch(() => {});
+  }
+  function searchList(q: string) {
+    histQuery = q;
+    clearTimeout(histTimer);
+    histTimer = setTimeout(refreshList, 150);
+  }
+  function toggleHistory() {
+    historyOpen = !historyOpen;
+    if (historyOpen) { menuOpen = false; pickerOpen = false; refreshList(); }
+  }
+  /** Show a saved conversation (a running one keeps streaming into it). */
+  async function openConv(id: string) {
+    historyOpen = false;
+    if (id === chat.convId) return;
+    if (composer) drafts.set(chat.convId, composer.draft());
+    const c = await api.loadConversation(id).catch(() => null);
+    if (!c) return;
+    chat = { ...chatFromStored(c), running: convs.find((s) => s.id === id)?.running ?? false };
+    turns.reset();
+    agent = c.choice.agent;
+    convChoice = c.choice.model ? { model: c.choice.model, effort: c.choice.effort } : null;
+    folder = c.folder === cfg?.default_cwd ? null : c.folder;
+    const d = drafts.get(id);
+    composer?.setDraft(d.text, d.atts);
+    api.openConversation(id).catch(() => {});
+    loadCatalog(agent);
+    loadImages(id);
+    queueMicrotask(() => chatEl && (chatEl.scrollTop = chatEl.scrollHeight));
+  }
+  /** Saved images are fetched when their conversation is shown. */
+  async function loadImages(id: string) {
+    const want = chat.messages.flatMap((m) => m.imagePaths ?? []);
+    for (const p of want) {
+      if (imageUrls.has(p)) continue;
+      const url = await api.imageData(p).catch(() => null);
+      if (url) imageUrls.set(p, url);
+    }
+    if (chat.convId !== id) return;
+    chat = { ...chat, messages: chat.messages.map((m) => (m.imagePaths?.length ? { ...m, images: m.imagePaths.map((p) => imageUrls.get(p) ?? "") } : m)) };
+  }
+  async function removeConv(id: string) {
+    await api.deleteConversation(id).catch(() => {});
+  }
+  async function removeAll() {
+    await api.deleteAllConversations().catch(() => {});
   }
   /** False when the dock refuses the send (the composer then keeps the draft). `raw` keeps the
    *  image markers: the transcript and a refused send use it, the agent gets the plain text. */
@@ -126,17 +204,17 @@
       showToast(t("notice_images_unsupported", lang), 4000);
       return false;
     }
-    chat = userMessage(chat, raw, atts.map((a) => a.url));
+    chat = userMessage(chat, raw, atts.map((a) => a.url), { agent, model: choice?.model ?? null });
     const convId = chat.convId;
     const skills = agent === "codex" ? skillRefs(text, catalog?.skills ?? []) : [];
-    const sent = api.sendPrompt(convId, agent, text, folder, { images: imagesInOrder(atts), skills, model: choice?.model ?? null, effort: choice?.effort ?? null });
+    const sent = api.sendPrompt(convId, agent, text, folder, { raw, images: imagesInOrder(atts), skills, model: choice?.model ?? null, effort: choice?.effort ?? null });
     turns.begin(sent);
     sent.catch((err) => {
       if (chat.convId !== convId) return;
       // Refused before the agent got it: the draft comes back, unless something newer was typed
       // meanwhile (then the refused text stays readable in the transcript).
       const e = String(err);
-      const why = e.includes("busy") ? "err_busy" : e.includes("bad_attachment") ? "attachmentMissing" : null;
+      const why = e.includes("busy") ? "err_busy" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : null;
       if (why) {
         const back = !!composer && handBack(composer.draft());
         chat = revertLastTurn(chat, !back);
@@ -152,16 +230,25 @@
     cfg = next;
     api.setConfig(next).catch(() => {});
   }
+  /** The model/level becomes the agent's default and the open conversation's choice. */
   function saveChoice(c: Choice) {
+    convChoice = c;
+    if (chat.messages.length) api.setChoice(chat.convId, { agent, model: c.model, effort: c.effort }).catch(() => {});
     if (!cfg) return;
     saveConfig({ ...cfg, choices: { ...cfg.choices, [agent]: c } });
   }
-  /** Another agent always means a new chat; what was typed (and its images) stays in the composer. */
+  /** Another agent continues the same chat: nothing is sent now; the next message carries the
+   *  earlier conversation to it (handoff, in Rust). */
   function pickAgent(k: api.AgentKind) {
     if (k === agent) return;
-    if (!canSwitchAgent(chat)) { showToast(t("newChatBlocked", lang), 3000); return; }
-    newChat();
+    if (!canSwitchAgent(chat)) { showToast(t("err_busy", lang), 3000); return; }
+    if (chat.messages.length) {
+      const c = cfg?.choices?.[k];
+      api.switchAgent(chat.convId, { agent: k, model: c?.model ?? null, effort: c?.effort ?? null }).catch(() => {});
+      chat = { ...chat, messages: [...chat.messages, { role: "notice", text: "switched:" + k, tools: [] }] };
+    }
     agent = k;
+    convChoice = null;
     if (cfg) saveConfig({ ...cfg, last_agent: k });
   }
   function pickModel(id: string) {
@@ -189,7 +276,8 @@
   async function stop() {
     const convId = chat.convId;
     const id = await turns.stopTarget();
-    if (id !== null) api.cancelPrompt(convId, id);
+    // A reopened chat that is still replying has no turn id here: stop whatever it runs.
+    if (id !== null || chat.running) api.cancelPrompt(convId, id);
   }
   async function chooseFolder() {
     if (!canChangeFolder(chat)) return;
@@ -207,8 +295,11 @@
 
 <div class="dock" class:away bind:this={dockEl} style={bg ? `background-image:url(${bg})` : ""}>
   <div class="head">
+    <button class="ib" type="button" title={t("history", lang)} aria-label={t("history", lang)} aria-expanded={historyOpen} onclick={toggleHistory}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
     <div class="ctitle">{chat.messages[0]?.text.slice(0, 42) ?? t("newChat", lang)}</div>
-    <button class="ib" type="button" title={canStartNewChat(chat) ? t("newChat", lang) : t("newChatBlocked", lang)} aria-label={t("newChat", lang)} disabled={!canStartNewChat(chat)} onclick={newChat}>
+    <button class="ib" type="button" title={t("newChat", lang)} aria-label={t("newChat", lang)} onclick={newChat}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
     </button>
     <div class="menuwrap">
@@ -235,7 +326,7 @@
       <div class="empty"><img class="agico big" class:inv={meta.invert} src={meta.icon} alt="" /><div>{t("newChatWith", lang, { agent: agentName })}</div></div>
     {/if}
     {#each chat.messages as m, i (i)}
-      <Message role={m.role} text={m.text} {agentName} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} onimage={(url, label) => (lightbox = { url, label })} />
+      <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} status={m.status} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} onimage={(url, label) => (lightbox = { url, label })} />
     {/each}
     {#if chat.error}
       <div class="err">
@@ -252,6 +343,11 @@
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="pickback" onclick={() => (pickerOpen = false)}></div>
     <Picker {lang} {agent} {catalogs} {choice} onagent={pickAgent} onmodel={pickModel} oneffort={pickEffort} />
+  {/if}
+  {#if historyOpen}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="pickback" onclick={() => (historyOpen = false)}></div>
+    <History {lang} items={convs} current={chat.convId} query={histQuery} onquery={searchList} onopen={openConv} ondelete={removeConv} ondeleteall={removeAll} onmore={moreList} />
   {/if}
   <Lightbox url={lightbox?.url ?? null} label={lightbox?.label ?? ""} {lang} onclose={() => (lightbox = null)} />
 </div>

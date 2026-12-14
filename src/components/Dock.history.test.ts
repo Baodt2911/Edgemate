@@ -1,0 +1,213 @@
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
+import { mount, unmount, flushSync, tick } from "svelte";
+import catalogs from "./fixtures/catalogs.json";
+
+// The dock with a saved history, against a fake Rust side.
+const handlers: Record<string, (p: unknown) => void> = {};
+let config: Record<string, unknown>;
+function deferred<T>() {
+  let resolve!: (v: T) => void, reject!: (e: unknown) => void;
+  const promise = new Promise<T>((a, b) => { resolve = a; reject = b; });
+  return { promise, resolve, reject };
+}
+const OLD = { id: "c-old", title: "old question", updated_at: Date.now() - 60_000, agent: "codex", running: false, unread: false };
+const fake = {
+  list: [] as unknown[],
+  sends: [] as ReturnType<typeof deferred<number>>[],
+  sendPrompt: vi.fn(),
+  listConversations: vi.fn(),
+  loadConversation: vi.fn(),
+  openConversation: vi.fn(),
+  switchAgent: vi.fn(),
+  deleteConversation: vi.fn(),
+  deleteAllConversations: vi.fn(),
+  cancelPrompt: vi.fn(),
+};
+vi.mock("$lib/api", async () => {
+  const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
+  return {
+    getConfig: () => Promise.resolve(config),
+    setConfig: (c: Record<string, unknown>) => { config = c; return Promise.resolve(c); },
+    hotkeyError: () => Promise.resolve(null),
+    dockVisible: () => Promise.resolve(true),
+    glassBackground: () => Promise.resolve(null),
+    focusDock: () => Promise.resolve(),
+    hideDock: () => Promise.resolve(),
+    agentCatalog: (agent: string) => Promise.resolve({ agent, status: "loading", models: [], commands: [], skills: [], fetched_at: 0, cwd: "" }),
+    onCatalogUpdated: listen("catalog"),
+    onDockShown: listen("shown"),
+    onDockHidden: listen("hidden"),
+    onWallpaperChanged: listen("wall"),
+    onAgentEvent: listen("agent"),
+    onOpenSettings: listen("settings"),
+    onHotkeyError: listen("hotkey"),
+    onFilesDropping: listen("dropping"),
+    onDragState: listen("drag"),
+    onConversationUpdated: listen("updated"),
+    onConversationDeleted: listen("deleted"),
+    sendPrompt: (...a: unknown[]) => { fake.sendPrompt(...a); const d = deferred<number>(); fake.sends.push(d); return d.promise; },
+    cancelPrompt: (...a: unknown[]) => { fake.cancelPrompt(...a); return Promise.resolve(); },
+    listConversations: (...a: unknown[]) => { fake.listConversations(...a); return Promise.resolve(fake.list); },
+    loadConversation: (id: string) => {
+      fake.loadConversation(id);
+      return Promise.resolve({ id, folder: "/w", choice: { agent: "codex", model: null, effort: null }, messages: [
+        { seq: 1, role: "user", text: "old question", agent: null, model: null, status: "done", images: [], tools: [] },
+        { seq: 2, role: "assistant", text: "old answer", agent: "codex", model: "gpt-6.2-sol", status: "done", images: [], tools: [] },
+      ] });
+    },
+    openConversation: (...a: unknown[]) => { fake.openConversation(...a); return Promise.resolve(); },
+    switchAgent: (...a: unknown[]) => { fake.switchAgent(...a); return Promise.resolve(); },
+    setChoice: () => Promise.resolve(),
+    deleteConversation: (...a: unknown[]) => { fake.deleteConversation(...a); return Promise.resolve(); },
+    deleteAllConversations: (...a: unknown[]) => { fake.deleteAllConversations(...a); return Promise.resolve(); },
+    imageData: () => Promise.resolve("data:x"),
+    searchFiles: () => new Promise(() => {}),
+  };
+});
+
+const saved = { ro: globalThis.ResizeObserver, mm: window.matchMedia, an: Element.prototype.animate, si: Element.prototype.scrollIntoView };
+afterAll(() => {
+  globalThis.ResizeObserver = saved.ro;
+  window.matchMedia = saved.mm;
+  Element.prototype.animate = saved.an;
+  Element.prototype.scrollIntoView = saved.si;
+});
+globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+window.matchMedia = ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+Element.prototype.animate = (() => ({ cancel() {}, finished: Promise.resolve() })) as unknown as typeof Element.prototype.animate;
+Element.prototype.scrollIntoView = () => {};
+
+const { default: Dock } = await import("./Dock.svelte");
+
+async function settle() {
+  for (let i = 0; i < 5; i++) { await tick(); await new Promise((r) => setTimeout(r, 0)); }
+  flushSync();
+}
+let dock: ReturnType<typeof mount> | null = null;
+afterEach(() => { if (dock) unmount(dock); dock = null; document.body.innerHTML = ""; });
+beforeEach(() => {
+  for (const k of Object.keys(handlers)) delete handlers[k];
+  fake.list = [OLD];
+  fake.sends = [];
+  for (const f of [fake.sendPrompt, fake.listConversations, fake.loadConversation, fake.openConversation, fake.switchAgent, fake.deleteConversation, fake.deleteAllConversations, fake.cancelPrompt]) f.mockClear();
+});
+async function launch() {
+  config = { hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "en", default_agent: "agy", default_cwd: "/w", last_agent: "codex", choices: {} };
+  dock = mount(Dock, { target: document.body });
+  await settle();
+  for (const c of catalogs) handlers.catalog(c);
+  await settle();
+}
+const box = () => document.querySelector("textarea") as HTMLTextAreaElement;
+function type(v: string) { const ta = box(); ta.value = v; ta.setSelectionRange(v.length, v.length); ta.dispatchEvent(new Event("input", { bubbles: true })); flushSync(); }
+function enter() { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); flushSync(); }
+const btn = (label: string) => document.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement;
+async function openHistory() { btn("Chat history").click(); await settle(); }
+const rows = () => [...document.querySelectorAll(".hist .row")] as HTMLElement[];
+
+describe("history panel", () => {
+  it("lists saved chats and opens one with its draft", async () => {
+    await launch();
+    await openHistory();
+    expect(rows().map((r) => r.querySelector(".title")?.textContent)).toEqual(["old question"]);
+    (rows()[0].querySelector(".open") as HTMLElement).click();
+    await settle();
+    expect(fake.loadConversation).toHaveBeenCalledWith("c-old");
+    expect(fake.openConversation).toHaveBeenLastCalledWith("c-old");
+    expect(document.body.textContent).toContain("old answer");
+    type("draft for old");
+    btn("New chat").click();
+    await settle();
+    expect(box().value).toBe("");
+    await openHistory();
+    (rows()[0].querySelector(".open") as HTMLElement).click();
+    await settle();
+    expect(box().value).toBe("draft for old");
+  });
+
+  it("search asks Rust with the query", async () => {
+    await launch();
+    await openHistory();
+    const s = document.querySelector(".hist input") as HTMLInputElement;
+    s.value = "kiwi";
+    s.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 200));
+    await settle();
+    expect(fake.listConversations).toHaveBeenLastCalledWith("kiwi", 0, 50);
+  });
+
+  it("delete asks first, then removes", async () => {
+    await launch();
+    await openHistory();
+    (rows()[0].querySelector(".del") as HTMLElement).click();
+    await settle();
+    expect(fake.deleteConversation).not.toHaveBeenCalled();
+    (rows()[0].querySelector(".del.confirm") as HTMLElement).click();
+    await settle();
+    expect(fake.deleteConversation).toHaveBeenCalledWith("c-old");
+    handlers.deleted("c-old");
+    await settle();
+    expect(rows().length).toBe(0);
+  });
+
+  it("a reply in the background marks its chat unread; a running chat shows it", async () => {
+    await launch();
+    await openHistory();
+    handlers.updated({ id: "other", title: "other chat", updated_at: Date.now(), agent: "claude", running: false, unread: true });
+    handlers.updated({ ...OLD, running: true, updated_at: Date.now() - 1000 });
+    await settle();
+    expect(rows()[0].querySelector(".dot.unread")).not.toBeNull();
+    expect(rows()[1].querySelector(".dot.run")).not.toBeNull();
+  });
+});
+
+describe("concurrent chats", () => {
+  it("a new chat leaves the running one alone", async () => {
+    await launch();
+    type("hi");
+    enter();
+    await settle();
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(btn("New chat").disabled).toBe(false);
+    btn("New chat").click();
+    await settle();
+    expect(fake.cancelPrompt).not.toHaveBeenCalled();
+    expect(fake.openConversation).toHaveBeenLastCalledWith(null);
+  });
+
+  it("the limit refusal gives the draft back with its message", async () => {
+    await launch();
+    type("hi");
+    enter();
+    fake.sends[0].reject("limit");
+    await settle();
+    expect(box().value).toBe("hi");
+    expect(document.body.textContent).toContain("Four replies are running");
+  });
+});
+
+describe("agent switch in a chat", () => {
+  it("stays in the conversation and the next message goes to the new agent", async () => {
+    await launch();
+    type("hi");
+    enter();
+    fake.sends[0].resolve(1);
+    await settle();
+    const conv = fake.sendPrompt.mock.calls[0][0];
+    handlers.agent({ type: "turn_end", conv_id: conv, stop_reason: "end_turn" });
+    await new Promise((r) => setTimeout(r, 50)); // events are applied once per animation frame
+    await settle();
+    (document.querySelector(".crow .chipbtn") as HTMLButtonElement).click();
+    flushSync();
+    const claude = [...document.querySelectorAll(".agents .ag")].find((b) => b.textContent?.includes("Claude")) as HTMLButtonElement;
+    claude.click();
+    await settle();
+    expect(fake.switchAgent).toHaveBeenCalledWith(conv, expect.objectContaining({ agent: "claude" }));
+    expect(document.body.textContent).toContain("Switched to Claude");
+    type("next");
+    enter();
+    await settle();
+    expect(fake.sendPrompt.mock.calls[1][0]).toBe(conv);
+    expect(fake.sendPrompt.mock.calls[1][1]).toBe("claude");
+  });
+});

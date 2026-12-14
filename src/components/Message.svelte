@@ -3,9 +3,11 @@
   import { activityLabel, type ActivitySummary } from "$lib/activity";
   import { noticeText, t, type Lang } from "$lib/i18n";
   import { splitTokens } from "$lib/attachments";
+  import { agentMeta } from "$lib/agents";
+  import type { AgentKind, MsgStatus } from "$lib/api";
 
-  let { role, text, agentName = "", activity = { commands: 0, files: 0 }, running = false, lang, images = [], onimage }: {
-    role: "user" | "assistant" | "notice"; text: string; agentName?: string; activity?: ActivitySummary; running?: boolean; lang: Lang;
+  let { role, text, agentName = "", status = "done", activity = { commands: 0, files: 0 }, running = false, lang, images = [], onimage }: {
+    role: "user" | "assistant" | "notice"; text: string; agentName?: string; status?: MsgStatus; activity?: ActivitySummary; running?: boolean; lang: Lang;
     images?: string[]; onimage?: (url: string, label: string) => void;
   } = $props();
 
@@ -64,12 +66,13 @@
     {#each parts as p, i (i)}{#if p.img}<button type="button" class="itok" onclick={() => onimage?.(p.img!, p.text)}>{p.text}<img class="peekimg" src={p.img} alt="" /></button>{:else}{p.text}{/if}{/each}
   </div>
 {:else if role === "notice"}
-  <div class="notice">{noticeText(text, lang)}</div>
+  <div class="notice">{noticeText(text, lang, (a) => agentMeta(a as AgentKind).name)}</div>
 {:else}
   <div class="msg ai">
     <div class="who">{agentName}</div>
     {#if text}<div class="md" use:codeButtons={html}>{@html html}</div>{/if}
     {#if act}<div class="act">{act}</div>{/if}
+    {#if status === "interrupted"}<div class="act">{t("interrupted", lang)}</div>{:else if status === "error"}<div class="act">{t("answerFailed", lang)}</div>{/if}
     {#if running && !text}<div class="typing">{t("replying", lang)}</div>{/if}
   </div>
 {/if}

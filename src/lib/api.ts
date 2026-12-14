@@ -52,7 +52,6 @@ export const pasteImage = () => invoke<DroppedFile | null>("paste_image");
 export const saveAttachment = (data: string, mime: string) => invoke<string>("save_attachment", { data, mime });
 /** Stop the turn `turnId` (from sendPrompt); null stops whatever turn the chat is running. */
 export const cancelPrompt = (convId: string, turnId: number | null) => invoke<void>("cancel_prompt", { convId, turnId });
-export const closeConversation = (convId: string) => invoke<void>("close_conversation", { convId });
 export const dockVisible = () => invoke<boolean>("dock_visible");
 export const pickFolder = () => invoke<string | null>("pick_folder");
 export const quitApp = () => invoke<void>("quit_app");
