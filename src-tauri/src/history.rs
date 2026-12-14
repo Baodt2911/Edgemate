@@ -417,7 +417,7 @@ impl History {
             .optional()
     }
 
-    fn summary(r: &rusqlite::Row) -> R<ConvSummary> {
+    fn summary_row(r: &rusqlite::Row) -> R<ConvSummary> {
         Ok(ConvSummary {
             id: r.get(0)?,
             title: r.get(1)?,
@@ -435,14 +435,27 @@ impl History {
         let order = "ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2";
         if query.trim().is_empty() {
             let mut st = db.prepare(&format!("{cols} {order}"))?;
-            let rows = st.query_map(params![limit, offset], Self::summary)?;
+            let rows = st.query_map(params![limit, offset], Self::summary_row)?;
             return rows.collect();
         }
         let mut st = db.prepare(&format!(
             "{cols} WHERE c.title_fold LIKE ?3 ESCAPE '\\' OR EXISTS(SELECT 1 FROM messages m WHERE m.conv=c.id AND m.role!='notice' AND m.text_fold LIKE ?3 ESCAPE '\\') {order}"
         ))?;
-        let rows = st.query_map(params![limit, offset, like_pattern(query)], Self::summary)?;
+        let rows = st.query_map(params![limit, offset, like_pattern(query)], Self::summary_row)?;
         rows.collect()
+    }
+
+    /// The list entry of one conversation.
+    pub fn summary(&self, conv: &str) -> R<Option<ConvSummary>> {
+        self.db
+            .lock()
+            .unwrap()
+            .query_row("SELECT id, title, updated_at, agent, running, unread FROM conversations WHERE id=?1", [conv], Self::summary_row)
+            .optional()
+    }
+
+    pub fn exists(&self, conv: &str) -> R<bool> {
+        Ok(self.summary(conv)?.is_some())
     }
 
     pub fn load(&self, conv: &str) -> R<Option<Conversation>> {

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 pub const MAX_BYTES: usize = 5 * 1024 * 1024;
 
 /// The image type the bytes really are (magic numbers), whatever the name or claim says.
-fn sniff(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn sniff(bytes: &[u8]) -> Option<&'static str> {
     match image::guess_format(bytes).ok()? {
         image::ImageFormat::Png => Some("image/png"),
         image::ImageFormat::Jpeg => Some("image/jpeg"),
@@ -262,6 +262,25 @@ pub async fn import_drop(app: tauri::AppHandle, drops: tauri::State<'_, Drops>, 
 }
 
 
+/// Remove image files in the attachments folder that no conversation uses and that are older than
+/// `older_than` (pasted into a draft and never sent). Returns how many were removed.
+pub fn sweep(dir: &Path, in_use: &std::collections::HashSet<PathBuf>, older_than: std::time::Duration) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let p = e.path();
+        let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+        if !meta.file_type().is_file() || in_use.contains(&p) {
+            continue;
+        }
+        let old = meta.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|age| age >= older_than);
+        if old && std::fs::remove_file(&p).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
 /// The images of a send, checked at the trust boundary: at most ten regular files (not links)
 /// that Edgemate itself saved under `<data_dir>/attachments`, of an image type and size it accepts.
 pub fn validate(paths: &[PathBuf], data_dir: &Path) -> Result<Vec<PathBuf>, &'static str> {
@@ -312,6 +331,20 @@ pub fn save_attachment(app: tauri::AppHandle, data: String, mime: String) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sweep_removes_only_old_unused() {
+        let d = tempfile::tempdir().unwrap();
+        let used = d.path().join("used.png");
+        let unused = d.path().join("unused.png");
+        std::fs::write(&used, b"x").unwrap();
+        std::fs::write(&unused, b"x").unwrap();
+        let in_use: std::collections::HashSet<PathBuf> = [used.clone()].into();
+        assert_eq!(sweep(d.path(), &in_use, std::time::Duration::from_secs(3600)), 0, "recent drafts are kept");
+        assert_eq!(sweep(d.path(), &in_use, std::time::Duration::ZERO), 1);
+        assert!(used.exists() && !unused.exists());
+        assert_eq!(sweep(&d.path().join("missing"), &in_use, std::time::Duration::ZERO), 0);
+    }
 
     /// A real (tiny) image of the given format.
     fn img(fmt: image::ImageFormat) -> Vec<u8> {

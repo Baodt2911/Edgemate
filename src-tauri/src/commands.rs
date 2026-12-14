@@ -1,9 +1,11 @@
 //! Chat commands: prompts go to the SessionManager, events come back as `agent-event`.
-use crate::agent::manager::SessionManager;
+use crate::agent::manager::{Reject, SessionManager, Start};
 use crate::agent::catalog::{Catalog, CatalogStore};
 use crate::agent::launch::default_spec;
 use crate::agent::{AgentEvent, Prompt, SkillRef};
 use crate::config::AgentKind;
+use crate::history::{ConvChoice, ConvSummary, Conversation, History};
+use crate::recorder::{plan_send, Recorder};
 use crate::AppState;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -11,6 +13,34 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 pub struct Agents(pub Arc<SessionManager>);
+
+/// The conversation history and the recorder that writes agent events into it.
+pub struct Hist {
+    pub history: Arc<History>,
+    pub recorder: Arc<Recorder>,
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// Folders a conversation may run in: picked with the dialog, or used by a saved conversation.
+pub fn known_folders(picked: &HashSet<PathBuf>, h: &History) -> HashSet<PathBuf> {
+    let mut k = picked.clone();
+    k.extend(h.folders().unwrap_or_default());
+    k
+}
+
+fn remove_files(dir: &Path, files: Vec<PathBuf>) -> usize {
+    files.into_iter().filter(|f| f.starts_with(dir) && std::fs::remove_file(f).is_ok()).count()
+}
+
+/// Delete a conversation: stop its turn and agents, drop it from the history, remove the images
+/// only it used (only files inside `attachments`). Returns how many files were removed.
+pub async fn delete_now(mgr: &SessionManager, h: &History, attachments: &Path, id: &str) -> usize {
+    mgr.discard(id).await;
+    remove_files(attachments, h.delete(id).unwrap_or_default())
+}
 
 /// What the webview may see of an event. Tool titles (commands, paths) can hold secrets typed into
 /// a command line and the dock only shows counts, so they stay in Rust.
@@ -37,8 +67,8 @@ pub fn resolve_dir(asked: Option<&str>, default: &Path, picked: &HashSet<PathBuf
 fn allowed_dir(app: &AppHandle, asked: Option<&str>) -> PathBuf {
     let st = app.state::<AppState>();
     let default = st.config.lock().unwrap().default_cwd.clone();
-    let picked = st.picked.lock().unwrap();
-    resolve_dir(asked, &default, &picked)
+    let known = known_folders(&st.picked.lock().unwrap(), &app.state::<Hist>().history);
+    resolve_dir(asked, &default, &known)
 }
 
 /// Probe `agent`'s CLI in `cwd` in the background (one probe per agent at a time); the stored
@@ -88,10 +118,11 @@ pub async fn search_files(app: AppHandle, cwd: String, query: String) -> Vec<cra
 pub fn send_prompt(
     app: AppHandle,
     agents: State<Agents>,
-    state: State<AppState>,
+    hist: State<Hist>,
     conv_id: String,
     agent: AgentKind,
     text: String,
+    raw: Option<String>,
     cwd: Option<String>,
     images: Option<Vec<String>>,
     skills: Option<Vec<SkillRef>>,
@@ -101,37 +132,139 @@ pub fn send_prompt(
     let data_dir = app.path().app_data_dir().map_err(|_| "bad_attachment".to_string())?;
     let images: Vec<PathBuf> = images.unwrap_or_default().into_iter().map(PathBuf::from).collect();
     let images = if images.is_empty() { images } else { crate::attachments::validate(&images, &data_dir).map_err(String::from)? };
-    let prompt = Prompt {
-        text,
-        images,
-        skills: skills.unwrap_or_default(),
-        model,
-        effort,
-    };
     let cwd = allowed_dir(&app, cwd.as_deref());
-    let _ = &state;
     let mgr = agents.0.clone();
-    // Reserve the turn before returning so Stop can always reach it.
-    // A rejected send is answered to its caller only; the running turn is untouched.
-    let Ok(turn) = mgr.reserve(&conv_id) else {
-        return Err("busy".into());
+    let (history, recorder) = (hist.history.clone(), hist.recorder.clone());
+    // Reserve the turn before returning so Stop can always reach it. A refused send records
+    // nothing and is answered to its caller only; the running turn is untouched.
+    let turn = mgr.reserve_for(&conv_id, agent).map_err(|r| match r {
+        Reject::Busy => "busy".to_string(),
+        Reject::Limit => "limit".to_string(),
+    })?;
+    let choice = ConvChoice { agent, model: model.clone(), effort: effort.clone() };
+    let now = now_ms();
+    let planned = history
+        .ensure_conversation(&conv_id, &cwd.display().to_string(), &choice, now)
+        .and_then(|_| history.set_choice(&conv_id, &choice))
+        .and_then(|_| plan_send(&history, &conv_id, agent, &text, raw.as_deref().unwrap_or(&text), &images, now));
+    let planned = match planned {
+        Ok(p) => p,
+        Err(_) => {
+            mgr.release(&conv_id, turn);
+            return Err("history_failed".into());
+        }
     };
+    let prompt = Prompt { text: planned.text, images, skills: skills.unwrap_or_default(), model, effort };
+    let start = Start { resume: planned.start.resume, fallback: planned.start.fallback.map(|f| Prompt { text: f.text, ..prompt.clone() }) };
+    if let Some(s) = recorder.begin_turn(&conv_id, &choice, now) {
+        let _ = app.emit("conversation-updated", s);
+    }
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let forward = {
-            let app = app.clone();
+            let (app, recorder) = (app.clone(), recorder.clone());
             tauri::async_runtime::spawn(async move {
-                while let Some(ev) = rx.recv().await {
-                    if let Some(ev) = ui_event(ev) {
-                        let _ = app.emit("agent-event", ev);
+                // Streamed text is written every half second even while the agent is quiet.
+                let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
+                loop {
+                    tokio::select! {
+                        ev = rx.recv() => {
+                            let Some(ev) = ev else { break };
+                            if let Some(s) = recorder.on_event(&ev, now_ms()) {
+                                let _ = app.emit("conversation-updated", s);
+                            }
+                            if let Some(ev) = ui_event(ev) {
+                                let _ = app.emit("agent-event", ev);
+                            }
+                        }
+                        _ = tick.tick() => recorder.flush_all(),
                     }
                 }
             })
         };
-        mgr.run_reserved(&conv_id, agent, cwd, prompt, tx).await;
+        mgr.run_with(&conv_id, agent, cwd, prompt, start, tx).await;
         let _ = forward.await;
     });
     Ok(turn)
+}
+
+/// Saved conversations, newest first; `query` matches titles and message text.
+#[tauri::command]
+pub fn list_conversations(hist: State<Hist>, query: String, offset: u32, limit: u32) -> Vec<ConvSummary> {
+    hist.history.list(&query, offset, limit.min(200)).unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn load_conversation(hist: State<Hist>, id: String) -> Option<Conversation> {
+    hist.history.load(&id).ok().flatten()
+}
+
+/// The dock shows conversation `id` (None: a new, unsaved one): its replies are seen.
+#[tauri::command]
+pub fn open_conversation(app: AppHandle, hist: State<Hist>, id: Option<String>) {
+    *hist.recorder.open.lock().unwrap() = id.clone();
+    if let Some(id) = id {
+        let _ = hist.history.set_unread(&id, false);
+        if let Ok(Some(s)) = hist.history.summary(&id) {
+            let _ = app.emit("conversation-updated", s);
+        }
+    }
+}
+
+/// Switch the conversation to another agent (nothing is sent until the next message).
+#[tauri::command]
+pub fn switch_agent(agents: State<Agents>, hist: State<Hist>, id: String, choice: ConvChoice) -> Result<(), String> {
+    if agents.0.running(&id) {
+        return Err("busy".into());
+    }
+    if hist.history.exists(&id).unwrap_or(false) {
+        let _ = hist.history.set_choice(&id, &choice);
+        let code = format!("switched:{}", serde_json::to_value(choice.agent).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default());
+        let _ = hist.history.add_notice(&id, &code, Some(choice.agent), now_ms());
+    }
+    Ok(())
+}
+
+/// Model or thinking level changed within the same agent.
+#[tauri::command]
+pub fn set_choice(hist: State<Hist>, id: String, choice: ConvChoice) {
+    if hist.history.exists(&id).unwrap_or(false) {
+        let _ = hist.history.set_choice(&id, &choice);
+    }
+}
+
+#[tauri::command]
+pub async fn delete_conversation(app: AppHandle, id: String) -> Result<(), String> {
+    let mgr = app.state::<Agents>().0.clone();
+    let history = app.state::<Hist>().history.clone();
+    let dir = app.path().app_data_dir().map_err(|_| "delete_failed".to_string())?.join("attachments");
+    delete_now(&mgr, &history, &dir, &id).await;
+    let _ = app.emit("conversation-deleted", id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn delete_all_conversations(app: AppHandle) -> Result<(), String> {
+    let mgr = app.state::<Agents>().0.clone();
+    let history = app.state::<Hist>().history.clone();
+    let dir = app.path().app_data_dir().map_err(|_| "delete_failed".to_string())?.join("attachments");
+    for s in history.list("", 0, u32::MAX).unwrap_or_default() {
+        mgr.discard(&s.id).await;
+    }
+    remove_files(&dir, history.delete_all().unwrap_or_default());
+    let _ = app.emit("conversation-deleted", "*");
+    Ok(())
+}
+
+/// A saved image of a conversation, as a data URL (only files Edgemate saved itself).
+#[tauri::command]
+pub fn image_data(app: AppHandle, path: String) -> Result<String, String> {
+    use base64::Engine;
+    let data_dir = app.path().app_data_dir().map_err(|_| "bad_attachment".to_string())?;
+    let p = crate::attachments::validate(&[PathBuf::from(path)], &data_dir).map_err(String::from)?;
+    let bytes = std::fs::read(&p[0]).map_err(|_| "bad_attachment".to_string())?;
+    let mime = crate::attachments::sniff(&bytes).ok_or_else(|| "bad_attachment".to_string())?;
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)))
 }
 
 #[tauri::command]
@@ -142,13 +275,6 @@ pub async fn cancel_prompt(agents: State<'_, Agents>, conv_id: String, turn_id: 
         }
         None => agents.0.cancel(&conv_id).await,
     }
-    Ok(())
-}
-
-/// The user started a new chat: the old one can never be reached again, so stop its agent.
-#[tauri::command]
-pub async fn close_conversation(agents: State<'_, Agents>, conv_id: String) -> Result<(), String> {
-    agents.0.forget(&conv_id).await;
     Ok(())
 }
 
@@ -173,6 +299,7 @@ pub fn quit(app: &AppHandle) {
     let catalogs = app.state::<Catalogs>().0.clone();
     tauri::async_runtime::spawn(async move {
         mgr.shutdown_all().await;
+        app.state::<Hist>().recorder.flush_all();
         catalogs.shutdown().await;
         app.exit(0);
     });
@@ -233,6 +360,51 @@ mod tests {
         assert_eq!(ui_event(s), None);
         let t = AgentEvent::TextDelta { conv_id: "c".into(), text: "hi".into() };
         assert_eq!(ui_event(t.clone()), Some(t));
+    }
+
+    #[test]
+    fn conversation_folders_are_allowed() {
+        let h = crate::history::History::open_in_memory().unwrap();
+        let c = crate::history::ConvChoice { agent: crate::config::AgentKind::Agy, model: None, effort: None };
+        h.ensure_conversation("c", "/home/u/old-proj", &c, 1).unwrap();
+        let default = PathBuf::from("/home/u/.edgemate/work");
+        let known = known_folders(&HashSet::new(), &h);
+        assert_eq!(resolve_dir(Some("/home/u/old-proj"), &default, &known), PathBuf::from("/home/u/old-proj"));
+        assert_eq!(resolve_dir(Some("/home/u/other"), &default, &known), default);
+    }
+
+    #[tokio::test]
+    async fn delete_running_conversation_stops_it() {
+        use crate::agent::manager::SessionManager;
+        let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-acp-agent.mjs").display().to_string();
+        let mgr = std::sync::Arc::new(
+            SessionManager::new(move |_| crate::agent::launch::LaunchSpec { kind: crate::config::AgentKind::Agy, program: "node".into(), args: vec![fake.clone()], envs: vec![("FAKE_HANG_PROMPT".into(), "1".into())] })
+                .with_cancel_grace(std::time::Duration::from_millis(300)),
+        );
+        let h = crate::history::History::open_in_memory().unwrap();
+        let c = crate::history::ConvChoice { agent: crate::config::AgentKind::Agy, model: None, effort: None };
+        h.ensure_conversation("c", "/w", &c, 1).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("a.png");
+        std::fs::write(&img, b"x").unwrap();
+        h.add_user("c", "q", std::slice::from_ref(&img), 2).unwrap();
+        mgr.reserve_for("c", crate::config::AgentKind::Agy).unwrap();
+        let m2 = mgr.clone();
+        let run = tokio::spawn(async move {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            m2.run_reserved("c", crate::config::AgentKind::Agy, std::env::temp_dir(), crate::agent::Prompt::text("q"), tx).await;
+        });
+        for _ in 0..100 {
+            if mgr.live().await == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(delete_now(&mgr, &h, dir.path(), "c").await, 1);
+        run.await.unwrap();
+        assert_eq!(mgr.live().await, 0);
+        assert!(!img.exists());
+        assert!(h.load("c").unwrap().is_none());
     }
 
     #[test]

@@ -7,6 +7,7 @@ pub mod dock;
 pub mod glass;
 pub mod handoff;
 pub mod history;
+pub mod recorder;
 pub mod shell;
 
 use config::AppConfig;
@@ -61,6 +62,14 @@ pub fn run() {
             shell::setup_tray(app.handle(), &cfg)?;
             let _ = shell::register_hotkey(app.handle(), &cfg.hotkey_toggle);
             app.manage(attachments::Drops::default());
+            let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let _ = std::fs::create_dir_all(&data_dir);
+            let history = std::sync::Arc::new(
+                history::History::open(&data_dir.join("history.sqlite")).or_else(|_| history::History::open_in_memory()).expect("history store"),
+            );
+            attachments::sweep(&data_dir.join("attachments"), &history.images_in_use().unwrap_or_default(), std::time::Duration::from_secs(24 * 3600));
+            let recorder = std::sync::Arc::new(recorder::Recorder::new(history.clone(), Default::default()));
+            app.manage(commands::Hist { history, recorder });
             app.manage(AppState { config: Mutex::new(cfg), picked: Mutex::new(Default::default()) });
             let mgr = std::sync::Arc::new(agent::manager::SessionManager::new(agent::launch::default_spec));
             commands::start_reaper(mgr.clone());
@@ -100,7 +109,7 @@ pub fn run() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::close_conversation, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::quit_app])
+        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::quit_app])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

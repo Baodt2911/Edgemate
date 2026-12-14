@@ -196,6 +196,19 @@ impl SessionManager {
         Ok(id)
     }
 
+    /// Whether the conversation has a turn (reserved, starting or running).
+    pub fn running(&self, conv_id: &str) -> bool {
+        self.turns.lock().unwrap().contains_key(conv_id)
+    }
+
+    /// Give back a slot reserved as `turn` that will not run (the send failed before starting).
+    pub fn release(&self, conv_id: &str, turn: u64) {
+        let mut t = self.turns.lock().unwrap();
+        if t.get(conv_id).is_some_and(|x| x.id == turn) {
+            t.remove(conv_id);
+        }
+    }
+
     /// Reserve and run a turn (used by tests and simple callers).
     pub async fn send(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, text: String, tx: EventTx) {
         if self.reserve(conv_id).is_err() {
