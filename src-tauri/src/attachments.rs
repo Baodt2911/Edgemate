@@ -4,6 +4,17 @@ use std::path::{Path, PathBuf};
 
 pub const MAX_BYTES: usize = 5 * 1024 * 1024;
 
+/// The image type the bytes really are (magic numbers), whatever the name or claim says.
+fn sniff(bytes: &[u8]) -> Option<&'static str> {
+    match image::guess_format(bytes).ok()? {
+        image::ImageFormat::Png => Some("image/png"),
+        image::ImageFormat::Jpeg => Some("image/jpeg"),
+        image::ImageFormat::Gif => Some("image/gif"),
+        image::ImageFormat::WebP => Some("image/webp"),
+        _ => None,
+    }
+}
+
 fn ext_for(mime: &str) -> Option<&'static str> {
     match mime {
         "image/png" => Some("png"),
@@ -16,10 +27,12 @@ fn ext_for(mime: &str) -> Option<&'static str> {
 
 /// Validate and write an image under `<data_dir>/attachments`.
 pub fn store(data_dir: &Path, bytes: &[u8], mime: &str) -> Result<PathBuf, &'static str> {
-    let ext = ext_for(mime).ok_or("unsupported")?;
+    ext_for(mime).ok_or("unsupported")?;
     if bytes.len() > MAX_BYTES {
         return Err("too_large");
     }
+    // Saved under the type the content really has.
+    let ext = ext_for(sniff(bytes).ok_or("unsupported")?).ok_or("unsupported")?;
     let dir = data_dir.join("attachments");
     std::fs::create_dir_all(&dir).map_err(|_| "write_failed")?;
     let path = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
@@ -41,12 +54,18 @@ fn mime_for_path(p: &Path) -> Option<&'static str> {
 
 /// Copy an image file dropped on the dock into the attachments folder.
 pub fn import_file(data_dir: &Path, src: &Path) -> Result<(PathBuf, &'static str), &'static str> {
-    let meta = std::fs::metadata(src).map_err(|_| "unsupported")?;
-    let mime = mime_for_path(src).filter(|_| meta.is_file()).ok_or("unsupported")?;
-    if meta.len() as usize > MAX_BYTES {
+    use std::io::Read;
+    // A link is never followed (it could point at any file of the user's).
+    let meta = std::fs::symlink_metadata(src).map_err(|_| "unsupported")?;
+    if !meta.file_type().is_file() || mime_for_path(src).is_none() {
+        return Err("unsupported");
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(src).and_then(|f| f.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)).map_err(|_| "unsupported")?;
+    if bytes.len() > MAX_BYTES {
         return Err("too_large");
     }
-    let bytes = std::fs::read(src).map_err(|_| "unsupported")?;
+    let mime = sniff(&bytes).ok_or("unsupported")?;
     Ok((store(data_dir, &bytes, mime)?, mime))
 }
 
@@ -167,8 +186,17 @@ pub fn validate(paths: &[PathBuf], data_dir: &Path) -> Result<Vec<PathBuf>, &'st
                 return Err(BAD);
             }
             let real = p.canonicalize().map_err(|_| BAD)?;
-            let ext_ok = matches!(real.extension().and_then(|e| e.to_str()), Some("png" | "jpg" | "gif" | "webp"));
-            if real.parent() != Some(dir.as_path()) || !ext_ok {
+            if real.parent() != Some(dir.as_path()) {
+                return Err(BAD);
+            }
+            // The content must be the image type its name says.
+            let mut head = [0u8; 64];
+            let n = {
+                use std::io::Read;
+                std::fs::File::open(&real).and_then(|mut f| f.read(&mut head)).map_err(|_| BAD)?
+            };
+            let ext = sniff(&head[..n]).and_then(ext_for).ok_or(BAD)?;
+            if real.extension().and_then(|e| e.to_str()) != Some(ext) {
                 return Err(BAD);
             }
             Ok(real)
@@ -193,24 +221,74 @@ pub fn save_attachment(app: tauri::AppHandle, data: String, mime: String) -> Res
 mod tests {
     use super::*;
 
+    /// A real (tiny) image of the given format.
+    fn img(fmt: image::ImageFormat) -> Vec<u8> {
+        let mut c = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([200, 10, 10]))).write_to(&mut c, fmt).unwrap();
+        c.into_inner()
+    }
+    fn png() -> Vec<u8> {
+        img(image::ImageFormat::Png)
+    }
+
+    #[test]
+    fn content_that_is_not_an_image_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(store(d.path(), b"not an image", "image/png").err(), Some("unsupported"));
+        let fake = d.path().join("photo.jpg");
+        std::fs::write(&fake, b"#!/bin/sh\necho hi").unwrap();
+        assert_eq!(import_file(d.path(), &fake).err(), Some("unsupported"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_symlink_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("real.png");
+        std::fs::write(&target, png()).unwrap();
+        let link = d.path().join("photo.png");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(import_file(d.path(), &link).err(), Some("unsupported"));
+    }
+
+    #[test]
+    fn a_forged_file_in_the_attachments_folder_is_refused_at_send() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("attachments");
+        std::fs::create_dir_all(&dir).unwrap();
+        let forged = dir.join("x.png");
+        std::fs::write(&forged, b"secret text").unwrap();
+        assert_eq!(validate(&[forged], d.path()).err(), Some("bad_attachment"));
+    }
+
+    #[test]
+    fn an_outside_path_is_refused_when_the_folder_exists() {
+        let d = tempfile::tempdir().unwrap();
+        store(d.path(), &png(), "image/png").unwrap();
+        let outside = d.path().join("secret.png");
+        std::fs::write(&outside, png()).unwrap();
+        assert_eq!(validate(&[outside], d.path()).err(), Some("bad_attachment"));
+    }
+
     #[test]
     fn rejects_unsupported_types() {
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(store(d.path(), &[1, 2], "image/svg+xml").err(), Some("unsupported"));
-        assert_eq!(store(d.path(), &[1, 2], "text/plain").err(), Some("unsupported"));
+        assert_eq!(store(d.path(), &png(), "image/svg+xml").err(), Some("unsupported"));
+        assert_eq!(store(d.path(), &png(), "text/plain").err(), Some("unsupported"));
     }
 
     #[test]
     fn rejects_large_files() {
         let d = tempfile::tempdir().unwrap();
-        let big = vec![0u8; MAX_BYTES + 1];
+        let mut big = png();
+        big.resize(MAX_BYTES + 1, 0);
         assert_eq!(store(d.path(), &big, "image/png").err(), Some("too_large"));
     }
 
     #[test]
     fn accepts_files_it_saved() {
         let d = tempfile::tempdir().unwrap();
-        let p = store(d.path(), &[1, 2], "image/png").unwrap();
+        let p = store(d.path(), &png(), "image/png").unwrap();
         assert_eq!(validate(&[p.clone()], d.path()).unwrap(), vec![p]);
     }
 
@@ -228,7 +306,7 @@ mod tests {
     #[test]
     fn rejects_symlinks() {
         let d = tempfile::tempdir().unwrap();
-        let real = store(d.path(), &[1], "image/png").unwrap();
+        let real = store(d.path(), &png(), "image/png").unwrap();
         let link = d.path().join("attachments").join("link.png");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         assert_eq!(validate(&[link], d.path()).err(), Some("bad_attachment"));
@@ -237,7 +315,7 @@ mod tests {
     #[test]
     fn rejects_more_than_ten() {
         let d = tempfile::tempdir().unwrap();
-        let p = store(d.path(), &[1], "image/png").unwrap();
+        let p = store(d.path(), &png(), "image/png").unwrap();
         assert_eq!(validate(&vec![p; 11], d.path()).err(), Some("bad_attachment"));
     }
 
@@ -245,11 +323,12 @@ mod tests {
     fn dropped_image_files_are_copied_in() {
         let d = tempfile::tempdir().unwrap();
         let src = d.path().join("Photo.JPG");
-        std::fs::write(&src, [1, 2, 3]).unwrap();
+        let jpg = img(image::ImageFormat::Jpeg);
+        std::fs::write(&src, &jpg).unwrap();
         let (p, mime) = import_file(d.path(), &src).unwrap();
         assert_eq!(mime, "image/jpeg");
         assert!(p.starts_with(d.path().join("attachments")));
-        assert_eq!(std::fs::read(p).unwrap(), [1, 2, 3]);
+        assert_eq!(std::fs::read(p).unwrap(), jpg);
     }
 
     #[test]
@@ -260,7 +339,9 @@ mod tests {
         assert_eq!(import_file(d.path(), &txt).err(), Some("unsupported"));
         assert_eq!(import_file(d.path(), d.path()).err(), Some("unsupported"));
         let big = d.path().join("big.png");
-        std::fs::write(&big, vec![0u8; MAX_BYTES + 1]).unwrap();
+        let mut b = png();
+        b.resize(MAX_BYTES + 1, 0);
+        std::fs::write(&big, b).unwrap();
         assert_eq!(import_file(d.path(), &big).err(), Some("too_large"));
     }
 
@@ -296,11 +377,12 @@ mod tests {
     #[test]
     fn writes_under_attachments_dir() {
         let d = tempfile::tempdir().unwrap();
-        let p = store(d.path(), &[9, 8, 7], "image/jpeg").unwrap();
+        let jpg = img(image::ImageFormat::Jpeg);
+        let p = store(d.path(), &jpg, "image/jpeg").unwrap();
         assert!(p.starts_with(d.path().join("attachments")), "{p:?}");
         assert_eq!(p.extension().unwrap(), "jpg");
-        assert_eq!(std::fs::read(&p).unwrap(), [9, 8, 7]);
-        let q = store(d.path(), &[1], "image/png").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), jpg);
+        let q = store(d.path(), &png(), "image/png").unwrap();
         assert_ne!(p, q, "each image gets its own file");
     }
 }

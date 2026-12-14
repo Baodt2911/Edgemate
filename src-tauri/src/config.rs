@@ -61,6 +61,12 @@ impl Default for AppConfig {
     }
 }
 
+/// Settings saved from the page. The default working folder is not the page's to set: it is the
+/// root Edgemate trusts for searches and agents (it changes only through Rust).
+pub fn from_page(current: &AppConfig, asked: AppConfig) -> AppConfig {
+    AppConfig { default_cwd: current.default_cwd.clone(), ..asked }
+}
+
 /// Clamp a dock width to [320, 50% of the monitor width].
 pub fn clamp_width(w: u32, monitor_w: u32) -> u32 {
     let max = (monitor_w / 2).max(WIDTH_MIN);
@@ -115,6 +121,17 @@ mod tests {
         c.choices.insert(AgentKind::Claude, Choice { model: "sonnet".into(), effort: None });
         save(d.path(), &c).unwrap();
         assert_eq!(load(d.path()), c);
+    }
+
+    #[test]
+    fn the_page_cannot_change_the_default_folder() {
+        let cur = AppConfig::default();
+        let mut asked = cur.clone();
+        asked.default_cwd = PathBuf::from("/home/u/.ssh");
+        asked.dock_width = 500;
+        let merged = from_page(&cur, asked);
+        assert_eq!(merged.default_cwd, cur.default_cwd);
+        assert_eq!(merged.dock_width, 500);
     }
 
     #[test]

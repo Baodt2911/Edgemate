@@ -45,7 +45,15 @@ pub fn search(root: &Path, query: &str, limit: usize) -> Vec<FileHit> {
     let mut hits: Vec<(u8, FileHit)> = vec![];
     let walk = ignore::WalkBuilder::new(root).hidden(true).git_ignore(true).require_git(false).parents(true).follow_links(false).build();
     for entry in walk.filter_map(Result::ok).filter(|e| e.depth() > 0).take(MAX_ENTRIES) {
+        // Links can lead outside the folder; hidden entries stay hidden even if an ignore file
+        // whitelists them.
+        if entry.path_is_symlink() {
+            continue;
+        }
         let Ok(rel) = entry.path().strip_prefix(root) else { continue };
+        if rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
+            continue;
+        }
         let rel = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
         if let Some(s) = score(&rel, &q) {
             hits.push((s, FileHit { path: rel, dir: entry.file_type().is_some_and(|t| t.is_dir()) }));
@@ -118,6 +126,24 @@ mod tests {
         fs::write(d.path().join(".gitignore"), "build/\n").unwrap();
         let p: Vec<String> = search(&d.path().join("app"), "out", 20).into_iter().map(|h| h.path).collect();
         assert_eq!(p, ["src/out.rs"]);
+    }
+
+    #[test]
+    fn a_whitelisted_hidden_folder_stays_hidden() {
+        let d = tree(&[".hidden/x.txt", "x.md"]);
+        fs::write(d.path().join(".gitignore"), "!.hidden/\n").unwrap();
+        let p: Vec<String> = search(d.path(), "x", 20).into_iter().map(|h| h.path).collect();
+        assert_eq!(p, ["x.md"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_not_suggested() {
+        let d = tree(&["real/x.md"]);
+        std::os::unix::fs::symlink("/etc", d.path().join("etc-link")).unwrap();
+        std::os::unix::fs::symlink(d.path().join("real/x.md"), d.path().join("x-link.md")).unwrap();
+        let p: Vec<String> = search(d.path(), "", 50).into_iter().map(|h| h.path).collect();
+        assert!(!p.iter().any(|x| x.contains("link")), "{p:?}");
     }
 
     #[test]

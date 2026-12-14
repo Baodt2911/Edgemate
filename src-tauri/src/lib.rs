@@ -31,7 +31,8 @@ fn get_config(state: State<AppState>) -> AppConfig {
 }
 
 #[tauri::command]
-fn set_config(app: tauri::AppHandle, state: State<AppState>, mut cfg: AppConfig) -> Result<AppConfig, String> {
+fn set_config(app: tauri::AppHandle, state: State<AppState>, cfg: AppConfig) -> Result<AppConfig, String> {
+    let mut cfg = config::from_page(&state.config.lock().unwrap(), cfg);
     cfg.dock_width = config::clamp_width(cfg.dock_width, primary_monitor_width(&app));
     config::save(&config_dir(&app), &cfg).map_err(|e| e.to_string())?;
     *state.config.lock().unwrap() = cfg.clone();
