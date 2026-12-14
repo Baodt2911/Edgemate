@@ -96,11 +96,18 @@
     if (!ta) return;
     const cs = getComputedStyle(ta);
     ta.style.height = "auto";
-    const { height, scroll } = composerHeight(ta.scrollHeight, parseFloat(cs.lineHeight), parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom));
+    const { height, scroll } = composerHeight(ta.scrollHeight, parseFloat(cs.lineHeight), parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom), text === "");
     ta.style.height = height + "px";
     ta.style.overflowY = scroll ? "auto" : "hidden";
   }
   $effect(() => { text; fit(); });
+  // Measured while the window was hidden (no width yet) the height can be wrong: re-fit on resize.
+  $effect(() => {
+    if (!ta) return;
+    const ro = new ResizeObserver(() => fit());
+    ro.observe(ta.parentElement ?? ta);
+    return () => ro.disconnect();
+  });
 
   export function focus() { ta?.focus(); }
   /** Put a draft back (a rejected send, or a new chat that keeps what was typed). */
@@ -243,7 +250,7 @@
   {/if}
   <textarea bind:this={ta} bind:value={text} rows="2" placeholder={t("askPlaceholderImages", lang)} onkeydown={key} onkeyup={keyup} onpaste={paste} oninput={input} onclick={updateAc} onblur={() => setTimeout(closeAc, 120)}></textarea>
   <div class="crow">
-    <button class="chipbtn" type="button" title={t("chipTitle", lang)} disabled={chipLocked} onclick={(e) => { e.stopPropagation(); onchip(); }}>{chip || agentName} <span class="m">▾</span></button>
+    <button class="chipbtn" type="button" title={t("chipTitle", lang)} disabled={chipLocked} onclick={(e) => { e.stopPropagation(); onchip(); }}>{chip || agentName}<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
     <button class="chipbtn" type="button" title={folderLocked ? t("folderLocked", lang) : t("chooseFolder", lang)} disabled={folderLocked} onclick={onfolder}>📁 {folderLabel}</button>
     {#if running}
       <button class="send" type="button" aria-label={t("stop", lang)} onclick={onstop}>

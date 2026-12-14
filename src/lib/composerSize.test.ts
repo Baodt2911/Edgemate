@@ -13,4 +13,7 @@ describe("composerHeight", () => {
     expect(composerHeight(110, 20, 10)).toEqual({ height: 110, scroll: false });
     expect(composerHeight(300, 20, 10)).toEqual({ height: 110, scroll: true });
   });
+  it("an empty box is two lines even when the placeholder wraps", () => {
+    expect(composerHeight(200, 20, 10, true)).toEqual({ height: 50, scroll: false });
+  });
 });
