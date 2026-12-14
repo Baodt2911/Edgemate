@@ -122,3 +122,52 @@ export const onConversationUpdated = (f: (s: ConvSummary) => void): Promise<Unli
 /** A conversation was deleted ("*": all of them). */
 export const onConversationDeleted = (f: (id: string) => void): Promise<UnlistenFn> => listen<string>("conversation-deleted", (e) => f(e.payload));
 
+
+// ---- context, quota, provider (plan 4). Rust sends codes and numbers; the page words them.
+/** How full the model's context is (all zero = nothing known yet). `at`: unix ms, 0 = none. */
+export interface ContextState { conv_id: string; agent: AgentKind; used: number; window: number; compact_threshold: number | null; compacted: boolean; at: number }
+export type WindowKind = "five_hour" | "seven_day" | "seven_day_opus" | "seven_day_sonnet" | "overage" | "duration";
+export type WindowStatus = "ok" | "warning" | "rejected";
+export interface QuotaWindow {
+  id: string;
+  kind: WindowKind;
+  window_mins: number | null;
+  bucket_name: string | null;
+  /** 0..100; null = not known (not 0%). */
+  used_percent: number | null;
+  /** Unix seconds. */
+  resets_at: number | null;
+  status: WindowStatus;
+  /** The reset time has passed: the window counts for nothing until the next report. */
+  expired: boolean;
+}
+export interface QuotaState {
+  agent: AgentKind;
+  windows: QuotaWindow[];
+  exhausted: boolean;
+  warning: boolean;
+  plan: string | null;
+  /** Unix seconds. */
+  fetched_at: number;
+  source: "live" | "cache" | "none";
+}
+export type AuthStatus = "loading" | "not_found" | "signed_in" | "signed_out" | "unknown";
+export type LoginState = "idle" | "waiting" | "logging_out" | "failed" | "manual_required";
+export interface ProviderStatus { agent: AgentKind; auth_status: AuthStatus; version: string | null; plan: string | null; login: LoginState }
+
+export const contextOf = (convId: string, agent: AgentKind) => invoke<ContextState | null>("context_of", { convId, agent });
+export const onContextUpdated = (f: (c: ContextState) => void): Promise<UnlistenFn> => listen<ContextState>("context-updated", (e) => f(e.payload));
+export const quotaState = (agent: AgentKind) => invoke<QuotaState>("quota_state", { agent });
+export const quotaStates = () => invoke<QuotaState[]>("quota_states");
+/** Rust reads at most once a minute unless `force`; the answer is the stored state. */
+export const refreshQuota = (agent: AgentKind, force = false) => invoke<QuotaState>("refresh_quota", { agent, force });
+/** An empty state (no windows, source "none") means the dock's copy for that agent is cleared. */
+export const onQuotaUpdated = (f: (q: QuotaState) => void): Promise<UnlistenFn> => listen<QuotaState>("quota-updated", (e) => f(e.payload));
+export const providerStatus = () => invoke<ProviderStatus[]>("provider_status");
+export const refreshProvider = (agent: AgentKind) => invoke<ProviderStatus>("refresh_provider", { agent });
+export const onProviderUpdated = (f: (p: ProviderStatus) => void): Promise<UnlistenFn> => listen<ProviderStatus>("provider-updated", (e) => f(e.payload));
+/** Errors: busy, not_found, already_waiting. The result arrives as `provider-updated`. */
+export const login = (agent: AgentKind) => invoke<void>("login", { agent });
+export const cancelLogin = (agent: AgentKind) => invoke<void>("cancel_login", { agent });
+/** Errors: busy, not_found, failed. */
+export const logout = (agent: AgentKind) => invoke<void>("logout", { agent });

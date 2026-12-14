@@ -13,6 +13,9 @@
   import { createGlass } from "$lib/glass";
   import { whenSubscribed } from "$lib/ready";
   import Picker from "./Picker.svelte";
+  import ContextRing from "./ContextRing.svelte";
+  import QuotaRing from "./QuotaRing.svelte";
+  import { createTicker } from "$lib/ticker";
   import History from "./History.svelte";
   import { createDrafts, placeInDrafts, removeSummary, upsertSummary } from "$lib/conversations";
   import { agentMeta } from "$lib/agents";
@@ -31,6 +34,15 @@
   let pickerOpen = $state(false);
   let dragging = $state(false);
   let agent = $state<api.AgentKind>("agy");
+  // Context of the open chat, quota and sign-in state of every agent (Rust sends them; nothing is asked for a prompt).
+  let ctxState = $state<api.ContextState | null>(null);
+  let quotas = $state<api.QuotaState[]>([]);
+  let providers = $state<api.ProviderStatus[]>([]);
+  let nowSec = $state(Math.floor(Date.now() / 1000));
+  /** Which ring popover is open (they close each other). */
+  let ringOpen = $state<"ctx" | "quota" | null>(null);
+  const putBy = <T extends { agent: api.AgentKind }>(list: T[], x: T): T[] => [...list.filter((y) => y.agent !== x.agent), x];
+  const ticker = createTicker(() => (nowSec = Math.floor(Date.now() / 1000)));
   /** The folder probes and @ search use: the chat's folder, else the default one. */
   const workDir = () => folder ?? cfg?.default_cwd ?? null;
   const keepCatalog = (c: api.Catalog) => {
@@ -128,6 +140,22 @@
 
   const meta = $derived(agentMeta(agent));
   const agentName = $derived(meta.name);
+  // Tracked as a string, so the stream replacing `chat` many times a second does not re-run it.
+  const ctxKey = $derived(chat.convId + "|" + agent);
+  $effect(() => {
+    const [id, a] = ctxKey.split("|") as [string, api.AgentKind];
+    ctxState = null;
+    api.contextOf(id, a).then((c) => { if (c && ctxKey === id + "|" + a) ctxState = c; }).catch(() => {});
+  });
+  // The clock runs only while the dock is on screen and a popover shows times.
+  $effect(() => {
+    const on = !away && ringOpen !== null;
+    if (on) nowSec = Math.floor(Date.now() / 1000);
+    ticker.setActive(on);
+  });
+  function askQuota() {
+    api.refreshQuota(agent, false).then((q) => (quotas = putBy(quotas, q))).catch(() => {});
+  }
   const folderLabel = $derived(folder ? folder.split("/").filter(Boolean).pop() ?? folder : t("folderDefault", lang));
 
   // Apply streamed events at most once per animation frame (long answers stay smooth).
@@ -197,6 +225,11 @@
       if (histQuery) { clearTimeout(histTimer); histTimer = setTimeout(() => refreshList(Math.max(50, convs.length)), 300); }
       else { convs = upsertSummary(convs, s); upserts.push(s); }
     }));
+    un.push(api.onContextUpdated((c) => { if (c.conv_id === chat.convId && c.agent === agent) ctxState = c; }));
+    un.push(api.onQuotaUpdated((q) => (quotas = putBy(quotas, q))));
+    un.push(api.onProviderUpdated((p) => (providers = putBy(providers, p))));
+    api.quotaStates().then((l) => (quotas = l)).catch(() => {});
+    api.providerStatus().then((l) => (providers = l)).catch(() => {});
     un.push(api.onConversationDeleted((id) => {
       convs = removeSummary(convs, id);
       dropUnshownImages(); // images of a deleted chat go; the chat on screen keeps its own
@@ -225,6 +258,7 @@
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (quitBlocked !== null) { quitBlocked = null; return; }
+      if (ringOpen) { ringOpen = null; return; }
       if (menuOpen) { menuOpen = false; return; }
       if (historyOpen) { historyOpen = false; return; }
       if (pickerOpen) { pickerOpen = false; return; }
@@ -235,7 +269,7 @@
     // Clicking into the dock must give it the keyboard (the WM will not do it for a dock window).
     const grabFocus = () => { if (!document.hasFocus()) api.focusDock().catch(() => {}); };
     window.addEventListener("pointerdown", grabFocus, true);
-    return () => { clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
+    return () => { ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
   });
 
   /** A new chat (the unsent one, with its draft, if there is one); the current chat keeps
@@ -741,7 +775,15 @@
       </div>
     {/if}
   </div>
-  <Composer bind:this={composer} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? (pickerOpen = false) : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onorphan={orphan} onneed={() => { if (catalog?.status !== "ready") loadCatalog(agent); }} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
+  {#snippet rings()}
+    <ContextRing {lang} state={ctxState} open={ringOpen === "ctx"} ontoggle={(o) => (ringOpen = o ? "ctx" : null)} onnew={newChat} />
+    <QuotaRing {lang} {agent} {quotas} {providers} now={nowSec} show={cfg?.show_quota ?? true} open={ringOpen === "quota"} ontoggle={(o) => (ringOpen = o ? "quota" : null)} onrefresh={askQuota} />
+  {/snippet}
+  <Composer bind:this={composer} {rings} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? (pickerOpen = false) : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onorphan={orphan} onneed={() => { if (catalog?.status !== "ready") loadCatalog(agent); }} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
+  {#if ringOpen}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="pickback" onclick={() => (ringOpen = null)}></div>
+  {/if}
   {#if pickerOpen}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="pickback" onclick={() => (pickerOpen = false)}></div>

@@ -8,7 +8,7 @@
   import { submitDraft } from "$lib/draft";
   import Suggest, { type SuggestItem } from "./Suggest.svelte";
 
-  let { onneed = () => {}, onorphan = () => {}, dragging = false, lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal }: {
+  let { onneed = () => {}, onorphan = () => {}, dragging = false, lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal, rings }: {
     dragging?: boolean; lang: Lang; agentName: string; chip?: string; chipLocked?: boolean; onchip?: () => void; folderLabel: string; folderLocked?: boolean; running?: boolean;
     /** The agent's `/` commands; `skills` is null for agents without `$` (all but Codex). */
     commands?: api.CommandInfo[]; skills?: api.SkillInfo[] | null; cwd?: string;
@@ -19,6 +19,8 @@
     onorphan?: (placeId: number, atts: Att[]) => void;
     /** A `/` or `$` list was opened: the agent's commands and skills are wanted. */
     onneed?: () => void;
+    /** The context and quota rings, drawn between the folder chip and Send. */
+    rings?: import("svelte").Snippet;
   } = $props();
 
   // ---- / $ @ suggestions
@@ -325,7 +327,8 @@
   <textarea bind:this={ta} bind:value={text} rows="2" placeholder={t("askPlaceholderImages", lang)} onkeydown={key} onkeyup={keyup} onpaste={paste} oninput={input} onclick={updateAc} onblur={() => setTimeout(closeAc, 120)}></textarea>
   <div class="crow">
     <button class="chipbtn" type="button" title={(chip || agentName) + "\n" + t("chipTitle", lang)} disabled={chipLocked} onclick={(e) => { e.stopPropagation(); onchip(); }}><span class="nm">{chipParts.nm}</span>{#if chipParts.lv}<span class="lv">{chipParts.lv}</span>{/if}<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
-    <button class="chipbtn" type="button" title={folderLocked ? t("folderLocked", lang) : t("chooseFolder", lang)} disabled={folderLocked} onclick={onfolder}>📁 {folderLabel}</button>
+    <button class="chipbtn" type="button" title={folderLocked ? t("folderLocked", lang) : t("chooseFolder", lang)} disabled={folderLocked} onclick={onfolder}>📁<span class="fname"> {folderLabel}</span></button>
+    {#if rings}<div class="rings">{@render rings()}</div>{/if}
     {#if running}
       <button class="send" type="button" aria-label={t("stop", lang)} onclick={onstop}>
         <svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>

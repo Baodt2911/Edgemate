@@ -30,3 +30,11 @@ test("err_quota_exceeded exists in both languages", () => {
   expect(t("err_quota_exceeded", "vi")).toBe("Tài khoản đã hết quota của khung giới hạn hiện tại.");
   expect(t("err_quota_exceeded", "en")).toBe("The account has used up the current quota window.");
 });
+
+test("ring and quota strings are verbatim in Vietnamese", () => {
+  expect(t("ctxPopover", "vi", { used: "1", window: "2" })).toBe("1 / 2 token");
+  expect(t("ctxCompactAt", "vi", { n: "9" })).toBe("Agent tự nén khi đạt 9 token");
+  expect(t("quotaNone", "vi")).toBe("Claude báo quota trong lúc trả lời; chưa có số liệu");
+  expect(t("quotaAllExpired", "vi")).toBe("đã đặt lại, sẽ cập nhật ở lượt tới");
+  expect(t("quotaNoReport", "en")).toBe("agy does not report quota");
+});
