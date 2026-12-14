@@ -169,7 +169,8 @@ async fn live_unknown_session_falls_back() {
     }
 }
 
-/// Codex runs a command; the chat switches to Claude, which must know what the command printed.
+/// Codex runs a command; the chat switches to Claude, which must know what the command printed
+/// (a value that appears only in that output, not in any question or command).
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn live_handoff_codex_to_claude() {
@@ -178,22 +179,25 @@ async fn live_handoff_codex_to_claude() {
     let m = SessionManager::new(default_spec);
     let conv = "handoff-live";
     for (kind, q) in [
-        (AgentKind::Codex, "Run the shell command: echo edgemate-42 -- then reply with just: done"),
+        (AgentKind::Codex, "Run the shell command: printf 'edge%smate' 7319 -- then reply with just: done"),
         (AgentKind::Claude, "What exact text did the last shell command in this conversation print? Reply with just that text."),
     ] {
         let (model, effort) = cheap(kind);
         let choice = ConvChoice { agent: kind, model: Some(model.into()), effort: Some(effort.into()) };
-        h.ensure_conversation(conv, "/tmp", &choice, 1).unwrap();
-        let p = plan_send(&h, conv, kind, q, q, &[], 2).unwrap();
-        rec.begin_turn(conv, &choice, 3);
+        let p = plan_send(&h, conv, "/tmp", &choice, q, q, &[], 2).unwrap();
+        rec.begin_turn(conv, p.answer, kind, p.slash);
         let evs = run_with(&m, conv, kind, Prompt { text: p.text, ..cheap_prompt(kind, "") }, p.start).await;
         for e in &evs {
             rec.on_event(e, 4);
         }
         println!("{kind:?}: {:?} last={:?}", text(&evs), evs.last());
         match kind {
-            AgentKind::Codex => assert!(evs.iter().any(|e| matches!(e, AgentEvent::ToolDone { output, .. } if output.contains("edgemate-42"))), "{evs:?}"),
-            _ => assert!(text(&evs).contains("edgemate-42"), "{evs:?}"),
+            // The value exists only in the command's output: Claude can know it only through the handoff.
+            AgentKind::Codex => assert!(evs.iter().any(|e| matches!(e, AgentEvent::ToolDone { output, .. } if output.contains("edge7319mate"))), "{evs:?}"),
+            _ => {
+                assert!(!text(&evs).is_empty());
+                assert!(text(&evs).contains("edge7319mate"), "{evs:?}");
+            }
         }
     }
     m.shutdown_all().await;

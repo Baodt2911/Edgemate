@@ -62,16 +62,21 @@ pub fn run() {
             shell::setup_tray(app.handle(), &cfg)?;
             let _ = shell::register_hotkey(app.handle(), &cfg.hotkey_toggle);
             app.manage(attachments::Drops::default());
-            let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-            let _ = std::fs::create_dir_all(&data_dir);
-            let history = std::sync::Arc::new(
-                history::History::open(&data_dir.join("history.sqlite")).or_else(|_| history::History::open_in_memory()).expect("history store"),
-            );
-            attachments::sweep(&data_dir.join("attachments"), &history.images_in_use().unwrap_or_default(), std::time::Duration::from_secs(24 * 3600));
+            // The history: a store that cannot open is replaced in memory (degraded: nothing on disk
+            // is cleaned up then).
+            let data_dir = app.path().app_data_dir().ok().filter(|d| std::fs::create_dir_all(d).is_ok());
+            let opened = data_dir.as_ref().and_then(|d| history::History::open(&d.join("history.sqlite")).ok());
+            let degraded = opened.is_none();
+            let history = std::sync::Arc::new(match opened {
+                Some(h) => h,
+                None => history::History::open_in_memory().expect("in-memory history"),
+            });
+            commands::startup_sweep(data_dir.as_deref(), &history, degraded, std::time::Duration::from_secs(24 * 3600));
             let recorder = std::sync::Arc::new(recorder::Recorder::new(history.clone(), Default::default()));
-            app.manage(commands::Hist { history, recorder });
+            commands::start_flusher(recorder.clone());
+            app.manage(commands::Hist { history, recorder: recorder.clone(), degraded });
             app.manage(AppState { config: Mutex::new(cfg), picked: Mutex::new(Default::default()) });
-            let mgr = std::sync::Arc::new(agent::manager::SessionManager::new(agent::launch::default_spec));
+            let mgr = std::sync::Arc::new(agent::manager::SessionManager::new(agent::launch::default_spec).with_observer(commands::observer(app.handle().clone(), recorder)));
             commands::start_reaper(mgr.clone());
             commands::quit_on_signal(app.handle());
             app.manage(commands::Agents(mgr));

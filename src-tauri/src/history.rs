@@ -441,6 +441,15 @@ impl History {
         Ok(())
     }
 
+    /// The agent, model and level a saved conversation is set to.
+    pub fn choice(&self, conv: &str) -> R<Option<ConvChoice>> {
+        self.db
+            .lock()
+            .unwrap()
+            .query_row("SELECT agent, model, effort FROM conversations WHERE id=?1", [conv], |r| Ok(ConvChoice { agent: agent_of(&r.get::<_, String>(0)?), model: r.get(1)?, effort: r.get(2)? }))
+            .optional()
+    }
+
     /// The folder a saved conversation runs in.
     pub fn folder(&self, conv: &str) -> R<Option<String>> {
         self.db.lock().unwrap().query_row("SELECT folder FROM conversations WHERE id=?1", [conv], |r| r.get(0)).optional()
@@ -585,12 +594,17 @@ impl History {
     /// The handoff items after message `after` (0: all). Tool output is read as its last 2 001
     /// characters only (the handoff keeps 2 000 and marks the cut).
     pub fn items_since(&self, conv: &str, after: i64) -> R<Vec<HistoryItem>> {
+        self.items_between(conv, after, i64::MAX)
+    }
+
+    /// Items with `after < seq < before`.
+    pub fn items_between(&self, conv: &str, after: i64, before: i64) -> R<Vec<HistoryItem>> {
         let db = self.db.lock().unwrap();
         let mut tools: std::collections::HashMap<i64, Vec<HistoryItem>> = std::collections::HashMap::new();
         let mut st = db.prepare(
-            "SELECT t.seq, t.kind, t.title, substr(COALESCE(t.output, ''), -2001), t.exit_code, m.agent FROM tool_calls t JOIN messages m ON m.conv=t.conv AND m.seq=t.seq WHERE t.conv=?1 AND t.seq>?2 ORDER BY t.ord",
+            "SELECT t.seq, t.kind, t.title, substr(COALESCE(t.output, ''), -2001), t.exit_code, m.agent FROM tool_calls t JOIN messages m ON m.conv=t.conv AND m.seq=t.seq WHERE t.conv=?1 AND t.seq>?2 AND t.seq<?3 ORDER BY t.ord",
         )?;
-        for row in st.query_map(params![conv, after], |r| {
+        for row in st.query_map(params![conv, after, before], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<i32>>(4)?, r.get::<_, Option<String>>(5)?))
         })? {
             let (seq, kind, title, output, exit_code, agent) = row?;
@@ -602,8 +616,8 @@ impl History {
             tools.entry(seq).or_default().push(HistoryItem { seq, role: Role::Assistant, agent: agent.as_deref().map(agent_of), kind, title, text: output, exit_code });
         }
         let mut out = vec![];
-        let mut st = db.prepare("SELECT seq, role, text, agent, status FROM messages WHERE conv=?1 AND seq>?2 AND role!='notice' ORDER BY seq")?;
-        for row in st.query_map(params![conv, after], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, String>(4)?)))? {
+        let mut st = db.prepare("SELECT seq, role, text, agent, status FROM messages WHERE conv=?1 AND seq>?2 AND seq<?3 AND role!='notice' ORDER BY seq")?;
+        for row in st.query_map(params![conv, after, before], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, String>(4)?)))? {
             let (seq, role, text, agent, status) = row?;
             let role = role_of(&role);
             let agent = agent.as_deref().map(agent_of);

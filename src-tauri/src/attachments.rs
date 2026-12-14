@@ -266,11 +266,14 @@ pub async fn import_drop(app: tauri::AppHandle, drops: tauri::State<'_, Drops>, 
 /// `older_than` (pasted into a draft and never sent). Returns how many were removed.
 pub fn sweep(dir: &Path, in_use: &std::collections::HashSet<PathBuf>, older_than: std::time::Duration) -> usize {
     let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    // Compared after resolving links: a linked data folder must not hide a file in use.
+    let in_use: std::collections::HashSet<PathBuf> = in_use.iter().map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())).collect();
     let mut n = 0;
     for e in rd.flatten() {
         let p = e.path();
         let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
-        if !meta.file_type().is_file() || in_use.contains(&p) {
+        let real = p.canonicalize().unwrap_or_else(|_| p.clone());
+        if !meta.file_type().is_file() || in_use.contains(&real) || in_use.contains(&p) {
             continue;
         }
         let old = meta.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|age| age >= older_than);
@@ -344,6 +347,20 @@ mod tests {
         assert_eq!(sweep(d.path(), &in_use, std::time::Duration::ZERO), 1);
         assert!(used.exists() && !unused.exists());
         assert_eq!(sweep(&d.path().join("missing"), &in_use, std::time::Duration::ZERO), 0);
+    }
+
+    #[test]
+    fn sweep_matches_paths_through_a_symlinked_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        std::fs::write(real.join("a.png"), b"x").unwrap();
+        // Stored as the canonical path (send validates and canonicalizes); swept through the link.
+        let in_use: std::collections::HashSet<PathBuf> = [real.join("a.png").canonicalize().unwrap()].into();
+        assert_eq!(sweep(&link, &in_use, std::time::Duration::ZERO), 0);
+        assert!(real.join("a.png").exists());
     }
 
     /// A real (tiny) image of the given format.
