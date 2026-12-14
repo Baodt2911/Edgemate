@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Edgemate · Logo directions</title>
+<style>
+  * { box-sizing: border-box }
+  body {
+    --ink: #f2f3f5; --muted: #b4b9c2; --line: #ffffff21;
+    margin: 0; background: #181921; color: var(--ink);
+    font: 15px/1.5 system-ui, sans-serif;
+  }
+  body:has(input:checked) {
+    --ink: #171e26; --muted: #475460; --line: #11111b29;
+    background: #f7f8fa;
+  }
+  main { width: min(1120px, 92%); margin: 5vh auto }
+  header, h2, .strip { display: flex; align-items: center; justify-content: space-between }
+  header { border-bottom: 1px solid var(--line); padding-bottom: 22px; flex-wrap: wrap; gap: 12px }
+  h1, h2, p, figure { margin: 0 }
+  h1 { font-size: 32px; letter-spacing: -.05em }
+  small, label, p, figcaption, span { color: var(--muted) }
+  small, figcaption, span, .strip { font: 12px ui-monospace, monospace; letter-spacing: .04em }
+  label { display: flex; align-items: center; gap: 6px; cursor: pointer }
+  input { width: 18px; height: 18px; accent-color: #478599 }
+  section { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 286px), 1fr)); gap: 32px }
+  h2 { margin: 24px 0 4px; font-size: 22px; letter-spacing: -.03em }
+  p { min-height: 3em }
+  .sizes { display: grid; grid-template-columns: repeat(3, 1fr); margin: 30px 0 24px; row-gap: 24px }
+  figure { display: grid; grid-template-rows: 48px auto; justify-items: center; align-items: center; gap: 10px }
+  figure:first-child { grid-column: 1/-1; grid-template-rows: 160px auto }
+  .strip { height: 36px; padding: 0 14px; border-radius: 8px; margin-top: 6px; background: #11111b; color: #eceef1 }
+  .light { background: #eceef1; color: #11111b }
+  .strip img { filter: brightness(0) invert(1) }
+  .light img { filter: none }
+</style>
+<main>
+  <header>
+    <div><small>LOGO DIRECTIONS</small><h1>Edgemate</h1></div>
+    <label><input type="checkbox">Light desktop</label>
+  </header>
+  <section aria-label="Logo comparison"></section>
+</main>
+<script>
+  const directions = [
+    ['Perch', 'A little bird looks inward from the right, keeping you company as you work.'],
+    ['Pleat', 'Frosted panes fan out from the right like the dock opening on a keystroke.'],
+    ['Latch', 'A sideways magnet catches a bead, just as the dock snaps to the right edge.']
+  ]
+  for (const [index, [name, idea]] of directions.entries()) {
+    const file = name.toLowerCase()
+    const card = document.createElement('article')
+    card.innerHTML = `
+      <h2>${name}<span>0${index + 1}</span></h2>
+      <p>${idea}</p>
+      <div class="sizes">
+        ${[160, 48, 32, 16].map(size => `
+          <figure>
+            <img src="${file}-app.svg" width="${size}" height="${size}" alt="${name} app icon">
+            <figcaption>${size} px</figcaption>
+          </figure>`).join('')}
+      </div>
+      ${['dark', 'light'].map(theme => `
+        <div class="strip ${theme}">
+          Tray · 18 px
+          <img src="${file}-tray.svg" width="18" height="18" alt="${name} tray icon">
+        </div>`).join('')}`
+    document.querySelector('section').append(card)
+  }
+</script>
+</html>

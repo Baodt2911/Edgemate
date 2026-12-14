@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="pearl" x2=".4" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#becbd2"/>
+    </linearGradient>
+    <linearGradient id="iron" x2=".8" y2="1">
+      <stop stop-color="#435260"/><stop offset="1" stop-color="#111c24"/>
+    </linearGradient>
+    <radialGradient id="bead" cx=".32" cy=".2" r=".82">
+      <stop stop-color="#7ee6eb"/><stop offset=".55" stop-color="#15a7bb"/><stop offset="1" stop-color="#00687d"/>
+    </radialGradient>
+  </defs>
+  <rect x=".5" y=".5" width="63" height="63" rx="15" fill="url(#pearl)" stroke="#93a2ac"/>
+  <path fill="url(#iron)" d="M16 14q0-3 3-3h16a21 21 0 0 1 0 42H19q-3 0-3-3v-5q0-3 3-3h16a10 10 0 0 0 0-20H19q-3 0-3-3z"/>
+  <path fill="#fff" opacity=".19" d="M24 11v11h-5q-3 0-3-3v-5q0-3 3-3zm0 31v11h-5q-3 0-3-3v-5q0-3 3-3z"/>
+  <circle cx="16" cy="32" r="7" fill="url(#bead)"/>
+</svg>
