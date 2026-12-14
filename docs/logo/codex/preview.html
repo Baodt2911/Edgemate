@@ -45,10 +45,13 @@
   const directions = [
     ['Perch', 'A little bird looks inward from the right, keeping you company as you work.'],
     ['Pleat', 'Frosted panes fan out from the right like the dock opening on a keystroke.'],
-    ['Latch', 'A sideways magnet catches a bead, just as the dock snaps to the right edge.']
+    ['Latch', 'A sideways magnet catches a bead, just as the dock snaps to the right edge.'],
+    ['Perch Color', 'A bright sea-blue tile and warm wing give the companion a lively presence.'],
+    ['Pleat Color', 'Cool aqua glass catches the light as the dock opens.'],
+    ['Latch Color', 'A warm tile pairs with a deep blue latch and an aqua bead.']
   ]
   for (const [index, [name, idea]] of directions.entries()) {
-    const file = name.toLowerCase()
+    const file = name.toLowerCase().replace(' ', '-')
     const card = document.createElement('article')
     card.innerHTML = `
       <h2>${name}<span>0${index + 1}</span></h2>
@@ -63,7 +66,7 @@
       ${['dark', 'light'].map(theme => `
         <div class="strip ${theme}">
           Tray · 18 px
-          <img src="${file}-tray.svg" width="18" height="18" alt="${name} tray icon">
+          <img src="${file.replace('-color', '')}-tray.svg" width="18" height="18" alt="${name} tray icon">
         </div>`).join('')}`
     document.querySelector('section').append(card)
   }
