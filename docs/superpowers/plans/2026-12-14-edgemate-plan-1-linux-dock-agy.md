@@ -210,6 +210,6 @@ test('error keeps partial text and shows hint', ...);                 // TextDel
 test('tool events counted on the message', ...);                      // two Tool command → summarizeActivity gives {commands:2, files:0}
 ```
 - [ ] **Step 2: Run** `npx vitest run src/lib/chatStore.test.ts` → FAIL.
-- [ ] **Step 3: Implement** reducer + wiring: Send → `send_prompt` with a new conv id (uuid) per "new chat", default agent from config, cwd from the 📁 chip (`pick_folder`) else `default_cwd`. Send button becomes Stop while running (`cancel_prompt`). Error card shows message + hint command with Copy.
+- [ ] **Step 3: Implement** reducer + wiring: Send → `send_prompt` with a new conv id (uuid) per "new chat", default agent from config, cwd from the 📁 chip (`pick_folder`) else `default_cwd`. Send button becomes Stop while running (`cancel_prompt`). Error card shows message + hint command with Copy. Header gets a ⚙ button with the same items as the tray: Ẩn dock (`hide_dock`), Cài đặt… (emits the same `open-settings` path; the panel itself lands in plan 4), Thoát (new command `quit_app`).
 - [ ] **Step 4: Run** the same vitest command → PASS. Manual on Mint with agy signed in: Super+A, ask "liệt kê file trong thư mục này", see streamed answer and "Đã chạy N lệnh"; rename agy temporarily → hint card appears; hide the dock **while an answer is streaming**, wait, show again → the answer kept streaming and is complete (hiding never cancels).
 - [ ] **Step 5: Commit** `"chat end to end with agy"`.

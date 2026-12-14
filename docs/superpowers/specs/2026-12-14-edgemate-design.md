@@ -22,6 +22,7 @@ Mã nguồn mở (MIT), cài được trên Linux, Windows, macOS; mỗi ngườ
 - Dock bám cạnh phải, không cảm giác là "cửa sổ app": không thanh tiêu đề, không có trên taskbar/Dock, không có trong Alt+Tab.
 - Chỉ hiện/ẩn bằng phím tắt toàn cục (và mục Hiện/Ẩn trên tray). Esc cũng ẩn. Có lệnh `edgemate --toggle` để gán phím ở nơi phím tắt toàn cục không chạy (Wayland).
 - Icon ở tray / menu bar; menu: Hiện/Ẩn, Cài đặt, Thoát. Cài đặt là popup nhỏ.
+- **Trong app cũng có đủ những gì tray có**: nút ⚙ trên thanh đầu dock mở menu Ẩn dock · Cài đặt… · Thoát; Cài đặt mở cùng popup như từ tray. Không có chức năng nào chỉ vào được qua tray.
 - Agent: Claude Code, Codex, Antigravity (agy); người dùng thêm được agent ACP khác bằng cấu hình (lệnh + tham số).
 - Hiển thị markdown + code block có nút copy; streaming câu trả lời; nút dừng.
 - **Chọn model và mức suy nghĩ** ở ô nhập: chip "model · mức" mở popover gồm tab agent, danh sách model (chỉ tên model, không mô tả) (đọc lúc chạy từ CLI: `claude --model` alias, `codex app-server` model list, `agy models`), và thanh chọn mức suy nghĩ theo những mức CLI đó hỗ trợ.
