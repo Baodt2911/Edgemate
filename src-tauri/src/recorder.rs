@@ -28,8 +28,26 @@ struct Rec {
     slash: bool,
     /// The agent took the message (from then on it has seen the question and owns this answer).
     accepted: bool,
+    /// The native session this turn runs in (from its Session event).
+    native: Option<String>,
+    /// The old session was lost: what the user is told waits until the fresh start is known.
+    lost: bool,
     buf: String,
     last: Instant,
+}
+
+/// A small write that failed and is tried again on every tick.
+enum Retry {
+    Session { conv: String, agent: AgentKind, native: String },
+    Accept { conv: String, agent: AgentKind, seq: i64, native: Option<String>, settles: bool },
+}
+
+impl Retry {
+    fn conv(&self) -> &str {
+        match self {
+            Retry::Session { conv, .. } | Retry::Accept { conv, .. } => conv,
+        }
+    }
 }
 
 struct Ending {
@@ -49,6 +67,10 @@ pub struct Recorder {
     /// Ended turns whose last write failed: tried again on every tick, with the time they ended
     /// and whether they were read then.
     ending: Mutex<Vec<Ending>>,
+    /// Session and acceptance writes that failed (kept in order, before any end).
+    retries: Mutex<Vec<Retry>>,
+    /// Notices for the dock, decided once the turn's fate is known (taken by the observer).
+    live: Mutex<Vec<AgentEvent>>,
 }
 
 fn conv_of(ev: &AgentEvent) -> &str {
@@ -66,12 +88,12 @@ fn conv_of(ev: &AgentEvent) -> &str {
 
 impl Recorder {
     pub fn new(history: Arc<History>, open: Arc<Mutex<Option<String>>>) -> Self {
-        Self { history, open, turns: Mutex::new(HashMap::new()), ending: Mutex::new(vec![]) }
+        Self { history, open, turns: Mutex::new(HashMap::new()), ending: Mutex::new(vec![]), retries: Mutex::new(vec![]), live: Mutex::new(vec![]) }
     }
 
     /// A turn starts on answer row `answer` (written by `plan_send`).
     pub fn begin_turn(&self, conv: &str, answer: i64, agent: AgentKind, slash: bool) {
-        self.turns.lock().unwrap().insert(conv.to_string(), Rec { seq: answer, agent, slash, accepted: false, buf: String::new(), last: Instant::now() });
+        self.turns.lock().unwrap().insert(conv.to_string(), Rec { seq: answer, agent, slash, accepted: false, native: None, lost: false, buf: String::new(), last: Instant::now() });
     }
 
     /// Write the buffered text; it is kept if the write fails (tried again later).
@@ -96,8 +118,40 @@ impl Recorder {
         self.retry(|_| true)
     }
 
-    /// Retry the unsaved ends matching `which` (one retry at a time: the list lock is held).
+    fn write(&self, r: &Retry) -> bool {
+        match r {
+            Retry::Session { conv, agent, native } => self.history.set_session(conv, *agent, native).is_ok(),
+            Retry::Accept { conv, agent, seq, native, settles } => self.history.accept(conv, *agent, *seq, native.as_deref(), *settles).is_ok(),
+        }
+    }
+
+    /// Write now, or keep for a retry (after any earlier write still waiting, to keep the order).
+    fn write_or_keep(&self, r: Retry) {
+        let mut list = self.retries.lock().unwrap();
+        if list.iter().any(|x| x.conv() == r.conv()) || !self.write(&r) {
+            list.push(r);
+        }
+    }
+
+    /// Notices decided since the last call (the observer sends them to the dock).
+    pub fn take_live(&self) -> Vec<AgentEvent> {
+        std::mem::take(&mut *self.live.lock().unwrap())
+    }
+
+    /// Retry the unsaved writes and ends matching `which` (one retry at a time: the locks are held).
     fn retry(&self, which: impl Fn(&str) -> bool) -> Vec<ConvSummary> {
+        {
+            let mut small = self.retries.lock().unwrap();
+            let mut stuck: Vec<String> = vec![];
+            let mut kept = vec![];
+            for r in std::mem::take(&mut *small) {
+                if !which(r.conv()) || stuck.iter().any(|c| c == r.conv()) || !self.write(&r) {
+                    stuck.push(r.conv().to_string());
+                    kept.push(r);
+                }
+            }
+            *small = kept;
+        }
         let mut list = self.ending.lock().unwrap();
         let mut changed = vec![];
         let mut kept = vec![];
@@ -117,18 +171,25 @@ impl Recorder {
     /// The chat's last answer is saved (retried now if it was not): a follow-up plans from it.
     pub fn settle(&self, conv: &str) -> bool {
         self.retry(|c| c == conv);
-        !self.ending.lock().unwrap().iter().any(|e| e.conv == conv)
+        !self.ending.lock().unwrap().iter().any(|e| e.conv == conv) && !self.retries.lock().unwrap().iter().any(|r| r.conv() == conv)
     }
 
     /// Ends still unsaved (reported at Quit).
     pub fn unsaved(&self) -> usize {
-        self.ending.lock().unwrap().len()
+        self.ending.lock().unwrap().len() + self.retries.lock().unwrap().len()
     }
 
     /// A deleted chat: nothing of it is written any more (its id may be used again).
     pub fn forget(&self, conv: &str) {
         self.ending.lock().unwrap().retain(|e| e.conv != conv);
+        self.retries.lock().unwrap().retain(|r| r.conv() != conv);
         self.turns.lock().unwrap().remove(conv);
+    }
+
+    /// A notice in the transcript, and for the dock now.
+    fn notice(&self, conv: &str, code: &str, now: i64, turn: Option<i64>) {
+        let _ = self.history.add_notice(conv, code, None, now, turn);
+        self.live.lock().unwrap().push(AgentEvent::Notice { conv_id: conv.to_string(), code: code.to_string() });
     }
 
     /// Write a turn's end (text, status, unread) in one go; a failed write is kept for a retry.
@@ -171,32 +232,45 @@ impl Recorder {
             AgentEvent::Accepted { .. } => {
                 let r = turns.get_mut(&conv)?;
                 r.accepted = true;
-                // The agent has the question and owns this answer, whatever happens next.
-                let _ = self.history.set_seen(&conv, r.agent, r.seq);
-                if !r.slash {
-                    let _ = self.history.clear_pending(&conv, r.agent);
+                // The agent has the question and owns this answer, whatever happens next: what it has
+                // seen moves up and (for a question that carried the handoff) nothing is owed.
+                let acc = Retry::Accept { conv: conv.clone(), agent: r.agent, seq: r.seq, native: r.native.clone(), settles: !r.slash };
+                if r.lost {
+                    // Now it is known what the fresh session got.
+                    r.lost = false;
+                    let code = if r.slash { "context_pending" } else { "context_moved" };
+                    self.notice(&conv, code, now, Some(r.seq));
                 }
+                drop(turns);
+                self.write_or_keep(acc);
                 None
             }
             AgentEvent::Session { agent, native_id, .. } => {
-                let _ = self.history.set_session(&conv, *agent, native_id);
-                if let Some(r) = turns.get(&conv).filter(|r| r.accepted && r.agent == *agent) {
-                    let _ = self.history.set_seen(&conv, *agent, r.seq);
+                let accepted = turns.get_mut(&conv).filter(|r| r.agent == *agent).map(|r| {
+                    r.native = Some(native_id.clone());
+                    (r.accepted, r.seq, r.slash)
+                });
+                drop(turns);
+                self.write_or_keep(Retry::Session { conv: conv.clone(), agent: *agent, native: native_id.clone() });
+                if let Some((true, seq, slash)) = accepted {
+                    self.write_or_keep(Retry::Accept { conv, agent: *agent, seq, native: Some(native_id.clone()), settles: !slash });
                 }
                 None
             }
             AgentEvent::Notice { code, .. } => {
                 let turn = turns.get(&conv).map(|r| r.seq);
                 if code == "context_moved" {
-                    if let Some(r) = turns.get(&conv) {
+                    if let Some(r) = turns.get_mut(&conv) {
+                        // The old session is gone: until a fresh one takes a question, the agent owes
+                        // everything before this turn. The user is told once that is known.
                         let _ = self.history.drop_session(&conv, r.agent);
-                        if r.slash {
-                            // A `/` command runs in a fresh session with no handoff: everything before it is owed.
-                            let _ = self.history.force_pending(&conv, r.agent, 0, r.seq - 1);
-                        }
+                        let _ = self.history.force_pending(&conv, r.agent, 0, r.seq - 1);
+                        r.lost = true;
+                        return None;
                     }
                 }
-                let _ = self.history.add_notice(&conv, code, None, now, turn);
+                drop(turns);
+                self.notice(&conv, code, now, turn);
                 None
             }
             AgentEvent::TextDelta { text, .. } => {
@@ -220,6 +294,10 @@ impl Recorder {
             AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. } => {
                 let r = turns.remove(&conv)?;
                 drop(turns);
+                if r.lost {
+                    // The fresh session never took the question: the earlier chat goes with the next one.
+                    self.notice(&conv, "context_unsent", now, Some(r.seq));
+                }
                 let status = if matches!(ev, AgentEvent::TurnEnd { .. }) { MsgStatus::Done } else { MsgStatus::Error };
                 self.finish(conv, r, status, now)
             }
@@ -479,6 +557,47 @@ mod tests {
         let c = h.load("c").unwrap().unwrap();
         assert_eq!((c.messages[1].text.as_str(), c.messages[1].status), ("tail", MsgStatus::Done));
         assert_eq!(h.summary("c").unwrap().unwrap().updated_at, 5, "the time the answer ended");
+    }
+
+    #[test]
+    fn two_slash_commands_each_keep_their_own_gap() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Claude, "FIRST-Q", &[session(AgentKind::Claude, "s-1"), ev("accepted"), ev("end")]);
+        send(&h, &r, AgentKind::Codex, "CODEX-ONE", &[session(AgentKind::Codex, "th-1"), ev("accepted"), ev("end")]);
+        send(&h, &r, AgentKind::Claude, "/review", &[ev("accepted"), delta("REVIEW-A"), ev("end")]);
+        send(&h, &r, AgentKind::Codex, "CODEX-TWO", &[ev("accepted"), ev("end")]);
+        send(&h, &r, AgentKind::Claude, "/cost", &[ev("accepted"), delta("COST-A"), ev("end")]);
+        let p = send(&h, &r, AgentKind::Claude, "next", &[]);
+        assert!(p.text.contains("CODEX-ONE") && p.text.contains("CODEX-TWO"), "{}", p.text);
+        for own in ["REVIEW-A", "/review", "COST-A", "/cost", "FIRST-Q"] {
+            assert!(!p.text.contains(own), "{own} was seen by Claude: {}", p.text);
+        }
+    }
+
+    #[test]
+    fn a_lost_session_owes_everything_until_a_fresh_one_takes_it() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Claude, "OLD-Q", &[session(AgentKind::Claude, "s-1"), ev("accepted"), delta("OLD-A"), ev("end")]);
+        send(&h, &r, AgentKind::Codex, "CODEX-Q", &[session(AgentKind::Codex, "th-1"), ev("accepted"), ev("end")]);
+        send(&h, &r, AgentKind::Claude, "/review", &[ev("accepted"), ev("end")]);
+        // The session is gone and the fresh start fails before taking the question.
+        send(&h, &r, AgentKind::Claude, "q2", &[AgentEvent::Notice { conv_id: "c".into(), code: "context_moved".into() }, ev("error")]);
+        let p = send(&h, &r, AgentKind::Claude, "q3", &[]);
+        assert!(p.text.contains("OLD-Q") && p.text.contains("OLD-A") && p.text.contains("CODEX-Q"), "{}", p.text);
+    }
+
+    #[test]
+    fn an_accept_that_could_not_be_written_is_written_later() {
+        let h = hist();
+        let r = rec(&h);
+        let p = send(&h, &r, AgentKind::Codex, "q", &[session(AgentKind::Codex, "th-1")]);
+        h.fail_writes(true);
+        r.on_event(&ev("accepted"), 2);
+        h.fail_writes(false);
+        r.flush_all();
+        assert_eq!(h.session("c", AgentKind::Codex).unwrap(), Some(("th-1".into(), p.answer)));
     }
 
     #[test]

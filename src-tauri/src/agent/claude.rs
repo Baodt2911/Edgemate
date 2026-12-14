@@ -167,7 +167,8 @@ impl Conn {
     async fn handle(&mut self, v: Value) {
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
         // The CLI answering for this turn (after the message left) proves it read the message.
-        if matches!(kind, "system" | "stream_event" | "assistant" | "user" | "result") {
+        // Status (`system`) traffic proves nothing about this message.
+        if matches!(kind, "stream_event" | "assistant" | "user" | "result") {
             let conv_id = self.conv_id.clone();
             if let Some(t) = self.turn.as_mut().filter(|t| t.queued.is_none() && !t.accepted) {
                 t.accepted = true;

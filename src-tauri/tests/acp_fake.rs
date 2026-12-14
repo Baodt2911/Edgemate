@@ -965,3 +965,23 @@ async fn a_probe_permit_asked_outside_the_runtime_makes_room() {
     assert_eq!(m.live().await, 0);
     m.shutdown_all().await;
 }
+
+#[tokio::test]
+async fn metadata_and_other_sessions_do_not_accept_a_prompt() {
+    let (_c, rx_cancel) = oneshot::channel();
+    let b = Arc::new(AcpBackend::spawn(cmd(&[("FAKE_META_ONLY", "1".into())]), "c1".into(), std::env::temp_dir(), SpawnOpts { cancel_grace: Duration::from_millis(300), ..SpawnOpts::default() }, rx_cancel).await.expect("spawn"));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let flag = Arc::new(AtomicBool::new(false));
+    let run = tokio::spawn({
+        let (b, flag) = (b.clone(), flag.clone());
+        async move { b.prompt(Prompt::text("hi"), tx, flag).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    b.cancel(flag).await;
+    let _ = run.await;
+    let evs = drain(&mut rx);
+    assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Accepted { .. })), "{evs:?}");
+    assert!(!evs.iter().any(|e| matches!(e, AgentEvent::TextDelta { .. })), "another session's text is not this turn's: {evs:?}");
+    b.shutdown().await;
+}

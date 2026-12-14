@@ -245,7 +245,7 @@ CREATE TABLE IF NOT EXISTS tool_calls(
   output TEXT, exit_code INTEGER, ok INTEGER, PRIMARY KEY(conv, seq, call_id));
 CREATE TABLE IF NOT EXISTS pending_handoff(
   conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, agent TEXT NOT NULL,
-  since INTEGER NOT NULL, until INTEGER NOT NULL DEFAULT 9223372036854775807, PRIMARY KEY(conv, agent));
+  since INTEGER NOT NULL, until INTEGER NOT NULL DEFAULT 9223372036854775807, PRIMARY KEY(conv, agent, since));
 CREATE TABLE IF NOT EXISTS sessions(
   conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, agent TEXT NOT NULL,
   native_id TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(conv, agent));
@@ -285,6 +285,20 @@ fn migrate(db: &Connection) -> R<()> {
     }
     if !has_col("pending_handoff", "until")? {
         db.execute_batch("ALTER TABLE pending_handoff ADD COLUMN until INTEGER NOT NULL DEFAULT 9223372036854775807")?;
+    }
+    let psql: String = db.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='pending_handoff'", [], |r| r.get(0))?;
+    if !psql.replace(' ', "").contains("PRIMARYKEY(conv,agent,since)") {
+        // Several gaps per agent (one per `/` command that skipped a handoff).
+        db.execute_batch(
+            "BEGIN;
+             CREATE TABLE pending_new(
+               conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, agent TEXT NOT NULL,
+               since INTEGER NOT NULL, until INTEGER NOT NULL DEFAULT 9223372036854775807, PRIMARY KEY(conv, agent, since));
+             INSERT OR IGNORE INTO pending_new SELECT conv, agent, since, until FROM pending_handoff;
+             DROP TABLE pending_handoff;
+             ALTER TABLE pending_new RENAME TO pending_handoff;
+             COMMIT;",
+        )?;
     }
     let sql: String = db.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='tool_calls'", [], |r| r.get(0))?;
     if !sql.replace(' ', "").contains("PRIMARYKEY(conv,seq,call_id)") {
@@ -480,23 +494,21 @@ impl History {
         let had_history: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1)", [conv], |r| r.get(0))?;
         let session: Option<(String, i64)> =
             tx.query_row("SELECT native_id, seen FROM sessions WHERE conv=?1 AND agent=?2", params![conv, a], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-        let pending: Option<(i64, i64)> = tx.query_row("SELECT since, until FROM pending_handoff WHERE conv=?1 AND agent=?2", params![conv, a], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        let pending = Self::pending_in(&tx, conv, c.agent)?;
         let (question, answer) = Self::insert_send(&tx, conv, folder, c, raw, images, now)?;
         let seen = session.as_ref().map_or(0, |s| s.1);
-        // The ranges owed, oldest first; the second never reaches back into the first.
-        let ranges: Vec<(i64, i64)> = match pending {
-            Some((since, until)) => vec![(since, until.min(question)), (seen.max(until.min(question) - 1), question)],
-            None => vec![(seen, question)],
-        };
+        // The gaps owed (oldest first), then what came after the last of them or the last row seen.
+        let last_until = pending.last().map_or(0, |p| p.1.min(question));
+        let tail = (seen.max(last_until - 1), question);
+        let mut ranges: Vec<(i64, i64)> = pending.iter().map(|&(s, u)| (s, u.min(question))).collect();
+        ranges.push(tail);
         let mut missed = vec![];
         if had_history {
             if slash {
-                let any = ranges.iter().try_fold(false, |acc, (after, before)| -> R<bool> {
-                    Ok(acc || tx.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE conv=?1 AND seq>?2 AND seq<?3 AND role!='notice')", params![conv, after, before], |r| r.get(0))?)
-                })?;
+                // A `/` command carries no handoff: what it skipped is owed as one more gap.
+                let any: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE conv=?1 AND seq>?2 AND seq<?3 AND role!='notice')", params![conv, tail.0, tail.1], |r| r.get(0))?;
                 if any {
-                    let since = pending.map_or(seen, |p| p.0);
-                    tx.execute("INSERT OR REPLACE INTO pending_handoff(conv, agent, since, until) VALUES(?1, ?2, ?3, ?4)", params![conv, a, since, question])?;
+                    tx.execute("INSERT OR IGNORE INTO pending_handoff(conv, agent, since, until) VALUES(?1, ?2, ?3, ?4)", params![conv, a, tail.0, tail.1])?;
                 }
             } else {
                 for (after, before) in ranges {
@@ -574,20 +586,45 @@ impl History {
         tx.commit()
     }
 
-    /// A handoff an agent still owes: the rows with `since < seq < until` (the first gap is kept).
-    pub fn set_pending_if_absent(&self, conv: &str, agent: AgentKind, since: i64, until: i64) -> R<()> {
+    /// A gap of the handoff an agent still owes: the rows with `since < seq < until`.
+    pub fn add_pending(&self, conv: &str, agent: AgentKind, since: i64, until: i64) -> R<()> {
         self.db.lock().unwrap().execute("INSERT OR IGNORE INTO pending_handoff(conv, agent, since, until) VALUES(?1, ?2, ?3, ?4)", params![conv, agent_str(agent), since, until])?;
         Ok(())
     }
 
-    /// Replace the gap an agent owes (its session was lost: it owes everything before `until`).
-    pub fn force_pending(&self, conv: &str, agent: AgentKind, since: i64, until: i64) -> R<()> {
-        self.db.lock().unwrap().execute("INSERT OR REPLACE INTO pending_handoff(conv, agent, since, until) VALUES(?1, ?2, ?3, ?4)", params![conv, agent_str(agent), since, until])?;
-        Ok(())
+    fn pending_in(db: &Connection, conv: &str, agent: AgentKind) -> R<Vec<(i64, i64)>> {
+        let mut st = db.prepare("SELECT since, until FROM pending_handoff WHERE conv=?1 AND agent=?2 ORDER BY since")?;
+        let rows = st.query_map(params![conv, agent_str(agent)], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
     }
 
-    pub fn pending(&self, conv: &str, agent: AgentKind) -> R<Option<(i64, i64)>> {
-        self.db.lock().unwrap().query_row("SELECT since, until FROM pending_handoff WHERE conv=?1 AND agent=?2", params![conv, agent_str(agent)], |r| Ok((r.get(0)?, r.get(1)?))).optional()
+    /// The agent took the answer row `seq` in session `native`: what it has seen moves up and, for
+    /// a question that carried the handoff, nothing is owed any more (one write).
+    pub fn accept(&self, conv: &str, agent: AgentKind, seq: i64, native: Option<&str>, settles: bool) -> R<()> {
+        self.check_fail()?;
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute(
+            "UPDATE sessions SET seen=MAX(seen, ?3) WHERE conv=?1 AND agent=?2 AND (?4 IS NULL OR native_id=?4)",
+            params![conv, agent_str(agent), seq, native],
+        )?;
+        if settles {
+            tx.execute("DELETE FROM pending_handoff WHERE conv=?1 AND agent=?2", params![conv, agent_str(agent)])?;
+        }
+        tx.commit()
+    }
+
+    /// Replace the gaps an agent owes with one (its session was lost: it owes everything before `until`).
+    pub fn force_pending(&self, conv: &str, agent: AgentKind, since: i64, until: i64) -> R<()> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM pending_handoff WHERE conv=?1 AND agent=?2", params![conv, agent_str(agent)])?;
+        tx.execute("INSERT INTO pending_handoff(conv, agent, since, until) VALUES(?1, ?2, ?3, ?4)", params![conv, agent_str(agent), since, until])?;
+        tx.commit()
+    }
+
+    pub fn pending(&self, conv: &str, agent: AgentKind) -> R<Vec<(i64, i64)>> {
+        Self::pending_in(&self.db.lock().unwrap(), conv, agent)
     }
 
     pub fn clear_pending(&self, conv: &str, agent: AgentKind) -> R<()> {
@@ -629,6 +666,7 @@ impl History {
 
     /// Store the agent's native session id; a changed id keeps what the agent has seen.
     pub fn set_session(&self, conv: &str, agent: AgentKind, native_id: &str) -> R<()> {
+        self.check_fail()?;
         self.db.lock().unwrap().execute(
             "INSERT INTO sessions(conv, agent, native_id) VALUES(?1, ?2, ?3) ON CONFLICT(conv, agent) DO UPDATE SET native_id=excluded.native_id",
             params![conv, agent_str(agent), native_id],
@@ -1115,14 +1153,14 @@ mod tests {
     fn pending_handoff_per_agent() {
         let h = mem();
         h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
-        assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), None);
-        h.set_pending_if_absent("c", AgentKind::Claude, 3, 5).unwrap();
-        h.set_pending_if_absent("c", AgentKind::Claude, 9, 11).unwrap();
-        assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), Some((3, 5)), "the first gap is kept");
+        assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), vec![]);
+        h.add_pending("c", AgentKind::Claude, 9, 11).unwrap();
+        h.add_pending("c", AgentKind::Claude, 3, 5).unwrap();
+        assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), vec![(3, 5), (9, 11)], "every gap is kept, oldest first");
         h.force_pending("c", AgentKind::Claude, 0, 5).unwrap();
-        assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), Some((0, 5)));
+        assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), vec![(0, 5)]);
         h.clear_pending("c", AgentKind::Claude).unwrap();
-        assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), None);
+        assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), vec![]);
     }
 
     #[test]

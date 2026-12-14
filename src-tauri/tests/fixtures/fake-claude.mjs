@@ -108,6 +108,12 @@ rl.on("line", (line) => {
     }
   }
   if (m.type === "user") {
+    if (env.FAKE_SYSTEM_ONLY === "1") {
+      // Status traffic only: nothing shows this message was answered.
+      out({ type: "system", subtype: "status", status: "idle" });
+      log("status-only");
+      return;
+    }
     log("prompt");
     log("content:" + JSON.stringify(m.message.content.map((c) => c.type === "image" ? { type: "image", media_type: c.source.media_type, bytes: Buffer.from(c.source.data, "base64").length } : { type: c.type, text: c.text })));
     turn();

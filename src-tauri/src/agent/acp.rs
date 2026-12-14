@@ -280,9 +280,16 @@ impl AcpBackend {
                                 *s_notif.commands.lock().unwrap() =
                                     u.available_commands.iter().map(|c| CommandInfo { name: c.name.clone(), description: c.description.clone() }).collect();
                             }
+                            // Only this session's updates count (another session's are never this turn's).
+                            let mine = s_notif.native.lock().unwrap().as_deref().is_none_or(|id| id == n.session_id.0.as_ref());
                             // Only while a turn listens (a session/load replay never becomes events).
-                            if let Some(s) = s_notif.sink.lock().unwrap().as_ref() {
-                                if !s_notif.accepted.swap(true, SeqCst) {
+                            if let Some(s) = s_notif.sink.lock().unwrap().as_ref().filter(|_| mine) {
+                                // Answer content proves the agent has the prompt; session metadata does not.
+                                let answer = matches!(
+                                    n.update,
+                                    SessionUpdate::AgentMessageChunk(_) | SessionUpdate::AgentThoughtChunk(_) | SessionUpdate::ToolCall(_) | SessionUpdate::ToolCallUpdate(_) | SessionUpdate::Plan(_)
+                                );
+                                if answer && !s_notif.accepted.swap(true, SeqCst) {
                                     let _ = s.send(AgentEvent::Accepted { conv_id: notif_cid.clone() });
                                 }
                                 for ev in s_notif.map_update(&notif_cid, &n.update) {

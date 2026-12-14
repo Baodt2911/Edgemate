@@ -94,8 +94,9 @@ async fn streams_text_and_tools() {
     assert_eq!(
         drain(&mut rx),
         vec![
-            AgentEvent::Accepted { conv_id: "c1".into() },
             AgentEvent::Session { conv_id: "c1".into(), agent: AgentKind::Claude, native_id: "s-1".into() },
+            // Accepted with the first answer content (the init status proves nothing).
+            AgentEvent::Accepted { conv_id: "c1".into() },
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "Hello ".into() },
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "world".into() },
             AgentEvent::Tool { conv_id: "c1".into(), call_id: "t1".into(), kind: ToolKind::Command, title: "ls".into() },
@@ -450,7 +451,9 @@ async fn session_id_is_reported_before_the_answer_ends() {
 
 #[tokio::test]
 async fn a_message_the_cli_never_read_is_not_accepted() {
-    let b = start(&[("FAKE_STOP_READING", "1".into())], quick()).await;
+    let log = tmp();
+    let b = start(&[("FAKE_STOP_READING", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick()).await;
+    wait_for(log.path(), "stopped-reading").await; // the CLI reads nothing from here on
     let (tx, mut rx) = mpsc::unbounded_channel();
     let flag = no_stop();
     let b = Arc::new(b);
@@ -459,6 +462,28 @@ async fn a_message_the_cli_never_read_is_not_accepted() {
         async move { b.prompt(Prompt::text("hi"), tx, flag).await }
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
+    flag.store(true, SeqCst);
+    b.cancel(flag).await;
+    let _ = run.await;
+    let evs = drain(&mut rx);
+    assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Accepted { .. })), "{evs:?}");
+    assert!(!logged(log.path()).contains("prompt"), "the fake never read the message");
+    assert!(evs.iter().any(|e| matches!(e, AgentEvent::TurnEnd { stop_reason, .. } if stop_reason == "cancelled")), "{evs:?}");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn status_traffic_does_not_accept_a_message() {
+    let log = tmp();
+    let b = Arc::new(start(&[("FAKE_SYSTEM_ONLY", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick()).await);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let flag = no_stop();
+    let run = tokio::spawn({
+        let (b, flag) = (b.clone(), flag.clone());
+        async move { b.prompt(Prompt::text("hi"), tx, flag).await }
+    });
+    wait_for(log.path(), "status-only").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     flag.store(true, SeqCst);
     b.cancel(flag).await;
     let _ = run.await;

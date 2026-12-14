@@ -7,7 +7,9 @@ import { createInterface } from "node:readline";
 const env = process.env;
 const log = (s) => env.FAKE_LOG && appendFileSync(env.FAKE_LOG, s + "\n");
 const send = (o) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\n");
-const update = (u) => send({ method: "session/update", params: { sessionId: "s1", update: u } });
+// The session updates belong to: "s1" when created, the loaded id after session/load.
+let sid = "s1";
+const update = (u) => send({ method: "session/update", params: { sessionId: sid, update: u } });
 let pendingPrompt = null;
 log("pid:" + process.pid);
 
@@ -33,6 +35,7 @@ rl.on("line", (line) => {
   if (m.method === "session/load") {
     log("load:" + m.params.sessionId + ":" + m.params.cwd);
     if (env.FAKE_RESUME_FAIL === "1") return send({ id: m.id, error: { code: -32002, message: "Session not found" } });
+    sid = m.params.sessionId;
     // The agent replays the old conversation before answering.
     update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "OLD QUESTION" } });
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OLD ANSWER" } });
@@ -69,6 +72,12 @@ rl.on("line", (line) => {
     if (env.FAKE_SESSION_GONE_ONCE && !existsSync(env.FAKE_SESSION_GONE_ONCE)) {
       writeFileSync(env.FAKE_SESSION_GONE_ONCE, "x");
       return send({ id: m.id, error: { code: -32002, message: "Session not found", data: { sessionId: "s1" } } });
+    }
+    if (env.FAKE_META_ONLY === "1") {
+      // Traffic that proves nothing about this prompt: session metadata, another session's text.
+      update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+      send({ method: "session/update", params: { sessionId: "s-other", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "elsewhere" } } } });
+      return;
     }
     if (env.FAKE_HANG_PROMPT === "1" || env.FAKE_PERM_AFTER_CANCEL === "1") return;
     if (env.FAKE_AUTH_ERR === "1") {

@@ -143,6 +143,7 @@ pub fn ui_event(ev: AgentEvent) -> Option<AgentEvent> {
     match ev {
         AgentEvent::Tool { conv_id, kind, .. } => Some(AgentEvent::Tool { conv_id, call_id: String::new(), kind, title: String::new() }),
         AgentEvent::ToolDone { .. } | AgentEvent::Session { .. } | AgentEvent::Accepted { .. } => None,
+        AgentEvent::Notice { ref code, .. } if code == "context_moved" => None,
         other => Some(other),
     }
 }
@@ -331,6 +332,9 @@ pub fn observer(app: AppHandle, recorder: Arc<Recorder>, catalogs: Arc<CatalogSt
     Arc::new(move |ev: &AgentEvent| {
         if let Some(s) = recorder.on_event(ev, now_ms()) {
             let _ = app.emit("conversation-updated", s);
+        }
+        for n in recorder.take_live() {
+            let _ = app.emit("agent-event", n);
         }
         if matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. }) {
             let c = catalogs.clone();
@@ -646,6 +650,15 @@ mod tests {
         assert_eq!(allowed_skills(vec![ok.clone()], &cat, "/other"), Err("catalog_unknown".to_string()));
         cat.status = CatalogStatus::Loading;
         assert_eq!(allowed_skills(vec![ok], &cat, "/w"), Err("catalog_unknown".to_string()));
+    }
+
+    #[test]
+    fn the_raw_session_lost_notice_stays_in_rust() {
+        // The recorder tells the dock what really happened once the fresh start is known.
+        let n = AgentEvent::Notice { conv_id: "c".into(), code: "context_moved".into() };
+        assert_eq!(ui_event(n), None);
+        let other = AgentEvent::Notice { conv_id: "c".into(), code: "images_unsupported".into() };
+        assert_eq!(ui_event(other.clone()), Some(other));
     }
 
     #[test]

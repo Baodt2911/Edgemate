@@ -77,6 +77,8 @@ const MESSAGES = {
   err_limit: { vi: "Đang có 4 câu trả lời chạy. Chờ một cái xong rồi gửi lại.", en: "Four replies are running. Wait for one to finish, then send again." },
   running: { vi: "Đang trả lời", en: "Replying" },
   unreadReply: { vi: "Có trả lời mới", en: "New reply" },
+  notice_context_pending: { vi: "Agent không còn nhớ phiên cũ: lệnh chạy ở phiên mới, phần chat trước sẽ gửi kèm câu hỏi tiếp theo.", en: "The agent no longer had the old session: the command ran in a new one, and the earlier chat goes with your next question." },
+  notice_context_unsent: { vi: "Agent không còn nhớ phiên cũ và chưa mở được phiên mới: phần chat trước sẽ gửi kèm câu hỏi tiếp theo.", en: "The agent no longer had the old session and a new one did not start: the earlier chat goes with your next question." },
   notice_effort_next_chat: { vi: "Mức suy nghĩ mới sẽ áp dụng từ hội thoại sau.", en: "The new thinking level applies from the next chat." },
 } as const;
 
@@ -84,6 +86,8 @@ const MESSAGES = {
 export function noticeText(code: string, lang: Lang, agentName: (agent: string) => string = (a) => a): string {
   if (code.startsWith("switched:")) return t("notice_switched", lang, { agent: agentName(code.slice("switched:".length)) });
   if (code === "context_moved") return t("notice_context_moved", lang);
+  if (code === "context_pending") return t("notice_context_pending", lang);
+  if (code === "context_unsent") return t("notice_context_unsent", lang);
   if (code === "images_unsupported") return t("notice_images_unsupported", lang);
   if (code === "effort_next_chat") return t("notice_effort_next_chat", lang);
   return t("contextLost", lang);
