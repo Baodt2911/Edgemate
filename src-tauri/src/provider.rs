@@ -576,16 +576,28 @@ fn completed_of(v: &Value) -> Option<(Option<String>, bool)> {
 }
 
 impl CodexRpc {
-    /// Start the server and do the handshake. None when it cannot be started or does not answer.
-    async fn open(spec: &LaunchSpec, live: &Mutex<HashSet<u32>>) -> Option<CodexRpc> {
+    /// Start the server and do the handshake, within `wait`. None when it cannot be started, does
+    /// not answer in time or the future is dropped (the process is then gone and not listed).
+    async fn open(spec: &LaunchSpec, live: &Mutex<HashSet<u32>>, wait: Duration) -> Option<CodexRpc> {
         let (program, args) = resolve(spec).ok()?;
         let (child, rx) = Child::spawn(&program, &args, &spec.envs, &std::env::temp_dir()).await.ok()?;
-        if let Some(pid) = child.pid() {
+        let listed = child.pid().map(|pid| {
             live.lock().unwrap().insert(pid);
-        }
+            ListedPid(live, pid)
+        });
         let mut me = CodexRpc { child, rx, completed: None };
-        me.request(1, "initialize", json!({ "clientInfo": { "name": "edgemate", "version": env!("CARGO_PKG_VERSION") }, "capabilities": null })).await?;
-        me.child.send(&json!({ "method": "initialized" })).await.ok()?;
+        let hello = async {
+            me.request(1, "initialize", json!({ "clientInfo": { "name": "edgemate", "version": env!("CARGO_PKG_VERSION") }, "capabilities": null })).await?;
+            me.child.send(&json!({ "method": "initialized" })).await.ok()
+        };
+        if tokio::time::timeout(wait, hello).await.ok().flatten().is_none() {
+            // `me` is dropped here: its process group is killed, `listed` unlists the pid.
+            return None;
+        }
+        // From now on `close` unlists it.
+        if let Some(l) = listed {
+            std::mem::forget(l);
+        }
         Some(me)
     }
 
@@ -609,6 +621,15 @@ impl CodexRpc {
         if let Some(pid) = self.child.pid() {
             live.lock().unwrap().remove(&pid);
         }
+    }
+}
+
+/// A pid in the manager's `live` list, removed again when this is dropped.
+struct ListedPid<'a>(&'a Mutex<HashSet<u32>>, u32);
+
+impl Drop for ListedPid<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().remove(&self.1);
     }
 }
 
@@ -733,7 +754,17 @@ impl ProviderManager {
     /// opened from here; then wait for `account/login/completed`.
     async fn codex_login(&self, spec: LaunchSpec, cancel: Arc<Notify>) -> LoginState {
         let auth = self.auth();
-        let Some(mut rpc) = CodexRpc::open(&spec, &self.live).await else { return LoginState::Failed };
+        // Starting the server is part of the wait: Cancel and the limit also end a server that never answers.
+        let opened = tokio::select! {
+            r = CodexRpc::open(&spec, &self.live, self.limit.max(Duration::from_secs(1))) => Some(r),
+            _ = cancel.notified() => None,
+            _ = tokio::time::sleep(auth.limit) => Some(None),
+        };
+        let mut rpc = match opened {
+            None => return LoginState::Idle,
+            Some(None) => return LoginState::Failed,
+            Some(Some(r)) => r,
+        };
         let login_id: Mutex<Option<String>> = Mutex::new(None);
         let work = async {
             let r = rpc.request(2, "account/login/start", json!({ "type": "chatgpt" })).await;
@@ -760,6 +791,7 @@ impl ProviderManager {
             _ = tokio::time::sleep(auth.limit) => CodexEnd::TimedOut,
         };
         let id = login_id.lock().unwrap().clone();
+        let finished = matches!(end, CodexEnd::Completed(true));
         let (state, account) = match end {
             CodexEnd::Completed(true) => {
                 // Same process, nothing else to start: read who is signed in now.
@@ -779,7 +811,9 @@ impl ProviderManager {
         if let Some(a) = account {
             self.on_codex_account(&a);
         }
-        if state == LoginState::Idle && !matches!(self.status(AgentKind::Codex).auth_status, AuthStatus::Unknown | AuthStatus::Loading) {
+        // Only a finished sign-in changes the account; a cancel does not, and a finished one counts
+        // even when reading the account afterwards failed.
+        if finished {
             self.changed(AgentKind::Codex);
         }
         state
@@ -803,7 +837,7 @@ impl ProviderManager {
             }
         }
         let signed_out = match agent {
-            AgentKind::Codex => match CodexRpc::open(&(auth.codex_spec)(), &self.live).await {
+            AgentKind::Codex => match CodexRpc::open(&(auth.codex_spec)(), &self.live, self.limit.max(Duration::from_secs(1))).await {
                 Some(mut rpc) => {
                     let ok = tokio::time::timeout(self.limit.max(Duration::from_secs(5)), rpc.request(2, "account/logout", Value::Null)).await.ok().flatten().is_some();
                     rpc.close(&self.live).await;

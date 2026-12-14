@@ -641,3 +641,84 @@ async fn login_never_holds_a_probe_permit() {
     drop(permit);
     pm.shutdown().await;
 }
+
+// ---- a Codex server that never answers `initialize` ----
+
+fn pid_gone(pid: u32) -> bool {
+    !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+}
+
+fn logged_pids(f: &tempfile::NamedTempFile) -> Vec<u32> {
+    logged(f).lines().filter_map(|l| l.strip_prefix("pid:")).filter_map(|p| p.trim().parse().ok()).collect()
+}
+
+#[tokio::test]
+async fn codex_login_stuck_in_initialize_can_be_cancelled() {
+    let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (pm, opened, _) = login_manager(fake(&[]), &[st(&state), lg(&log), ("FAKE_HANG_INIT", "1".into())]);
+    pm.login(AgentKind::Codex).unwrap();
+    until("server started", || logged(&log).contains("hang-init")).await;
+    let t = Instant::now();
+    tokio::time::timeout(Duration::from_secs(10), pm.cancel_login(AgentKind::Codex)).await.expect("cancel hung").unwrap();
+    assert!(t.elapsed() < Duration::from_secs(3), "the cancel waited for the full poll: {:?}", t.elapsed());
+    assert_eq!(login_of(&pm, AgentKind::Codex), LoginState::Idle, "the sign-in task ended");
+    assert!(opened.lock().unwrap().is_empty());
+    for p in logged_pids(&log) {
+        until("server gone", || pid_gone(p)).await;
+    }
+}
+
+#[tokio::test]
+async fn codex_login_stuck_in_initialize_fails_at_the_limit() {
+    let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (pm, _, _) = login_manager(fake(&[]), &[st(&state), lg(&log), ("FAKE_HANG_INIT", "1".into())]);
+    let pm = pm.with_login_timing(Duration::from_millis(600), Duration::from_secs(10), Duration::from_millis(50));
+    pm.login(AgentKind::Codex).unwrap();
+    until("failed", || login_of(&pm, AgentKind::Codex) == LoginState::Failed).await;
+}
+
+#[tokio::test]
+async fn codex_logout_stuck_in_initialize_fails_and_opens_sending_again() {
+    let (state, log) = (state_file("in"), tempfile::NamedTempFile::new().unwrap());
+    let (w, ctl) = world(vec![], None);
+    // A short limit for the handshake.
+    let (pm, _) = manager(fake(&[]), Duration::from_millis(500));
+    let pm = pm.with_codex_spec(codex_spec(&[st(&state), lg(&log), ("FAKE_HANG_INIT", "1".into())]));
+    pm.set_control(ctl);
+    let r = tokio::time::timeout(Duration::from_secs(8), pm.logout(AgentKind::Codex)).await.expect("logout hung on initialize");
+    assert_eq!(r, Err("failed".to_string()));
+    assert!(w.mgr.reserve_for("c1", AgentKind::Codex).is_ok(), "sending is open again");
+    assert_eq!(login_of(&pm, AgentKind::Codex), LoginState::Failed);
+    assert_eq!(pm.login(AgentKind::Codex).err(), None, "not stuck in 'logging out'");
+    pm.shutdown().await;
+    for p in logged_pids(&log) {
+        until("server gone", || pid_gone(p)).await;
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_codex_login_does_not_report_a_change() {
+    let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (pm, opened, _) = login_manager(fake(&[]), &[st(&state), lg(&log)]);
+    let changes: Arc<Mutex<Vec<AgentKind>>> = Default::default();
+    let c = changes.clone();
+    pm.set_hooks(Hooks { changed: Some(Arc::new(move |a| c.lock().unwrap().push(a))), ..Default::default() });
+    pm.on_codex_account(&AccountInfo { signed_in: false, kind: None, plan_type: None });
+    pm.login(AgentKind::Codex).unwrap();
+    until("url opened", || !opened.lock().unwrap().is_empty()).await;
+    pm.cancel_login(AgentKind::Codex).await.unwrap();
+    assert_eq!(login_of(&pm, AgentKind::Codex), LoginState::Idle);
+    assert!(changes.lock().unwrap().is_empty(), "a cancelled sign-in changed nothing: {:?}", changes.lock().unwrap());
+}
+
+#[tokio::test]
+async fn a_finished_codex_login_reports_a_change_even_when_the_status_was_unknown() {
+    let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (pm, _, _) = login_manager(fake(&[]), &[st(&state), lg(&log), ("FAKE_LOGIN_DONE_MS", "100".into())]);
+    let changes: Arc<Mutex<Vec<AgentKind>>> = Default::default();
+    let c = changes.clone();
+    pm.set_hooks(Hooks { changed: Some(Arc::new(move |a| c.lock().unwrap().push(a))), ..Default::default() });
+    pm.login(AgentKind::Codex).unwrap();
+    until("signed in", || login_of(&pm, AgentKind::Codex) == LoginState::Idle && pm.status(AgentKind::Codex).auth_status == AuthStatus::SignedIn).await;
+    until("changed", || !changes.lock().unwrap().is_empty()).await;
+}
