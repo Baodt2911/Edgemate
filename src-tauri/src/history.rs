@@ -540,7 +540,7 @@ impl History {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         tx.execute(
-            "UPDATE messages SET text = text || ?3, text_fold = text_fold || ?4, status=?5 WHERE conv=?1 AND seq=?2",
+            "UPDATE messages SET text = text || ?3, text_fold = text_fold || ?4, status=?5 WHERE conv=?1 AND seq=?2 AND role='assistant' AND status='running'",
             params![conv, seq, text, fold(text), status_str(status)],
         )?;
         tx.execute(

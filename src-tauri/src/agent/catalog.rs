@@ -280,9 +280,12 @@ struct PendingProbe {
 
 /// Catalogs in memory and on disk; tells the caller when a refresh is due and owns the probes
 /// it starts, so Quit can stop them.
+const MAX_FOLDERS: usize = 64;
+
 pub struct CatalogStore {
     dir: PathBuf,
-    map: Mutex<HashMap<AgentKind, Catalog>>,
+    /// By agent and folder: project commands and skills differ between folders.
+    map: Mutex<HashMap<(AgentKind, String), Catalog>>,
     inflight: Mutex<HashSet<AgentKind>>,
     /// Last probe started per agent: when, and in which folder (the folder results must match).
     tries: Mutex<HashMap<AgentKind, (u64, String)>>,
@@ -303,10 +306,10 @@ pub type Gate = Arc<dyn Fn() -> Option<Box<dyn std::any::Any + Send>> + Send + S
 
 impl CatalogStore {
     pub fn new(dir: PathBuf, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
-        let map: HashMap<AgentKind, Catalog> = std::fs::read(dir.join(FILE))
+        let map: HashMap<(AgentKind, String), Catalog> = std::fs::read(dir.join(FILE))
             .ok()
             .and_then(|b| serde_json::from_slice::<Vec<Catalog>>(&b).ok())
-            .map(|v| v.into_iter().map(|c| (c.agent, c)).collect())
+            .map(|v| v.into_iter().map(|c| ((c.agent, c.cwd.clone()), c)).collect())
             .unwrap_or_default();
         CatalogStore {
             dir,
@@ -332,7 +335,7 @@ impl CatalogStore {
     pub fn get(&self, agent: AgentKind, cwd: &str) -> (Catalog, bool) {
         let now = (self.now)();
         let recently = self.tries.lock().unwrap().get(&agent).is_some_and(|(t, d)| d == cwd && now.saturating_sub(*t) < RETRY_SECS);
-        let entry = self.map.lock().unwrap().get(&agent).cloned();
+        let entry = self.map.lock().unwrap().get(&(agent, cwd.to_string())).cloned();
         let (c, due) = match entry {
             Some(c) if c.cwd == cwd && c.status == CatalogStatus::Ready => {
                 let stale = now.saturating_sub(c.fetched_at) >= STALE_SECS;
@@ -350,17 +353,20 @@ impl CatalogStore {
     }
 
     pub fn put(&self, c: Catalog) {
-        if self.tries.lock().unwrap().get(&c.agent).is_some_and(|(_, d)| *d != c.cwd) {
-            return; // a late answer for a folder the user has left
-        }
         let _disk = self.disk.lock().unwrap();
         let all: Vec<Catalog> = {
             let mut m = self.map.lock().unwrap();
             // A probe that failed (CLI busy, slow start) does not erase what we knew.
-            if c.status == CatalogStatus::Failed && m.get(&c.agent).is_some_and(|o| o.status == CatalogStatus::Ready && o.cwd == c.cwd) {
+            let key = (c.agent, c.cwd.clone());
+            if c.status == CatalogStatus::Failed && m.get(&key).is_some_and(|o| o.status == CatalogStatus::Ready) {
                 return;
             }
-            m.insert(c.agent, c);
+            m.insert(key, c);
+            // A bounded number of folders: the oldest answers go first.
+            while m.len() > MAX_FOLDERS {
+                let Some(old) = m.iter().min_by_key(|(_, c)| c.fetched_at).map(|(k, _)| k.clone()) else { break };
+                m.remove(&old);
+            }
             m.values().cloned().collect()
         };
         if std::fs::create_dir_all(&self.dir).is_ok() {

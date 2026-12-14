@@ -71,6 +71,8 @@
   /** A followed chat whose final snapshot is still loading: its stream stays ignored until then. */
   let finalizing: string | null = null;
   let openSeq = 0;
+  /** The chat an open is loading (dropped if it is deleted meanwhile). */
+  let opening: string | null = null;
   /** Chats Rust has saved (known from the list, opening and accepted sends), whatever the list shows. */
   const saved = new Set<string>();
   /** An agent switch is being recorded: nothing is sent meanwhile. */
@@ -161,6 +163,7 @@
     un.push(api.onConversationDeleted((id) => {
       convs = removeSummary(convs, id);
       imageUrls.clear();
+      if (id === "*" || id === opening) { openSeq++; opening = null; }
       if (id === "*") saved.clear();
       else { saved.delete(id); drafts.set(id, { text: "", atts: [] }); }
       // The loaded rows moved up: ask again for the same window, so the next page starts right.
@@ -304,7 +307,9 @@
     historyOpen = false;
     const my = ++openSeq; // also cancels an open still loading
     if (id === chat.convId) return;
+    opening = id;
     const c = await api.loadConversation(id).catch(() => null);
+    if (my === openSeq) opening = null;
     if (!c || my !== openSeq) return; // a later open (or New chat) won
     saved.add(id);
     keepDraft(); // what was typed until now, in the chat being left
@@ -392,14 +397,14 @@
     const skills = agent === "codex" ? skillRefs(text, catalog?.skills ?? []) : [];
     // Rust learns the chat on screen before the send (a later navigation always comes after).
     api.openConversation(convId).catch(() => {});
-    const sent = api.sendPrompt(convId, agent, text, folder, { raw, images: imagesInOrder(atts), skills, model: choice?.model ?? null, effort: choice?.effort ?? null });
+    const sent = api.sendPrompt(convId, agent, text, folder, { fresh: !saved.has(convId), raw, images: imagesInOrder(atts), skills, model: choice?.model ?? null, effort: choice?.effort ?? null });
     turns.begin(sent);
     sent.then(() => saved.add(convId), () => {});
     sent.catch((err) => {
       // Refused before the agent got it: the draft comes back, unless something newer was typed
       // meanwhile (then the refused text stays readable in the transcript).
       const e = String(err);
-      const why = e.includes("busy") ? "err_busy" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : e.includes("history_failed") ? "err_history" : e.includes("storage_unavailable") ? "err_storage" : null;
+      const why = e.includes("busy") ? "err_busy" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : e.includes("history_failed") ? "err_history" : e.includes("storage_unavailable") ? "err_storage" : e.includes("catalog_unknown") ? "catalogLoading" : e.includes("not_found") ? "err_gone" : null;
       if (chat.convId !== convId) {
         // The user left that chat: its draft waits there.
         if (why && handBack(drafts.get(convId))) {

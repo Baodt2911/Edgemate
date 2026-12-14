@@ -220,7 +220,10 @@ pub async fn send_prompt(
     skills: Option<Vec<SkillRef>>,
     model: Option<String>,
     effort: Option<String>,
+    fresh: Option<bool>,
 ) -> Result<u64, String> {
+    // The dock says whether this is a new chat or a continuation of a saved one.
+    let fresh = fresh.unwrap_or(false);
     if !valid_id(&conv_id) {
         return Err("bad_request".into());
     }
@@ -246,7 +249,12 @@ pub async fn send_prompt(
     })?;
     // Checked with the turn held (a switch blocks the chat, so the two never overlap): a saved
     // chat keeps its agent and folder; a new one runs in an allowed folder.
-    let cwd = match send_target(&history, &conv_id, agent) {
+    // The last answer of this chat must be saved before a follow-up is planned from it.
+    if !recorder.settle(&conv_id) {
+        mgr.release(&conv_id, turn);
+        return Err("history_failed".into());
+    }
+    let cwd = match send_target(&history, &conv_id, agent, fresh) {
         Ok(Some(f)) => f,
         Ok(None) => allowed_dir(&app, cwd.as_deref()),
         Err(e) => {
@@ -257,11 +265,15 @@ pub async fn send_prompt(
     let skills = match skills.unwrap_or_default() {
         s if s.is_empty() => s,
         s => {
-            let (cat, _) = app.state::<Catalogs>().0.get(agent, &cwd.display().to_string());
-            match allowed_skills(s, &cat.skills) {
+            let dir = cwd.display().to_string();
+            let (cat, _) = app.state::<Catalogs>().0.get(agent, &dir);
+            match allowed_skills(s, &cat, &dir) {
                 Ok(s) => s,
                 Err(e) => {
                     mgr.release(&conv_id, turn);
+                    if e == "catalog_unknown" {
+                        refresh(&app, agent, cwd.clone()); // the dock asks again once it is known
+                    }
                     return Err(e);
                 }
             }
@@ -367,8 +379,14 @@ pub fn open_conversation(app: AppHandle, hist: State<Hist>, id: Option<String>) 
 
 /// The skills of a send, checked at the trust boundary: each must be one the agent's catalog
 /// lists for the conversation's folder (a path is handed to the agent as a skill file).
-pub fn allowed_skills(given: Vec<SkillRef>, known: &[crate::agent::catalog::SkillInfo]) -> Result<Vec<SkillRef>, String> {
-    if given.iter().all(|s| known.iter().any(|k| k.name == s.name && k.path == s.path)) {
+pub fn allowed_skills(given: Vec<SkillRef>, cat: &crate::agent::catalog::Catalog, cwd: &str) -> Result<Vec<SkillRef>, String> {
+    if given.is_empty() {
+        return Ok(given);
+    }
+    if cat.status != crate::agent::catalog::CatalogStatus::Ready || cat.cwd != cwd {
+        return Err("catalog_unknown".into());
+    }
+    if given.iter().all(|s| cat.skills.iter().any(|k| k.name == s.name && k.path == s.path)) {
         Ok(given)
     } else {
         Err("bad_request".into())
@@ -377,10 +395,13 @@ pub fn allowed_skills(given: Vec<SkillRef>, known: &[crate::agent::catalog::Skil
 
 /// Where a send to `agent` goes: a saved chat only to the agent it is set to (another one goes
 /// through switch_agent first) and in its own folder; None for a new chat.
-pub fn send_target(h: &History, conv: &str, agent: AgentKind) -> Result<Option<PathBuf>, String> {
+pub fn send_target(h: &History, conv: &str, agent: AgentKind, fresh: bool) -> Result<Option<PathBuf>, String> {
     let choice = h.choice(conv).map_err(|_| "history_failed".to_string())?;
     match choice {
+        // A continuation of a chat that is gone (deleted meanwhile) never recreates it.
+        None if !fresh => Err("not_found".into()),
         None => Ok(None),
+        Some(_) if fresh => Err("bad_request".into()),
         Some(c) if c.agent != agent => Err("use_switch".into()),
         Some(_) => h.folder(conv).map_err(|_| "history_failed".to_string())?.map(|f| Some(PathBuf::from(f))).ok_or_else(|| "history_failed".into()),
     }
@@ -451,6 +472,7 @@ pub async fn delete_conversation(app: AppHandle, id: String) -> Result<(), Strin
     let dir = app.path().app_data_dir().map_err(|_| "delete_failed".to_string())?.join("attachments");
     let files = app.state::<Hist>().files.clone();
     delete_now(&mgr, &history, &files, &dir, &id).await?;
+    app.state::<Hist>().recorder.forget(&id);
     let _ = app.emit("conversation-deleted", id);
     Ok(())
 }
@@ -466,6 +488,7 @@ pub async fn delete_all_conversations(app: AppHandle) -> Result<(), String> {
     let files = app.state::<Hist>().files.clone();
     let (done, failed) = delete_many(&mgr, &history, &files, &dir, &ids).await;
     for id in done {
+        app.state::<Hist>().recorder.forget(&id);
         let _ = app.emit("conversation-deleted", id);
     }
     if failed.is_empty() {
@@ -518,7 +541,11 @@ pub fn quit(app: &AppHandle) {
     let catalogs = app.state::<Catalogs>().0.clone();
     tauri::async_runtime::spawn(async move {
         mgr.shutdown_all().await;
-        let _ = app.state::<Hist>().recorder.flush_all();
+        let rec = &app.state::<Hist>().recorder;
+        let _ = rec.flush_all();
+        if rec.unsaved() > 0 {
+            eprintln!("edgemate: {} answer end(s) could not be saved to the history", rec.unsaved());
+        }
         catalogs.shutdown().await;
         app.exit(0);
     });
@@ -579,9 +606,12 @@ mod tests {
     fn a_saved_chat_is_sent_only_to_its_agent_and_folder() {
         use crate::config::AgentKind;
         let h = codex_chat();
-        assert_eq!(send_target(&h, "c", AgentKind::Claude), Err("use_switch".to_string()));
-        assert_eq!(send_target(&h, "c", AgentKind::Codex), Ok(Some(PathBuf::from("/w"))));
-        assert_eq!(send_target(&h, "new", AgentKind::Claude), Ok(None));
+        assert_eq!(send_target(&h, "c", AgentKind::Claude, false), Err("use_switch".to_string()));
+        assert_eq!(send_target(&h, "c", AgentKind::Codex, false), Ok(Some(PathBuf::from("/w"))));
+        assert_eq!(send_target(&h, "new", AgentKind::Claude, true), Ok(None));
+        // A continuation of a chat that is gone never recreates it; a new chat never reuses an id.
+        assert_eq!(send_target(&h, "gone", AgentKind::Codex, false), Err("not_found".to_string()));
+        assert_eq!(send_target(&h, "c", AgentKind::Codex, true), Err("bad_request".to_string()));
     }
 
     #[tokio::test]
@@ -604,12 +634,18 @@ mod tests {
 
     #[test]
     fn only_skills_the_catalog_lists_are_sent() {
-        use crate::agent::catalog::SkillInfo;
-        let known = vec![SkillInfo { name: "review".into(), description: String::new(), path: "/w/.codex/skills/review/SKILL.md".into() }];
+        use crate::agent::catalog::{Catalog, CatalogStatus, SkillInfo};
+        let mut cat = Catalog::empty(crate::config::AgentKind::Codex, CatalogStatus::Ready);
+        cat.cwd = "/w".into();
+        cat.skills = vec![SkillInfo { name: "review".into(), description: String::new(), path: "/w/.codex/skills/review/SKILL.md".into() }];
         let ok = SkillRef { name: "review".into(), path: "/w/.codex/skills/review/SKILL.md".into() };
-        assert_eq!(allowed_skills(vec![ok.clone()], &known), Ok(vec![ok]));
+        assert_eq!(allowed_skills(vec![ok.clone()], &cat, "/w"), Ok(vec![ok.clone()]));
         let forged = SkillRef { name: "review".into(), path: "/home/u/.ssh/id_ed25519".into() };
-        assert_eq!(allowed_skills(vec![forged], &known), Err("bad_request".to_string()));
+        assert_eq!(allowed_skills(vec![forged], &cat, "/w"), Err("bad_request".to_string()));
+        // Another folder's catalog, or one still loading, cannot vouch for a skill here.
+        assert_eq!(allowed_skills(vec![ok.clone()], &cat, "/other"), Err("catalog_unknown".to_string()));
+        cat.status = CatalogStatus::Loading;
+        assert_eq!(allowed_skills(vec![ok], &cat, "/w"), Err("catalog_unknown".to_string()));
     }
 
     #[test]

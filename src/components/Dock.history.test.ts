@@ -541,3 +541,33 @@ describe("second review fixes", () => {
     expect(fake.sendPrompt.mock.calls[1][1]).toBe("claude");
   });
 });
+
+describe("third review fixes", () => {
+  it("a send says whether it starts a chat or continues one", async () => {
+    await launch();
+    type("hi");
+    enter();
+    fake.sends[0].resolve(1);
+    await settle();
+    expect(fake.sendPrompt.mock.calls[0][4]).toEqual(expect.objectContaining({ fresh: true }));
+    await openRow();
+    type("more");
+    enter();
+    await settle();
+    expect(fake.sendPrompt.mock.calls[1][4]).toEqual(expect.objectContaining({ fresh: false }));
+  });
+
+  it("an open still loading is dropped when its chat is deleted", async () => {
+    await launch();
+    fake.loadGate = [];
+    await openHistory();
+    (rows()[0].querySelector(".open") as HTMLElement).click();
+    await settle();
+    fake.list = [];
+    handlers.deleted("c-old");
+    await settle();
+    fake.loadGate[0].resolve(stored("c-old", false, "old answer"));
+    await settle();
+    expect(document.body.textContent).not.toContain("old answer");
+  });
+});

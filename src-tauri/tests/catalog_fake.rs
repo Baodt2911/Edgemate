@@ -190,3 +190,24 @@ async fn probes_wait_for_a_free_process_slot() {
     let c = tokio::time::timeout(Duration::from_secs(10), rx).await.expect("probe ran once a slot was free").unwrap();
     assert_eq!(c.status, CatalogStatus::Ready);
 }
+
+#[test]
+fn each_folder_keeps_its_own_catalog() {
+    use edgemate_lib::agent::catalog::{Catalog, SkillInfo};
+    let d = tempfile::tempdir().unwrap();
+    let store = CatalogStore::new(d.path().to_path_buf(), || 1000);
+    for dir in ["/a", "/b"] {
+        store.note_attempt(AgentKind::Codex, dir);
+        let mut c = Catalog::empty(AgentKind::Codex, CatalogStatus::Ready);
+        c.cwd = dir.into();
+        c.fetched_at = 1000;
+        c.skills = vec![SkillInfo { name: "review".into(), description: String::new(), path: format!("{dir}/.codex/skills/review/SKILL.md") }];
+        store.put(c);
+    }
+    let (a, due) = store.get(AgentKind::Codex, "/a");
+    assert_eq!((a.cwd.as_str(), a.skills[0].path.as_str(), due), ("/a", "/a/.codex/skills/review/SKILL.md", false));
+    assert_eq!(store.get(AgentKind::Codex, "/b").0.skills[0].path, "/b/.codex/skills/review/SKILL.md");
+    // Kept across a restart, per folder.
+    let again = CatalogStore::new(d.path().to_path_buf(), || 1000);
+    assert_eq!(again.get(AgentKind::Codex, "/a").0.cwd, "/a");
+}

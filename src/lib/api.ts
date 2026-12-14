@@ -22,13 +22,15 @@ export const glassBackground = () => invoke<string | null>("glass_background");
 export interface SendOptions {
   /** The text with its image markers, kept for the transcript (the agent gets `text`). */
   raw?: string;
+  /** A new chat (true) or a continuation of a saved one: Rust never mixes the two. */
+  fresh?: boolean;
   images?: string[];
   skills?: { name: string; path: string }[];
   model?: string | null;
   effort?: string | null;
 }
 export const sendPrompt = (convId: string, agent: AgentKind, text: string, cwd: string | null, opts: SendOptions = {}) =>
-  invoke<number>("send_prompt", { convId, agent, text, raw: opts.raw ?? null, cwd, images: opts.images ?? [], skills: opts.skills ?? [], model: opts.model ?? null, effort: opts.effort ?? null });
+  invoke<number>("send_prompt", { convId, agent, text, raw: opts.raw ?? null, cwd, images: opts.images ?? [], skills: opts.skills ?? [], model: opts.model ?? null, effort: opts.effort ?? null, fresh: opts.fresh ?? false });
 export type CatalogStatus = "ready" | "loading" | "not_found" | "signed_out" | "failed";
 export interface ModelInfo { id: string; name: string; efforts: string[]; default_effort: string | null; is_default: boolean; images: boolean }
 export interface CommandInfo { name: string; description: string }

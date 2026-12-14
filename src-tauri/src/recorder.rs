@@ -32,14 +32,23 @@ struct Rec {
     last: Instant,
 }
 
+struct Ending {
+    conv: String,
+    rec: Rec,
+    status: MsgStatus,
+    at: i64,
+    unread: bool,
+}
+
 pub struct Recorder {
     history: Arc<History>,
     /// The conversation the dock shows: its finished replies are not marked unread. Held while
     /// the unread flag is written, so opening a chat and a reply ending never race.
     pub open: Arc<Mutex<Option<String>>>,
     turns: Mutex<HashMap<String, Rec>>,
-    /// Ended turns whose last write failed: tried again on every tick.
-    ending: Mutex<Vec<(String, Rec, MsgStatus)>>,
+    /// Ended turns whose last write failed: tried again on every tick, with the time they ended
+    /// and whether they were read then.
+    ending: Mutex<Vec<Ending>>,
 }
 
 fn conv_of(ev: &AgentEvent) -> &str {
@@ -84,23 +93,51 @@ impl Recorder {
                 }
             }
         }
-        let waiting = std::mem::take(&mut *self.ending.lock().unwrap());
+        self.retry(|_| true)
+    }
+
+    /// Retry the unsaved ends matching `which` (one retry at a time: the list lock is held).
+    fn retry(&self, which: impl Fn(&str) -> bool) -> Vec<ConvSummary> {
+        let mut list = self.ending.lock().unwrap();
         let mut changed = vec![];
-        for (conv, r, status) in waiting {
-            if let Some(s) = self.finish(conv, r, status, crate::commands::now_ms()) {
-                changed.push(s);
+        let mut kept = vec![];
+        for e in std::mem::take(&mut *list) {
+            if !which(&e.conv) {
+                kept.push(e);
+            } else if self.history.finish_with_text(&e.conv, e.rec.seq, &e.rec.buf, e.status, e.unread, e.at).is_ok() {
+                changed.extend(self.history.summary(&e.conv).ok().flatten());
+            } else {
+                kept.push(e);
             }
         }
+        *list = kept;
         changed
+    }
+
+    /// The chat's last answer is saved (retried now if it was not): a follow-up plans from it.
+    pub fn settle(&self, conv: &str) -> bool {
+        self.retry(|c| c == conv);
+        !self.ending.lock().unwrap().iter().any(|e| e.conv == conv)
+    }
+
+    /// Ends still unsaved (reported at Quit).
+    pub fn unsaved(&self) -> usize {
+        self.ending.lock().unwrap().len()
+    }
+
+    /// A deleted chat: nothing of it is written any more (its id may be used again).
+    pub fn forget(&self, conv: &str) {
+        self.ending.lock().unwrap().retain(|e| e.conv != conv);
+        self.turns.lock().unwrap().remove(conv);
     }
 
     /// Write a turn's end (text, status, unread) in one go; a failed write is kept for a retry.
     fn finish(&self, conv: String, r: Rec, status: MsgStatus, now: i64) -> Option<ConvSummary> {
         let open = self.open.lock().unwrap();
-        let shown = open.as_deref() == Some(conv.as_str());
-        if self.history.finish_with_text(&conv, r.seq, &r.buf, status, !shown, now).is_err() {
+        let unread = open.as_deref() != Some(conv.as_str());
+        if self.history.finish_with_text(&conv, r.seq, &r.buf, status, unread, now).is_err() {
             drop(open);
-            self.ending.lock().unwrap().push((conv, r, status));
+            self.ending.lock().unwrap().push(Ending { conv, rec: r, status, at: now, unread });
             return None;
         }
         drop(open);
@@ -411,6 +448,37 @@ mod tests {
         r.flush_all();
         let c = h.load("c").unwrap().unwrap();
         assert_eq!((c.messages[1].text.as_str(), c.messages[1].status, c.running), ("whole answer", MsgStatus::Done, false));
+    }
+
+    #[test]
+    fn a_retry_never_writes_into_a_recreated_chat() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Codex, "q", &[ev("accepted"), delta("DELETED-TEXT")]);
+        h.fail_writes(true);
+        r.on_event(&ev("end"), 3);
+        h.fail_writes(false);
+        h.delete("c").unwrap();
+        r.forget("c");
+        send(&h, &r, AgentKind::Codex, "new q", &[ev("accepted")]);
+        r.flush_all();
+        let c = h.load("c").unwrap().unwrap();
+        assert_eq!((c.messages[1].text.as_str(), c.messages[1].status), ("", MsgStatus::Running), "{:?}", c.messages);
+    }
+
+    #[test]
+    fn a_follow_up_waits_for_the_last_answer_to_be_saved() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Codex, "q", &[ev("accepted"), delta("tail")]);
+        h.fail_writes(true);
+        r.on_event(&ev("end"), 5);
+        assert!(!r.settle("c"), "still unsaved");
+        h.fail_writes(false);
+        assert!(r.settle("c"));
+        let c = h.load("c").unwrap().unwrap();
+        assert_eq!((c.messages[1].text.as_str(), c.messages[1].status), ("tail", MsgStatus::Done));
+        assert_eq!(h.summary("c").unwrap().unwrap().updated_at, 5, "the time the answer ended");
     }
 
     #[test]
