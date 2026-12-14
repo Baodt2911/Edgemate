@@ -20,7 +20,7 @@
     api.getConfig().then((c) => { if (c.language !== "system") lang = c.language; }).catch(() => {});
     un.push(api.onDockShown(() => { refreshGlass(); composer?.focus(); }));
     un.push(api.onHotkeyError((m) => { toast = t("hotkeyError", lang, { message: m }); setTimeout(() => (toast = null), 6000); }));
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") api.hideDock(); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") api.hideDock().catch((err) => { toast = String(err); }); };
     window.addEventListener("keydown", esc);
     return () => { window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
   });
