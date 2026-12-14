@@ -13,7 +13,7 @@
   import { whenSubscribed } from "$lib/ready";
   import Picker from "./Picker.svelte";
   import { agentMeta } from "$lib/agents";
-  import { canSwitchAgent, chipLabel, imagesAllowed, resolveChoice, effortsFor, type Choice } from "$lib/picker";
+  import { canSwitchAgent, chipLabel, imagesAllowed, resolveChoice, effortForModel, type Choice } from "$lib/picker";
   import { skillRefs } from "$lib/autocomplete";
   import { createTurnTracker } from "$lib/turns";
 
@@ -153,10 +153,7 @@
   }
   function pickModel(id: string) {
     if (chat.running) return;
-    const efforts = effortsFor(catalog, id);
-    const keep = choice?.effort && efforts.includes(choice.effort) ? choice.effort : null;
-    const def = catalog?.models.find((m) => m.id === id)?.default_effort ?? null;
-    saveChoice({ model: id, effort: keep ?? (def && efforts.includes(def) ? def : null) });
+    saveChoice({ model: id, effort: effortForModel(catalog, id, choice?.effort ?? null) });
     pickerOpen = false;
     composer?.focus();
   }

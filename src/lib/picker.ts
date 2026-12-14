@@ -3,14 +3,28 @@ import type { ChatState } from "./chatStore";
 
 export type Choice = { model: string; effort: string | null };
 
+/** A model's default level: the one its CLI reports, else "high" if offered, else the middle one
+ *  (Claude reports no default; an empty level would leave the picker with nothing selected). */
+function defaultEffort(m: Catalog["models"][number]): string | null {
+  if (m.default_effort && m.efforts.includes(m.default_effort)) return m.default_effort;
+  if (m.efforts.includes("high")) return "high";
+  return m.efforts.length ? m.efforts[Math.floor((m.efforts.length - 1) / 2)] : null;
+}
+
 /** The saved choice if the CLI still offers it, else the default model and its default effort. */
 export function resolveChoice(cat: Catalog | null, saved?: Choice | null): Choice | null {
   if (!cat || cat.models.length === 0) return null;
   const savedModel = saved ? cat.models.find((m) => m.id === saved.model) : undefined;
   const m = savedModel ?? cat.models.find((x) => x.is_default) ?? cat.models[0];
-  const def = m.default_effort && m.efforts.includes(m.default_effort) ? m.default_effort : null;
-  if (savedModel && saved && (saved.effort === null || m.efforts.includes(saved.effort))) return { model: m.id, effort: saved.effort ?? def };
-  return { model: m.id, effort: def };
+  const effort = savedModel && saved?.effort && m.efforts.includes(saved.effort) ? saved.effort : defaultEffort(m);
+  return { model: m.id, effort };
+}
+
+/** The level after picking model `id`: the current one if that model offers it, else its default. */
+export function effortForModel(cat: Catalog | null, id: string, current: string | null): string | null {
+  const m = cat?.models.find((x) => x.id === id);
+  if (!m) return current;
+  return current && m.efforts.includes(current) ? current : defaultEffort(m);
 }
 
 export function effortsFor(cat: Catalog | null, modelId: string): string[] {

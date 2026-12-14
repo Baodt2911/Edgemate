@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { resolveChoice, effortsFor, chipLabel, canSwitchAgent, imagesAllowed } from "./picker";
+import { resolveChoice, effortsFor, chipLabel, canSwitchAgent, imagesAllowed, effortForModel } from "./picker";
 import { createChat, userMessage } from "./chatStore";
 import type { Catalog } from "./api";
 
@@ -48,5 +48,19 @@ describe("picker", () => {
     expect(imagesAllowed(cat, { model: "gpt-b", effort: null })).toBe(false);
     expect(imagesAllowed(cat, { model: "gpt-a", effort: null })).toBe(true);
     expect(imagesAllowed(null, null)).toBe(true);
+  });
+  it("a model whose CLI reports no default effort still gets one (high)", () => {
+    const claude = { ...cat, agent: "claude" as const, models: [{ id: "opus", name: "Opus", efforts: ["low", "medium", "high", "max"], default_effort: null, is_default: true, images: true }] };
+    expect(resolveChoice(claude, null)).toEqual({ model: "opus", effort: "high" });
+    expect(resolveChoice(claude, { model: "opus", effort: null })).toEqual({ model: "opus", effort: "high" });
+  });
+  it("without high in the list the middle level is used", () => {
+    const c = { ...cat, models: [{ id: "m", name: "M", efforts: ["low", "medium", "max"], default_effort: null, is_default: true, images: true }] };
+    expect(resolveChoice(c, null)?.effort).toBe("medium");
+  });
+  it("picking another model keeps the level if offered, else takes the new model's default", () => {
+    expect(effortForModel(cat, "gpt-a", "max")).toBe("max");
+    expect(effortForModel(cat, "gpt-b", "max")).toBe("medium");
+    expect(effortForModel(cat, "gpt-b", null)).toBe("medium");
   });
 });
