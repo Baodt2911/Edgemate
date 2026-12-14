@@ -284,6 +284,7 @@ pub async fn send_prompt(
     let turn = mgr.reserve_for(&conv_id, agent).map_err(|r| match r {
         Reject::Busy => "busy".to_string(),
         Reject::Limit => "limit".to_string(),
+        Reject::Wait => "slot_soon".to_string(),
     })?;
     // Checked with the turn held (a switch blocks the chat, so the two never overlap): a saved
     // chat keeps its agent and folder; a new one runs in an allowed folder.
@@ -364,22 +365,15 @@ pub async fn send_prompt(
     Ok(turn)
 }
 
-/// Records every agent event and tells the dock when a chat's list entry changed; a turn's end
-/// frees a process slot, so waiting catalog probes get their turn.
-pub fn observer(app: AppHandle, recorder: Arc<Recorder>, catalogs: Arc<CatalogStore>) -> crate::agent::manager::Observer {
+/// Records every agent event and tells the dock when a chat's list entry changed (and which
+/// notices to show).
+pub fn observer(app: AppHandle, recorder: Arc<Recorder>) -> crate::agent::manager::Observer {
     Arc::new(move |ev: &AgentEvent| {
         if let Some(s) = recorder.on_event(ev, now_ms()) {
             let _ = app.emit("conversation-updated", s);
         }
         for n in recorder.take_live() {
             let _ = app.emit("agent-event", n);
-        }
-        if matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. }) {
-            let c = catalogs.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await; // after the slot is free
-                c.kick();
-            });
         }
     })
 }

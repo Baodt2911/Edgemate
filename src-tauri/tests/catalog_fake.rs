@@ -211,3 +211,41 @@ fn each_folder_keeps_its_own_catalog() {
     let again = CatalogStore::new(d.path().to_path_buf(), || 1000);
     assert_eq!(again.get(AgentKind::Codex, "/a").0.cwd, "/a");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_asked_while_another_runs_starts_when_the_slot_frees() {
+    use edgemate_lib::agent::manager::SessionManager;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(CatalogStore::new(dir.path().to_path_buf(), || 1000));
+    let kick = store.clone();
+    let mgr = Arc::new(SessionManager::new(|k| spec(k, &[])).with_max_live(1).with_on_free(Arc::new(move || kick.kick())));
+    let m = mgr.clone();
+    store.set_gate(Arc::new(move || m.probe_permit().map(|p| Box::new(p) as Box<dyn std::any::Any + Send>)));
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (tx_a, rx_a) = tokio::sync::oneshot::channel();
+    let (tx_b, rx_b) = tokio::sync::oneshot::channel();
+    assert!(store.refresh(spec(AgentKind::Codex, &[]), a.path().to_path_buf(), T, move |c| drop(tx_a.send(c))));
+    // Folder B is asked for while A's probe holds the only slot: it runs once A is done, with no
+    // chat ending and no manual kick.
+    assert!(!store.refresh(spec(AgentKind::Codex, &[]), b.path().to_path_buf(), T, move |c| drop(tx_b.send(c))));
+    let ca = tokio::time::timeout(Duration::from_secs(10), rx_a).await.expect("A answered").unwrap();
+    let cb = tokio::time::timeout(Duration::from_secs(10), rx_b).await.expect("B answered without a kick").unwrap();
+    assert_eq!((ca.cwd, cb.cwd), (a.path().display().to_string(), b.path().display().to_string()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_folder_asked_for_gets_its_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(CatalogStore::new(dir.path().to_path_buf(), || 1000));
+    let dirs: Vec<tempfile::TempDir> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let mut rxs = vec![];
+    for d in &dirs {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        store.refresh(spec(AgentKind::Codex, &[]), d.path().to_path_buf(), T, move |c| drop(tx.send(c)));
+        rxs.push(rx);
+    }
+    for (d, rx) in dirs.iter().zip(rxs) {
+        let c = tokio::time::timeout(Duration::from_secs(15), rx).await.expect("each folder is probed").unwrap();
+        assert_eq!(c.cwd, d.path().display().to_string());
+    }
+}

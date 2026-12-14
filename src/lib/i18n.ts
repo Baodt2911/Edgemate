@@ -75,6 +75,7 @@ const MESSAGES = {
   err_delete: { vi: "Không xoá được cuộc trò chuyện này.", en: "This chat could not be deleted." },
   err_delete_some: { vi: "Có cuộc trò chuyện không xoá được.", en: "Some chats could not be deleted." },
   catalogLoading: { vi: "Đang đọc danh sách model và skill của thư mục này. Gửi lại sau giây lát.", en: "Reading this folder's models and skills. Send again in a moment." },
+  err_slot_soon: { vi: "Đang giải phóng chỗ cho agent (kiểm tra model hoặc đóng tiến trình cũ). Gửi lại sau giây lát.", en: "Making room for the agent (a model check or an old process closing). Send again in a moment." },
   err_limit: { vi: "Đang có 4 câu trả lời chạy. Chờ một cái xong rồi gửi lại.", en: "Four replies are running. Wait for one to finish, then send again." },
   running: { vi: "Đang trả lời", en: "Replying" },
   unreadReply: { vi: "Có trả lời mới", en: "New reply" },

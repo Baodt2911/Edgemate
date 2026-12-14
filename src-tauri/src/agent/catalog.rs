@@ -293,8 +293,9 @@ pub struct CatalogStore {
     tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     /// Pids of running probes.
     live: Arc<Mutex<HashSet<u32>>>,
-    /// A probe asked for while one of the same agent ran (another folder): run next.
-    pending: Mutex<HashMap<AgentKind, PendingProbe>>,
+    /// Probes asked for while one of the same agent ran or no slot was free: by agent and folder
+    /// (the latest ask for a folder wins), run when the agent and a slot are free.
+    pending: Mutex<HashMap<(AgentKind, String), PendingProbe>>,
     disk: Mutex<()>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     /// A process slot for each probe (shared with the chats); none free: the probe waits.
@@ -386,14 +387,16 @@ impl CatalogStore {
 
     /// Start the probes that waited for a slot (called when a chat turn ends).
     pub fn kick(self: &Arc<Self>) {
-        let agents: Vec<AgentKind> = self.pending.lock().unwrap().keys().copied().collect();
-        for a in agents {
-            if self.inflight.lock().unwrap().contains(&a) {
+        let keys: Vec<(AgentKind, String)> = self.pending.lock().unwrap().keys().cloned().collect();
+        for k in keys {
+            if self.inflight.lock().unwrap().contains(&k.0) {
                 continue;
             }
-            let next = self.pending.lock().unwrap().remove(&a);
+            let next = self.pending.lock().unwrap().remove(&k);
             if let Some(p) = next {
-                self.refresh_boxed(p.spec, p.cwd, p.timeout, p.done);
+                if !self.refresh_boxed(p.spec, p.cwd, p.timeout, p.done) && self.gate.lock().unwrap().is_some() && !self.inflight.lock().unwrap().contains(&k.0) {
+                    break; // no slot now: the next room asks again
+                }
             }
         }
     }
@@ -414,9 +417,19 @@ impl CatalogStore {
 
     fn refresh_boxed(self: &Arc<Self>, spec: LaunchSpec, cwd: PathBuf, timeout: Duration, done: Box<dyn FnOnce(Catalog) + Send>) -> bool {
         let agent = spec.kind;
+        let dir = cwd.display().to_string();
         // Admission and registration under one lock with Quit: no probe can slip past shutdown.
         let mut tasks = self.tasks.lock().unwrap();
         if self.closing() {
+            return false;
+        }
+        // One probe per agent at a time; a busy agent probes this folder next (no slot is taken,
+        // and no idle chat is stopped, for a probe that would only wait).
+        if !self.begin(agent) {
+            let running_same = self.tries.lock().unwrap().get(&agent).is_some_and(|(_, d)| *d == dir);
+            if !running_same {
+                self.pending.lock().unwrap().insert((agent, dir), PendingProbe { spec, cwd, timeout, done });
+            }
             return false;
         }
         let gate = self.gate.lock().unwrap().clone();
@@ -424,40 +437,27 @@ impl CatalogStore {
             Some(g) => match g() {
                 Some(p) => Some(p),
                 None => {
-                    // Every process slot is answering: probe later (the latest ask per agent wins).
-                    self.pending.lock().unwrap().insert(agent, PendingProbe { spec, cwd, timeout, done });
+                    // Every process slot is in use: probe when room appears (the manager says so).
+                    self.end(agent);
+                    self.pending.lock().unwrap().insert((agent, dir), PendingProbe { spec, cwd, timeout, done });
                     return false;
                 }
             },
             None => None,
         };
-        if !self.begin(agent) {
-            // Busy with this agent: probe this folder next (the latest ask wins), and drop the
-            // running probe's answer if it was for another folder.
-            let dir = cwd.display().to_string();
-            let running_same = self.tries.lock().unwrap().get(&agent).is_some_and(|(_, d)| *d == dir);
-            if !running_same {
-                self.note_attempt(agent, &dir);
-                self.pending.lock().unwrap().insert(agent, PendingProbe { spec, cwd, timeout, done });
-            }
-            return false;
-        }
-        let dir = cwd.display().to_string();
         self.note_attempt(agent, &dir);
         let me = self.clone();
         let live = self.live.clone();
         let h = tauri::async_runtime::spawn(async move {
-            let _permit = permit; // the slot is held until the probe is done
             let c = fetch_tracked(&spec, &cwd, timeout, Some(&live)).await;
             if !me.closing() {
                 me.put(c);
                 done(me.get(agent, &dir).0);
             }
             me.end(agent);
-            let next = me.pending.lock().unwrap().remove(&agent);
-            if let Some(p) = next {
-                me.refresh_boxed(p.spec, p.cwd, p.timeout, p.done);
-            }
+            // The slot goes back first (that wakes waiting probes); then anything queued here.
+            drop(permit);
+            me.kick();
         });
         tasks.retain(|t| !t.inner().is_finished());
         tasks.push(h);

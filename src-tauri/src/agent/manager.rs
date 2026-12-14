@@ -79,6 +79,16 @@ struct Entry {
     last_used: Instant,
 }
 
+/// What a turn runs on.
+enum Prep {
+    Live(Backend),
+    /// Start a process (this turn holds the slot, counted as starting).
+    Spawn,
+    Cancelled,
+    /// No slot and none can be freed (a turn reserved without one).
+    Full,
+}
+
 /// The process slot a turn holds for a new process.
 #[derive(Default)]
 enum Slot {
@@ -87,9 +97,9 @@ enum Slot {
     None,
     /// A free slot, counted as starting for this turn's key.
     Claimed,
-    /// The slot of an idle process taken out of service for this turn; that process is stopped
-    /// before the new one starts.
-    Displaced(Key, Backend),
+    /// An idle process (this key) is being stopped to make room; its slot is handed to this turn
+    /// (becomes Claimed) once it is gone. It is never brought back.
+    Waiting(Key),
 }
 
 #[derive(Default)]
@@ -108,8 +118,8 @@ struct Inner {
     sessions: HashMap<Key, Entry>,
     /// Keys whose process is being started (each holds one slot).
     starting: HashSet<Key>,
-    /// Processes being stopped (each still holds its slot until it is gone).
-    retiring: usize,
+    /// Processes being stopped, by key (each still holds its slot until it is gone).
+    retiring: HashMap<Key, usize>,
     /// Catalog probes running (each holds one slot).
     probes: usize,
     /// Conversations being deleted (counted: overlapping deletes), and delete-all.
@@ -119,11 +129,42 @@ struct Inner {
     reset: HashSet<Key>,
     /// Admitted work (turns from reservation to their end, and backends being stopped): Quit waits for zero.
     active: usize,
+    /// Processes at most.
+    max: usize,
+    /// An idle process is being stopped to make room for catalog probes.
+    probe_evicting: bool,
 }
 
 impl Inner {
     fn used(&self) -> usize {
-        self.sessions.len() + self.starting.len() + self.retiring + self.probes
+        self.sessions.len() + self.starting.len() + self.retiring_total() + self.probes
+    }
+
+    fn retiring_total(&self) -> usize {
+        self.retiring.values().sum()
+    }
+
+    fn retiring_conv(&self, conv_id: &str) -> bool {
+        self.retiring.iter().any(|(k, n)| k.0 == conv_id && *n > 0)
+    }
+
+    /// Count `batch` as retiring and admitted (taken out of `sessions`/`starting` by the caller
+    /// under this same lock, so its slots never look free).
+    fn mark_retiring(&mut self, batch: &[(Key, Backend)]) {
+        for (k, _) in batch {
+            *self.retiring.entry(k.clone()).or_default() += 1;
+        }
+        self.active += batch.len();
+    }
+
+    /// The idle process unused the longest, taken out of service (now retiring).
+    fn evict_idle(&mut self) -> Option<(Key, Backend)> {
+        let victim = self.sessions.iter().filter(|(k, _)| !self.busy(k)).min_by_key(|(_, e)| e.last_used).map(|(k, _)| k.clone())?;
+        let e = self.sessions.remove(&victim)?;
+        self.reset.insert(victim.clone());
+        let out = (victim, e.backend);
+        self.mark_retiring(std::slice::from_ref(&out));
+        Some(out)
     }
 
     /// Whether a key's process is busy with a turn (a turn whose agent is not known yet busies its whole conversation).
@@ -135,41 +176,108 @@ impl Inner {
         self.block_all > 0 || self.blocked.contains_key(conv_id)
     }
 
-    /// A slot for a new process of `key`: a free one, else the idle process unused the longest.
-    fn claim(&mut self, key: &Key) -> Option<Slot> {
-        if self.used() < self.max_hint() {
+    /// A slot for a new process of `key`: a free one, else the idle process unused the longest is
+    /// stopped (returned, to be shut down) and its slot comes to this turn once it is gone.
+    fn claim(&mut self, key: &Key) -> Option<(Slot, Option<(Key, Backend)>)> {
+        if self.used() < self.max {
             self.starting.insert(key.clone());
-            return Some(Slot::Claimed);
+            return Some((Slot::Claimed, None));
         }
-        let victim = self.sessions.iter().filter(|(k, _)| !self.busy(k)).min_by_key(|(_, e)| e.last_used).map(|(k, _)| k.clone())?;
-        let e = self.sessions.remove(&victim)?;
-        self.reset.insert(victim.clone());
-        // The displaced process keeps counting (as this key's start) until it is gone.
-        self.starting.insert(key.clone());
-        Some(Slot::Displaced(victim, e.backend))
+        let (victim, b) = self.evict_idle()?;
+        Some((Slot::Waiting(victim.clone()), Some((victim, b))))
     }
 
-    fn max_hint(&self) -> usize {
-        MAX_HINT.with(|m| m.get())
-    }
-
-    /// Give back a slot the turn did not use.
+    /// Give back a slot the turn did not use (a process being stopped for it just frees its slot).
     fn unclaim(&mut self, key: &Key, slot: Slot) {
-        match slot {
-            Slot::None => {}
-            Slot::Claimed => {
-                self.starting.remove(key);
+        if let Slot::Claimed = slot {
+            self.starting.remove(key);
+        }
+    }
+
+    /// A process of `key` is gone: its slot goes to a turn waiting for it, else it is free.
+    /// Returns whether it became free.
+    fn retired(&mut self, key: &Key) -> bool {
+        if let Some(n) = self.retiring.get_mut(key) {
+            *n -= 1;
+            if *n == 0 {
+                self.retiring.remove(key);
             }
-            Slot::Displaced(victim, backend) => {
-                self.starting.remove(key);
-                self.sessions.insert(victim, Entry { backend, last_used: Instant::now() });
+        }
+        self.active -= 1;
+        let waiter = self.turns.iter_mut().find(|(_, t)| matches!(&t.slot, Slot::Waiting(v) if v == key)).map(|(c, t)| {
+            t.slot = Slot::Claimed;
+            (c.clone(), t.agent)
+        });
+        match waiter {
+            Some((conv, Some(agent))) => {
+                self.starting.insert((conv, agent));
+                false
             }
+            _ => true,
         }
     }
 }
 
-thread_local! {
-    static MAX_HINT: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_LIVE) };
+/// What detached work needs of the manager: its state, and who to tell when something changes.
+#[derive(Clone)]
+struct Shared {
+    inner: Arc<Mutex<Inner>>,
+    /// Admitted work reached zero.
+    idle: Arc<Notify>,
+    /// A process finished stopping (a slot was handed over or freed).
+    changed: Arc<Notify>,
+    /// Called (outside the lock) whenever room may have appeared: waiting probes get their turn.
+    on_free: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Shared {
+    /// Shut down backends already counted as retiring and admitted; each hands its slot over or frees it.
+    async fn retire(&self, batch: Vec<(Key, Backend)>) {
+        if batch.is_empty() {
+            return;
+        }
+        let mut set = tokio::task::JoinSet::new();
+        for (k, b) in batch {
+            set.spawn(async move {
+                b.shutdown().await;
+                k
+            });
+        }
+        while let Some(r) = set.join_next().await {
+            let Ok(k) = r else { continue };
+            let (freed, idle) = {
+                let mut g = self.inner.lock().unwrap();
+                let freed = g.retired(&k);
+                (freed, g.active == 0)
+            };
+            self.changed.notify_waiters();
+            if idle {
+                self.idle.notify_waiters();
+            }
+            if freed {
+                self.free();
+            }
+        }
+    }
+
+    /// Stop them in the background (from sync code, possibly outside any Tokio runtime).
+    fn retire_detached(&self, batch: Vec<(Key, Backend)>) {
+        if batch.is_empty() {
+            return;
+        }
+        let me = self.clone();
+        let job = async move { me.retire(batch).await };
+        match tokio::runtime::Handle::try_current() {
+            Ok(h) => drop(h.spawn(job)),
+            Err(_) => drop(tauri::async_runtime::spawn(job)),
+        }
+    }
+
+    fn free(&self) {
+        if let Some(f) = &self.on_free {
+            f();
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -182,6 +290,8 @@ pub enum Reject {
     Busy,
     /// A new process is needed and every live one is in the middle of a reply.
     Limit,
+    /// No room right now, but a slot frees soon (catalog checks or processes stopping): try again.
+    Wait,
 }
 
 /// A catalog probe's process slot; given back when dropped.
@@ -189,7 +299,8 @@ pub struct ProbePermit(Arc<SessionManager>);
 
 impl Drop for ProbePermit {
     fn drop(&mut self) {
-        self.0.inner.lock().unwrap().probes -= 1;
+        self.0.shared.inner.lock().unwrap().probes -= 1;
+        self.0.shared.free();
     }
 }
 
@@ -197,11 +308,10 @@ pub struct SessionManager {
     command_for: CommandFor,
     opts: SpawnOpts,
     max_live: usize,
-    inner: Mutex<Inner>,
+    shared: Shared,
     observer: Option<Observer>,
     closing: AtomicBool,
     next_turn: AtomicU64,
-    idle: Notify,
 }
 
 /// Start the backend that speaks `spec.kind`'s protocol, resuming `resume` if given.
@@ -217,7 +327,7 @@ async fn backend_for(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: Spaw
 struct TurnGuard<'a>(&'a SessionManager, String);
 impl Drop for TurnGuard<'_> {
     fn drop(&mut self) {
-        let mut g = self.0.inner.lock().unwrap();
+        let mut g = self.0.shared.inner.lock().unwrap();
         if let Some(t) = g.turns.remove(&self.1) {
             if let Some(a) = t.agent {
                 g.unclaim(&(self.1.clone(), a), t.slot);
@@ -227,8 +337,10 @@ impl Drop for TurnGuard<'_> {
         let idle = g.active == 0;
         drop(g);
         if idle {
-            self.0.idle.notify_waiters();
+            self.0.shared.idle.notify_waiters();
         }
+        // The turn's process is idle now (or its slot free): waiting probes may run.
+        self.0.shared.free();
     }
 }
 
@@ -238,11 +350,15 @@ impl SessionManager {
             command_for: Arc::new(command_for),
             opts: SpawnOpts::default(),
             max_live: MAX_LIVE,
-            inner: Mutex::new(Inner::default()),
+            shared: Shared {
+                inner: Arc::new(Mutex::new(Inner { max: MAX_LIVE, ..Inner::default() })),
+                idle: Arc::new(Notify::new()),
+                changed: Arc::new(Notify::new()),
+                on_free: None,
+            },
             observer: None,
             closing: AtomicBool::new(false),
             next_turn: AtomicU64::new(1),
-            idle: Notify::new(),
         }
     }
 
@@ -258,6 +374,13 @@ impl SessionManager {
 
     pub fn with_max_live(mut self, n: usize) -> Self {
         self.max_live = n.max(1);
+        self.shared.inner.lock().unwrap().max = self.max_live;
+        self
+    }
+
+    /// Called whenever room may have appeared (a turn ended, a process stopped, a probe finished).
+    pub fn with_on_free(mut self, f: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.shared.on_free = Some(f);
         self
     }
 
@@ -266,10 +389,8 @@ impl SessionManager {
         self
     }
 
-    /// The lock, with this manager's cap visible to `Inner`.
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        MAX_HINT.with(|m| m.set(self.max_live));
-        self.inner.lock().unwrap()
+        self.shared.inner.lock().unwrap()
     }
 
     /// No new turn for this conversation until `unblock` (it is being deleted). Counted, so
@@ -310,52 +431,35 @@ impl SessionManager {
         if self.closing.load(SeqCst) {
             return None;
         }
-        if g.used() >= self.max_live {
-            // An idle process can make room (it is resumed later if needed).
-            let victim = g.sessions.iter().filter(|(k, _)| !g.busy(k)).min_by_key(|(_, e)| e.last_used).map(|(k, _)| k.clone())?;
-            let e = g.sessions.remove(&victim)?;
-            g.reset.insert(victim);
-            g.retiring += 1;
-            g.active += 1;
-            let me = self.clone();
-            // Asked from a synchronous Tauri command, possibly outside any Tokio runtime.
-            let job = async move { me.retire_counted(vec![e.backend]).await };
-            match tokio::runtime::Handle::try_current() {
-                Ok(h) => drop(h.spawn(job)),
-                Err(_) => drop(tauri::async_runtime::spawn(job)),
+        if g.used() < self.max_live {
+            g.probes += 1;
+            return Some(ProbePermit(self.clone()));
+        }
+        // No free slot: an idle process makes room (it is resumed later if needed). The probe
+        // waits until it is gone (asked again when room appears), so never more than max run.
+        if !g.probe_evicting {
+            if let Some(v) = g.evict_idle() {
+                g.probe_evicting = true;
+                drop(g);
+                let me = self.clone();
+                let s = self.shared.clone();
+                let job = async move {
+                    s.retire(vec![v]).await;
+                    me.lock().probe_evicting = false;
+                    me.shared.free();
+                };
+                match tokio::runtime::Handle::try_current() {
+                    Ok(h) => drop(h.spawn(job)),
+                    Err(_) => drop(tauri::async_runtime::spawn(job)),
+                }
             }
         }
-        g.probes += 1;
-        Some(ProbePermit(self.clone()))
+        None
     }
 
-    /// Shut a backend down; it holds a slot (as retiring) until it is gone, and Quit waits for it.
-    async fn retire(&self, b: Backend) {
-        {
-            let mut g = self.lock();
-            g.retiring += 1;
-            g.active += 1;
-        }
-        self.retire_counted(vec![b]).await;
-    }
-
-    /// Shut down backends already counted as retiring and active (one count each), all at once.
-    async fn retire_counted(&self, batch: Vec<Backend>) {
-        let n = batch.len();
-        let mut set = tokio::task::JoinSet::new();
-        for b in batch {
-            set.spawn(async move { b.shutdown().await });
-        }
-        while set.join_next().await.is_some() {}
-        let idle = {
-            let mut g = self.lock();
-            g.retiring -= n;
-            g.active -= n;
-            g.active == 0
-        };
-        if n > 0 && idle {
-            self.idle.notify_waiters();
-        }
+    /// Shut down backends already counted as retiring (see `Inner::mark_retiring`).
+    async fn retire_counted(&self, batch: Vec<(Key, Backend)>) {
+        self.shared.retire(batch).await;
     }
 
     /// Reserve the conversation's turn slot (sync, before the command returns).
@@ -379,10 +483,22 @@ impl SessionManager {
             return Err(Reject::Busy);
         }
         let key = (conv_id.to_string(), agent);
-        let slot = if g.sessions.contains_key(&key) { Slot::None } else { g.claim(&key).ok_or(Reject::Limit)? };
+        let (slot, victim) = if g.sessions.contains_key(&key) {
+            (Slot::None, None)
+        } else {
+            match g.claim(&key) {
+                Some(c) => c,
+                // Every live process is answering; slots held by probes or stopping processes free soon.
+                None if g.probes > 0 || g.retiring_total() > 0 => return Err(Reject::Wait),
+                None => return Err(Reject::Limit),
+            }
+        };
         let id = self.next_turn.fetch_add(1, SeqCst);
         g.turns.insert(conv_id.to_string(), Turn { id, agent: Some(agent), slot, ..Turn::default() });
         g.active += 1;
+        drop(g);
+        // The displaced process stops now; its slot comes to this turn once it is gone.
+        self.shared.retire_detached(victim.into_iter().collect());
         Ok(id)
     }
 
@@ -406,13 +522,14 @@ impl SessionManager {
             g.active == 0
         };
         if idle {
-            self.idle.notify_waiters();
+            self.shared.idle.notify_waiters();
         }
+        self.shared.free();
     }
 
-    /// Reserve and run a turn (used by tests and simple callers).
+    /// Reserve (with a process slot) and run a turn (used by tests and simple callers).
     pub async fn send(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, text: String, tx: EventTx) {
-        if self.reserve(conv_id).is_err() {
+        if self.reserve_for(conv_id, agent).is_err() {
             let _ = tx.send(error_event(conv_id, agent, ErrorCode::Busy));
             return;
         }
@@ -471,73 +588,63 @@ impl SessionManager {
         (h_tx, fwd)
     }
 
-    /// The live backend for this turn, or the slot to start one in (claimed now for turns
-    /// reserved without one). A displaced idle process is stopped before the new one starts.
-    async fn prepare(&self, conv_id: &str, key: &Key) -> Option<Backend> {
-        let (live, dead, displaced) = {
-            let mut g = self.lock();
-            let slot = match g.turns.get_mut(conv_id) {
-                Some(t) => {
-                    t.agent = Some(key.1);
-                    std::mem::take(&mut t.slot)
+    /// The live backend for this turn, or leave to start one. A slot being handed over (an idle
+    /// process stopping for this turn) and an older process of this same key still stopping are
+    /// waited for first: a key never has two processes, and no more than max run at once.
+    async fn prepare(&self, conv_id: &str, key: &Key) -> Prep {
+        loop {
+            let changed = self.shared.changed.notified();
+            let (victim, dead) = {
+                let mut g = self.lock();
+                let closing = self.closing.load(SeqCst);
+                let Some(t) = g.turns.get_mut(conv_id) else { return Prep::Cancelled };
+                if closing || t.cancelled.load(SeqCst) {
+                    return Prep::Cancelled;
                 }
-                None => Slot::None,
-            };
-            let entry = g.sessions.get(key).map(|e| e.backend.clone());
-            match entry {
-                Some(b) if b.is_alive() => {
-                    g.unclaim(key, slot); // a slot claimed meanwhile is not needed
-                    (Some(b), None, None)
-                }
-                found => {
-                    // A dead process hands its slot to the new one directly (no free-slot window).
-                    let dead = found.and_then(|_| g.sessions.remove(key)).map(|e| e.backend);
-                    let slot = match (slot, &dead) {
-                        (s @ (Slot::Claimed | Slot::Displaced(..)), _) => s,
-                        (Slot::None, Some(_)) => {
-                            g.starting.insert(key.clone());
-                            Slot::Claimed
+                t.agent = Some(key.1);
+                let waiting = matches!(t.slot, Slot::Waiting(_));
+                if waiting || g.retiring.contains_key(key) {
+                    (None, None)
+                } else {
+                    let slot = std::mem::take(&mut g.turns.get_mut(conv_id).expect("checked").slot);
+                    let entry = g.sessions.get(key).map(|e| e.backend.clone());
+                    match entry {
+                        Some(b) if b.is_alive() => {
+                            g.unclaim(key, slot); // a slot claimed meanwhile is not needed
+                            return Prep::Live(b);
                         }
-                        (Slot::None, None) => match g.claim(key) {
-                            Some(s) => s,
-                            None => {
-                                // Reserved without a slot (plain `reserve`): start anyway.
+                        Some(_) => {
+                            // A dead process hands its slot to the new one directly.
+                            let dead = g.sessions.remove(key).map(|e| e.backend);
+                            g.reset.insert(key.clone());
+                            if !matches!(slot, Slot::Claimed) {
                                 g.starting.insert(key.clone());
-                                Slot::Claimed
                             }
+                            (None, dead)
+                        }
+                        None => match slot {
+                            Slot::Claimed => return Prep::Spawn,
+                            _ => match g.claim(key) {
+                                // Reserved without a slot (plain `reserve`): claimed now.
+                                Some((Slot::Claimed, _)) => return Prep::Spawn,
+                                Some((s, v)) => {
+                                    g.turns.get_mut(conv_id).expect("checked").slot = s;
+                                    (v, None)
+                                }
+                                None => return Prep::Full,
+                            },
                         },
-                    };
-                    if dead.is_some() {
-                        g.reset.insert(key.clone());
                     }
-                    let displaced = match slot {
-                        Slot::Displaced(_, b) => Some(b),
-                        _ => None,
-                    };
-                    (None, dead, displaced)
                 }
-            }
-        };
-        if let Some(b) = live {
-            return Some(b);
-        }
-        // Old processes go first; their counts already moved to this key's start.
-        for b in [dead, displaced].into_iter().flatten() {
-            {
-                let mut g = self.lock();
-                g.active += 1;
-            }
-            b.shutdown().await;
-            let idle = {
-                let mut g = self.lock();
-                g.active -= 1;
-                g.active == 0
             };
-            if idle {
-                self.idle.notify_waiters();
+            if let Some(b) = dead {
+                b.shutdown().await;
+                return Prep::Spawn;
             }
+            self.shared.retire_detached(victim.into_iter().collect());
+            // Woken when a process finishes stopping; Stop is seen on the next look.
+            let _ = tokio::time::timeout(Duration::from_millis(100), changed).await;
         }
-        None
     }
 
     /// Spawn for this turn (its Stop can abort the start).
@@ -561,8 +668,13 @@ impl SessionManager {
         }
         let key: Key = (conv_id.to_string(), agent);
         let backend = match self.prepare(conv_id, &key).await {
-            Some(b) => b,
-            None => {
+            Prep::Live(b) => b,
+            Prep::Cancelled => return Self::end_cancelled(conv_id, &tx),
+            Prep::Full => {
+                let _ = tx.send(error_event(conv_id, agent, ErrorCode::Busy));
+                return;
+            }
+            Prep::Spawn => {
                 let lost = self.lock().reset.remove(&key);
                 if lost && start.resume.is_none() {
                     let _ = tx.send(AgentEvent::Notice { conv_id: conv_id.into(), code: "context_lost".into() });
@@ -577,6 +689,7 @@ impl SessionManager {
                             Some(p) => prompt = p,
                             None => {
                                 self.lock().starting.remove(&key);
+                                self.shared.free();
                                 let _ = tx.send(error_event(conv_id, agent, ErrorCode::RequestFailed));
                                 return;
                             }
@@ -585,6 +698,8 @@ impl SessionManager {
                     r = self.spawn(conv_id, agent, &cwd, &prompt, None).await;
                 }
                 // The started process and its slot are published together (or the slot freed).
+                // The started process and its slot are published together; one that started for a
+                // turn stopped meanwhile keeps the slot (as retiring) until it is gone.
                 let published = {
                     let mut g = self.lock();
                     g.starting.remove(&key);
@@ -593,13 +708,20 @@ impl SessionManager {
                             g.sessions.insert(key.clone(), Entry { backend: b.clone(), last_used: Instant::now() });
                             true
                         }
-                        _ => false,
+                        Ok(b) => {
+                            g.mark_retiring(&[(key.clone(), b.clone())]);
+                            false
+                        }
+                        Err(_) => false,
                     }
                 };
+                if r.is_err() {
+                    self.shared.free();
+                }
                 match r {
                     Ok(b) if published => b,
                     Ok(b) => {
-                        self.retire(b).await;
+                        self.retire_counted(vec![(key.clone(), b)]).await;
                         return Self::end_cancelled(conv_id, &tx);
                     }
                     Err(StartError::Cancelled) => return Self::end_cancelled(conv_id, &tx),
@@ -664,13 +786,14 @@ impl SessionManager {
                 let same = g.sessions.get(&key).is_some_and(|e| Arc::ptr_eq(&e.backend, &backend));
                 if same {
                     g.sessions.remove(&key);
+                    g.mark_retiring(&[(key.clone(), backend.clone())]);
                 }
                 g.reset.insert(key.clone());
                 same
             }
         };
         if dead {
-            self.retire(backend).await;
+            self.retire_counted(vec![(key, backend)]).await;
         }
     }
 
@@ -707,18 +830,18 @@ impl SessionManager {
         true
     }
 
-    /// Take every process of a conversation out of service (counted as retiring).
-    fn take_conv(g: &mut Inner, conv_id: &str) -> Vec<Backend> {
+    /// Take every process of a conversation out of service (counted as retiring); its lost-session
+    /// markers go too (the id may be used again).
+    fn take_conv(g: &mut Inner, conv_id: &str) -> Vec<(Key, Backend)> {
         let keys: Vec<Key> = g.sessions.keys().filter(|k| k.0 == conv_id).cloned().collect();
         let mut out = vec![];
         for k in keys {
-            g.reset.remove(&k);
             if let Some(e) = g.sessions.remove(&k) {
-                out.push(e.backend);
+                out.push((k, e.backend));
             }
         }
-        g.retiring += out.len();
-        g.active += out.len();
+        g.reset.retain(|k| k.0 != conv_id);
+        g.mark_retiring(&out);
         out
     }
 
@@ -744,7 +867,19 @@ impl SessionManager {
         while self.running(conv_id) && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        self.forget(conv_id).await
+        if !self.forget(conv_id).await {
+            return false;
+        }
+        // A process of this chat stopped by someone else (eviction, reap, another delete) must be
+        // gone too before the chat is deleted.
+        while self.lock().retiring_conv(conv_id) {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            let changed = self.shared.changed.notified();
+            let _ = tokio::time::timeout(Duration::from_millis(100), changed).await;
+        }
+        true
     }
 
     /// Stop agents with no turn whose last turn ended more than `idle` ago.
@@ -758,19 +893,19 @@ impl SessionManager {
             let mut out = vec![];
             for k in keys {
                 if let Some(e) = g.sessions.remove(&k) {
-                    g.reset.insert(k);
-                    out.push(e.backend);
+                    g.reset.insert(k.clone());
+                    out.push((k, e.backend));
                 }
             }
-            g.retiring += out.len();
-            g.active += out.len();
+            g.mark_retiring(&out);
             out
         };
         self.retire_counted(stale).await;
     }
 
-    /// Refuse new turns, stop every turn and agent, and return only when all agent processes are gone.
-    pub async fn shutdown_all(&self) {
+    /// Refuse new turns, stop every turn and agent, and return once all agent processes are gone
+    /// (true) or the wait timed out (false: some work did not finish).
+    pub async fn shutdown_all(&self) -> bool {
         self.closing.store(true, SeqCst);
         let ids: Vec<String> = self.lock().turns.keys().cloned().collect();
         for id in ids {
@@ -779,31 +914,27 @@ impl SessionManager {
         // Turns (from their reservation on) end within the cancel grace; each backend shutdown
         // takes at most ~3 s and then aborts its connection, which kills the process.
         let deadline = tokio::time::Instant::now() + self.opts.cancel_grace + Duration::from_secs(8);
-        self.wait_idle(Some(deadline)).await;
+        let turns_done = self.wait_idle(deadline).await;
         let all = {
             let mut g = self.lock();
-            let all: Vec<Backend> = g.sessions.drain().map(|(_, e)| e.backend).collect();
-            g.retiring += all.len();
-            g.active += all.len();
+            let all: Vec<(Key, Backend)> = g.sessions.drain().map(|(k, e)| (k, e.backend)).collect();
+            g.mark_retiring(&all);
             all
         };
         self.retire_counted(all).await;
-        self.wait_idle(Some(tokio::time::Instant::now() + Duration::from_secs(5))).await;
+        let all_done = self.wait_idle(tokio::time::Instant::now() + Duration::from_secs(5)).await;
+        turns_done && all_done
     }
 
-    async fn wait_idle(&self, deadline: Option<tokio::time::Instant>) {
+    /// Wait until no admitted work is left; false when `deadline` came first.
+    async fn wait_idle(&self, deadline: tokio::time::Instant) -> bool {
         loop {
-            let notified = self.idle.notified();
+            let notified = self.shared.idle.notified();
             if self.lock().active == 0 {
-                return;
+                return true;
             }
-            match deadline {
-                Some(d) => {
-                    if tokio::time::timeout_at(d, notified).await.is_err() {
-                        return;
-                    }
-                }
-                None => notified.await,
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return self.lock().active == 0;
             }
         }
     }

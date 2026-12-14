@@ -78,7 +78,13 @@ pub fn run() {
             app.manage(AppState { config: Mutex::new(cfg), picked: Mutex::new(Default::default()) });
             // Catalog probes share the chats' process slots (and wait for one when every slot answers).
             let catalogs = std::sync::Arc::new(agent::catalog::CatalogStore::new(config_dir(app.handle()), agent::catalog::now_secs));
-            let mgr = std::sync::Arc::new(agent::manager::SessionManager::new(agent::launch::default_spec).with_observer(commands::observer(app.handle().clone(), recorder, catalogs.clone())));
+            let kick = catalogs.clone();
+            let mgr = std::sync::Arc::new(
+                agent::manager::SessionManager::new(agent::launch::default_spec)
+                    .with_observer(commands::observer(app.handle().clone(), recorder))
+                    // Whenever room may have appeared, waiting probes get their turn.
+                    .with_on_free(std::sync::Arc::new(move || kick.kick())),
+            );
             {
                 let m = mgr.clone();
                 catalogs.set_gate(std::sync::Arc::new(move || m.probe_permit().map(|p| Box::new(p) as Box<dyn std::any::Any + Send>)));

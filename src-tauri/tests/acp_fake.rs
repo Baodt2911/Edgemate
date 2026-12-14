@@ -909,7 +909,7 @@ async fn a_stopping_process_keeps_its_slot_until_gone() {
     let m2 = m.clone();
     let reap = tokio::spawn(async move { m2.reap_idle(Duration::ZERO).await });
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(m.reserve_for("b", AgentKind::Agy), Err(Reject::Limit), "a is still stopping");
+    assert_eq!(m.reserve_for("b", AgentKind::Agy), Err(Reject::Wait), "a is still stopping: a slot frees soon");
     reap.await.unwrap();
     let b = m.reserve_for("b", AgentKind::Agy).expect("free once a is gone");
     m.release("b", b);
@@ -956,14 +956,19 @@ async fn a_probe_permit_asked_outside_the_runtime_makes_room() {
     turn(&m, "c1", AgentKind::Agy).await; // one idle process fills the only slot
     let m2 = m.clone();
     // A synchronous Tauri command runs on a plain thread, outside any Tokio runtime.
-    let got = std::thread::spawn(move || m2.probe_permit().map(|p| drop(p)).is_some()).join();
-    assert_eq!(got.ok(), Some(true), "no panic, and the idle process gives way");
+    let got = std::thread::spawn(move || m2.probe_permit().is_some()).join();
+    // No panic; the probe waits (never two processes in one slot) while the idle process stops.
+    assert_eq!(got.ok(), Some(false));
+    let mut permit = None;
     for _ in 0..100 {
-        if m.live().await == 0 {
+        let m3 = m.clone();
+        permit = std::thread::spawn(move || m3.probe_permit().map(|_| ())).join().unwrap();
+        if permit.is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    assert!(permit.is_some(), "the slot is free once the idle process is gone");
     assert_eq!(m.live().await, 0);
     m.shutdown_all().await;
 }
@@ -986,4 +991,87 @@ async fn metadata_and_other_sessions_do_not_accept_a_prompt() {
     assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Accepted { .. })), "{evs:?}");
     assert!(!evs.iter().any(|e| matches!(e, AgentEvent::TextDelta { .. })), "another session's text is not this turn's: {evs:?}");
     b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_turn_given_back_never_brings_its_evicted_process_back() {
+    let log = tmp();
+    let m = Arc::new(SessionManager::new(factory(vec![("FAKE_LOG", log.path().display().to_string())])).with_max_live(1).with_cancel_grace(Duration::from_millis(300)));
+    turn(&m, "a", AgentKind::Agy).await; // a is idle in the only slot
+    let x = m.reserve_for("x", AgentKind::Agy).unwrap(); // a is stopped for x
+    m.release("x", x); // x never runs
+    let mut y = None;
+    for _ in 0..100 {
+        if let Ok(t) = m.reserve_for("y", AgentKind::Agy) {
+            y = Some(t);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(y.is_some(), "the slot freed by a's exit is usable");
+    assert_eq!(m.live().await, 0, "a was not put back");
+    m.release("y", y.unwrap());
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn processes_never_exceed_the_cap() {
+    let log = tmp();
+    // A copy of the fake under its own name: only this test's processes are counted.
+    let dir = tempfile::tempdir().unwrap();
+    let mine = dir.path().join("cap-probe-agent.mjs");
+    std::fs::copy(fixture(), &mine).unwrap();
+    let script = mine.display().to_string();
+    let logp = log.path().display().to_string();
+    let m = Arc::new(
+        SessionManager::new(move |_| LaunchSpec { kind: AgentKind::Agy, program: "node".into(), args: vec![script.clone()], envs: vec![("FAKE_LOG".into(), logp.clone())] })
+            .with_max_live(2)
+            .with_cancel_grace(Duration::from_millis(300)),
+    );
+    turn(&m, "a", AgentKind::Agy).await;
+    turn(&m, "b", AgentKind::Agy).await;
+    let peak = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let watch = {
+        let peak = peak.clone();
+        tokio::spawn(async move {
+            loop {
+                let kids = std::process::Command::new("pgrep").args(["-f", "cap-probe-agent.mjs"]).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().count()).unwrap_or(0);
+                peak.fetch_max(kids, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+    };
+    // Two new chats displace a and b; a probe asks for a slot meanwhile.
+    for c in ["c", "d"] {
+        let t = loop {
+            match m.reserve_for(c, AgentKind::Agy) {
+                Ok(t) => break t,
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        };
+        let m2 = m.clone();
+        let c = c.to_string();
+        tokio::spawn(async move {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            m2.run_reserved(&c, AgentKind::Agy, std::env::temp_dir(), Prompt::text("hi"), tx).await;
+        });
+        let _ = t;
+        let _ = m.probe_permit();
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    watch.abort();
+    let peak = peak.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(peak <= 2, "at most 2 agent processes at once, saw {peak}");
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn a_deleted_chat_leaves_no_lost_session_marker() {
+    let m = SessionManager::new(factory(vec![])).with_cancel_grace(Duration::from_millis(300));
+    turn(&m, "c1", AgentKind::Agy).await;
+    m.reap_idle(Duration::ZERO).await; // c1's process is reaped: its session is lost
+    assert!(m.discard("c1").await);
+    let evs = turn(&m, "c1", AgentKind::Agy).await; // the id comes back for a new chat
+    assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Notice { code, .. } if code == "context_lost")), "{evs:?}");
+    m.shutdown_all().await;
 }
