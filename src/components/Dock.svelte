@@ -13,7 +13,7 @@
   import { whenSubscribed } from "$lib/ready";
   import Picker from "./Picker.svelte";
   import { agentMeta } from "$lib/agents";
-  import { canSwitchAgent, chipLabel, imagesAllowed, resolveChoice, effortForModel, type Choice } from "$lib/picker";
+  import { canSwitchAgent, chipLabel, imagesAllowed, resolveChoice, effortForModel, newerCatalog, type Choice } from "$lib/picker";
   import { skillRefs } from "$lib/autocomplete";
   import { createTurnTracker } from "$lib/turns";
 
@@ -28,7 +28,8 @@
   let agent = $state<api.AgentKind>("agy");
   /** The folder probes and @ search use: the chat's folder, else the default one. */
   const workDir = () => folder ?? cfg?.default_cwd ?? null;
-  const loadCatalog = (a: api.AgentKind) => api.agentCatalog(a, workDir()).then((c) => (catalogs[a] = c)).catch(() => {});
+  const keepCatalog = (c: api.Catalog) => { catalogs[c.agent] = newerCatalog(catalogs[c.agent], c); };
+  const loadCatalog = (a: api.AgentKind) => api.agentCatalog(a, workDir()).then(keepCatalog).catch(() => {});
   const catalog = $derived(catalogs[agent]);
   const choice = $derived<Choice | null>(resolveChoice(catalog, cfg?.choices?.[agent] ?? null));
   let menuOpen = $state(false);
@@ -80,7 +81,7 @@
     un.push(api.onDockHidden(() => (away = true)));
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(enqueue));
-    un.push(api.onCatalogUpdated((c) => (catalogs[c.agent] = c)));
+    un.push(api.onCatalogUpdated(keepCatalog));
     un.push(api.onFilesDropped((files) => composer?.addDropped(files)));
     un.push(api.onDragState((over) => (dragging = over)));
     for (const a of ["agy", "codex", "claude"] as const) loadCatalog(a);

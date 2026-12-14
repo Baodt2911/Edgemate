@@ -20,11 +20,10 @@ export function resolveChoice(cat: Catalog | null, saved?: Choice | null): Choic
   return { model: m.id, effort };
 }
 
-/** The level after picking model `id`: the current one if that model offers it, else its default. */
+/** The level after picking model `id`: always that model's default (the user can change it after). */
 export function effortForModel(cat: Catalog | null, id: string, current: string | null): string | null {
   const m = cat?.models.find((x) => x.id === id);
-  if (!m) return current;
-  return current && m.efforts.includes(current) ? current : defaultEffort(m);
+  return m ? defaultEffort(m) : current;
 }
 
 export function effortsFor(cat: Catalog | null, modelId: string): string[] {
@@ -36,6 +35,15 @@ export function chipLabel(cat: Catalog | null, c: Choice | null): string {
   if (!c) return "";
   const name = cat?.models.find((m) => m.id === c.model)?.name ?? c.model;
   return c.effort ? `${name} · ${c.effort}` : name;
+}
+
+/** Which catalog to keep: answers arrive out of order (a "loading" reply to an earlier request can
+ *  land after the finished probe), so an older or emptier one never replaces a newer one. */
+export function newerCatalog(cur: Catalog | null, next: Catalog): Catalog {
+  if (!cur) return next;
+  if (next.fetched_at < cur.fetched_at) return cur;
+  if (next.fetched_at === cur.fetched_at && next.models.length === 0 && cur.models.length > 0) return cur;
+  return next;
 }
 
 /** Switching agent opens a new chat; not while the current one is answering. */

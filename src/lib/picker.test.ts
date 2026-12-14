@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { resolveChoice, effortsFor, chipLabel, canSwitchAgent, imagesAllowed, effortForModel } from "./picker";
+import { resolveChoice, effortsFor, chipLabel, canSwitchAgent, imagesAllowed, effortForModel, newerCatalog } from "./picker";
 import { createChat, userMessage } from "./chatStore";
 import type { Catalog } from "./api";
 
@@ -58,9 +58,17 @@ describe("picker", () => {
     const c = { ...cat, models: [{ id: "m", name: "M", efforts: ["low", "medium", "max"], default_effort: null, is_default: true, images: true }] };
     expect(resolveChoice(c, null)?.effort).toBe("medium");
   });
-  it("picking another model keeps the level if offered, else takes the new model's default", () => {
-    expect(effortForModel(cat, "gpt-a", "max")).toBe("max");
-    expect(effortForModel(cat, "gpt-b", "max")).toBe("medium");
+  it("picking a model always takes that model's default level", () => {
+    expect(effortForModel(cat, "gpt-a", "max")).toBe("low");
+    expect(effortForModel(cat, "gpt-b", "high")).toBe("medium");
     expect(effortForModel(cat, "gpt-b", null)).toBe("medium");
+  });
+  it("a late 'loading' answer never replaces a loaded catalog", () => {
+    const loading = { ...cat, status: "loading" as const, models: [], fetched_at: 0 };
+    expect(newerCatalog(cat, loading)).toBe(cat);
+    expect(newerCatalog(loading, cat)).toBe(cat);
+    expect(newerCatalog(null, loading)).toBe(loading);
+    const fresher = { ...cat, fetched_at: 9 };
+    expect(newerCatalog(cat, fresher)).toBe(fresher);
   });
 });

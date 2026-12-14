@@ -1,0 +1,340 @@
+[
+ {
+  "agent": "agy",
+  "status": "ready",
+  "models": [
+   {
+    "id": "gemini-4-neon",
+    "name": "Gemini 4 Neon",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh"
+    ],
+    "default_effort": "high",
+    "is_default": true,
+    "images": true
+   },
+   {
+    "id": "gemini-4-carbon",
+    "name": "Gemini 4 Carbon",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh"
+    ],
+    "default_effort": "high",
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "gemini-4-hydrogen",
+    "name": "Gemini 4 Hydrogen",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh"
+    ],
+    "default_effort": "high",
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "gemini-pro-orchestrator-neon",
+    "name": "Orchestrator (Neon)",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh"
+    ],
+    "default_effort": "high",
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "gemini-pro-orchestrator",
+    "name": "Orchestrator (Carbon)",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh"
+    ],
+    "default_effort": "high",
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "gemini-pro-orchestrator-argon",
+    "name": "Orchestrator (Argon)",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh"
+    ],
+    "default_effort": "high",
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "claude-opus-5-5",
+    "name": "Claude Opus 5.5",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh"
+    ],
+    "default_effort": "high",
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "claude-sonnet-5-5",
+    "name": "Claude Sonnet 5.5",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh"
+    ],
+    "default_effort": "high",
+    "is_default": false,
+    "images": true
+   }
+  ],
+  "commands": [],
+  "skills": [],
+  "fetched_at": 1797251138,
+  "cwd": "/w"
+ },
+ {
+  "agent": "codex",
+  "status": "ready",
+  "models": [
+   {
+    "id": "gpt-6.3-astra",
+    "name": "GPT-6.3-Astra",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max",
+     "ultra",
+     "persistent"
+    ],
+    "default_effort": "low",
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "gpt-6.2-sol",
+    "name": "GPT-6.2-Sol",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max",
+     "ultra"
+    ],
+    "default_effort": "medium",
+    "is_default": true,
+    "images": true
+   },
+   {
+    "id": "gpt-6.2-astra",
+    "name": "GPT-6.2-Astra",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max",
+     "ultra"
+    ],
+    "default_effort": "low",
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "gpt-6.1-terra",
+    "name": "GPT-6.1 Terra",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max",
+     "ultra"
+    ],
+    "default_effort": "low",
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "gpt-6.1-sol",
+    "name": "GPT-6.1-Sol",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max",
+     "ultra"
+    ],
+    "default_effort": "medium",
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "gpt-6-astra",
+    "name": "GPT-6-Astra",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max",
+     "ultra"
+    ],
+    "default_effort": "low",
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "gpt-6-sol",
+    "name": "GPT-6-Sol",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max",
+     "ultra"
+    ],
+    "default_effort": "medium",
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "gpt-6-luna",
+    "name": "GPT-6-Luna",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ],
+    "default_effort": "medium",
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "gpt-5.6-luna",
+    "name": "GPT-5.6-Luna",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ],
+    "default_effort": "medium",
+    "is_default": false,
+    "images": true
+   }
+  ],
+  "commands": [],
+  "skills": [],
+  "fetched_at": 1797251138,
+  "cwd": "/w"
+ },
+ {
+  "agent": "claude",
+  "status": "ready",
+  "models": [
+   {
+    "id": "default",
+    "name": "Default (recommended)",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ],
+    "default_effort": null,
+    "is_default": true,
+    "images": true
+   },
+   {
+    "id": "opus",
+    "name": "Opus 5.5",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ],
+    "default_effort": null,
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "fable",
+    "name": "Fable 5.2",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ],
+    "default_effort": null,
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "sonnet",
+    "name": "Sonnet 5.5",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ],
+    "default_effort": null,
+    "is_default": false,
+    "images": true
+   },
+   {
+    "id": "haiku",
+    "name": "Haiku 5.5",
+    "efforts": [
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ],
+    "default_effort": null,
+    "is_default": false,
+    "images": true
+   }
+  ],
+  "commands": [],
+  "skills": [],
+  "fetched_at": 1797251137,
+  "cwd": "/w"
+ }
+]
