@@ -605,9 +605,9 @@
     });
     return true;
   }
-  function saveConfig(next: api.AppConfig) {
-    cfg = next;
-    api.setConfig(next).catch(() => {});
+  /** Rust owns the config: the page shows what Rust stored, never its own copy. */
+  function applyStored(p: Promise<api.AppConfig>) {
+    p.then((c) => { cfg = c; }).catch(() => {});
   }
   /** The model/level becomes the agent's default and the open conversation's choice. */
   function saveChoice(c: Choice) {
@@ -616,7 +616,7 @@
       api.setChoice(chat.convId, { agent, model: c.model, effort: c.effort }).catch((e) => showToast(t(String(e).includes("busy") ? "err_busy" : "err_history", lang), 3000));
     }
     if (!cfg) return;
-    saveConfig({ ...cfg, choices: { ...cfg.choices, [agent]: c } });
+    applyStored(api.setAgentChoice(agent, c.model, c.effort));
   }
   /** Another agent continues the same chat: nothing is sent now; the next message carries the
    *  earlier conversation to it (handoff, in Rust). */
@@ -636,7 +636,7 @@
     }
     agent = k;
     convChoice = null;
-    if (cfg) saveConfig({ ...cfg, last_agent: k });
+    if (cfg) applyStored(api.setLastAgent(k));
   }
   function pickModel(id: string) {
     if (chat.running || switching) return;

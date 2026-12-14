@@ -23,7 +23,9 @@ vi.mock("$lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
   return {
     getConfig: () => Promise.resolve(config),
-    setConfig: (c: Record<string, unknown>) => { config = c; return Promise.resolve(c); },
+    setConfig: (c: Record<string, unknown>) => { config = { ...config, ...c }; return Promise.resolve(config); },
+    setLastAgent: (a: string) => { config = { ...config, last_agent: a }; return Promise.resolve(config); },
+    setAgentChoice: (a: string, model: string, effort: string | null) => { config = { ...config, choices: { ...(config.choices as object), [a]: { model, effort } } }; return Promise.resolve(config); },
     hotkeyError: () => Promise.resolve(null),
     dockVisible: () => Promise.resolve(true),
     glassBackground: () => Promise.resolve(null),

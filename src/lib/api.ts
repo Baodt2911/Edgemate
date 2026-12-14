@@ -10,10 +10,26 @@ export interface AppConfig {
   default_cwd: string;
   last_agent: AgentKind;
   choices: Partial<Record<AgentKind, { model: string; effort: string | null }>>;
+  hotkey_new_chat: string;
+  hotkey_model: string;
+  glass_opacity: number;
+  show_quota: boolean;
+  autostart: boolean;
+}
+/** The part of the settings the page may write; everything else has its own command. */
+export interface ConfigPatch {
+  language?: AppConfig["language"];
+  default_agent?: AgentKind;
+  glass_opacity?: number;
+  show_quota?: boolean;
 }
 
 export const getConfig = () => invoke<AppConfig>("get_config");
-export const setConfig = (cfg: AppConfig) => invoke<AppConfig>("set_config", { cfg });
+export const setConfig = (cfg: ConfigPatch) => invoke<AppConfig>("set_config", { cfg });
+export const setLastAgent = (agent: AgentKind) => invoke<AppConfig>("set_last_agent", { agent });
+export const setAgentChoice = (agent: AgentKind, model: string, effort: string | null) => invoke<AppConfig>("set_agent_choice", { agent, model, effort });
+/** Rust saved a new config (any command that changes it emits this with the stored value). */
+export const onConfigUpdated = (f: (c: AppConfig) => void): Promise<UnlistenFn> => listen<AppConfig>("config-updated", (e) => f(e.payload));
 export const hideDock = () => invoke<void>("hide_dock");
 export const focusDock = () => invoke<void>("focus_dock");
 export const hotkeyError = () => invoke<string | null>("hotkey_error");

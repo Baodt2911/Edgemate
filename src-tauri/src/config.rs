@@ -1,7 +1,8 @@
 //! App configuration: stored as config.json in the app config dir.
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub const WIDTH_MIN: u32 = 320;
 pub const WIDTH_DEFAULT: u32 = 420;
@@ -43,6 +44,12 @@ pub struct AppConfig {
     /// The agent used last; the dock opens with it.
     pub last_agent: AgentKind,
     pub choices: std::collections::HashMap<AgentKind, Choice>,
+    pub hotkey_new_chat: String,
+    pub hotkey_model: String,
+    /// 0..=100; 100 is the glass as it was before the slider existed.
+    pub glass_opacity: u8,
+    pub show_quota: bool,
+    pub autostart: bool,
 }
 
 impl Default for AppConfig {
@@ -57,14 +64,33 @@ impl Default for AppConfig {
             default_cwd: home.join(".edgemate").join("work"),
             last_agent: AgentKind::Agy,
             choices: Default::default(),
+            hotkey_new_chat: "Ctrl+N".into(),
+            hotkey_model: "Ctrl+Shift+M".into(),
+            glass_opacity: 100,
+            show_quota: true,
+            autostart: false,
         }
     }
 }
 
-/// Settings saved from the page. The default working folder is not the page's to set: it is the
-/// root Edgemate trusts for searches and agents (it changes only through Rust).
-pub fn from_page(current: &AppConfig, asked: AppConfig) -> AppConfig {
-    AppConfig { default_cwd: current.default_cwd.clone(), ..asked }
+/// The part of the settings the page may write directly. Every other field changes only through
+/// its own checked command (the default folder is the root Edgemate trusts for searches and agents).
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+pub struct ConfigPatch {
+    pub language: Option<Language>,
+    pub default_agent: Option<AgentKind>,
+    pub glass_opacity: Option<u8>,
+    pub show_quota: Option<bool>,
+}
+
+/// `current` with the patch applied; everything the patch does not name is kept.
+pub fn apply_patch(current: &AppConfig, p: ConfigPatch) -> AppConfig {
+    let mut c = current.clone();
+    if let Some(v) = p.language { c.language = v; }
+    if let Some(v) = p.default_agent { c.default_agent = v; }
+    if let Some(v) = p.glass_opacity { c.glass_opacity = v.min(100); }
+    if let Some(v) = p.show_quota { c.show_quota = v; }
+    c
 }
 
 /// Clamp a dock width to [320, 50% of the monitor width].
@@ -81,10 +107,34 @@ pub fn load(dir: &Path) -> AppConfig {
         .unwrap_or_default()
 }
 
+/// One writer at a time for the files Edgemate keeps in its config dir.
+static DISK: Mutex<()> = Mutex::new(());
+
+/// Write `bytes` to `path` through a temp file in the same folder, so a crash never leaves half a file.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let _g = DISK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let r = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
 pub fn save(dir: &Path, cfg: &AppConfig) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
     let json = serde_json::to_string_pretty(cfg).map_err(io::Error::other)?;
-    std::fs::write(dir.join(FILE), json)
+    write_atomic(&dir.join(FILE), json.as_bytes())
 }
 
 #[cfg(test)]
@@ -124,14 +174,77 @@ mod tests {
     }
 
     #[test]
-    fn the_page_cannot_change_the_default_folder() {
+    fn new_fields_have_defaults_and_old_files_load() {
+        let d = tempfile::tempdir().unwrap();
+        let plan3 = r#"{"hotkey_toggle":"Ctrl+Alt+A","dock_width":420,"language":"vi","default_agent":"agy","default_cwd":"/tmp/w","last_agent":"codex","choices":{}}"#;
+        std::fs::write(d.path().join("config.json"), plan3).unwrap();
+        let c = load(d.path());
+        assert_eq!(c.hotkey_new_chat, "Ctrl+N");
+        assert_eq!(c.hotkey_model, "Ctrl+Shift+M");
+        assert_eq!(c.glass_opacity, 100);
+        assert!(c.show_quota);
+        assert!(!c.autostart);
+        assert_eq!(c.last_agent, AgentKind::Codex);
+    }
+
+    #[test]
+    fn patch_changes_only_page_fields() {
+        let mut cur = AppConfig::default();
+        cur.last_agent = AgentKind::Claude;
+        cur.dock_width = 500;
+        cur.autostart = true;
+        cur.hotkey_new_chat = "Ctrl+K".into();
+        cur.choices.insert(AgentKind::Codex, Choice { model: "m".into(), effort: None });
+        let p = ConfigPatch { language: Some(Language::En), default_agent: Some(AgentKind::Codex), glass_opacity: Some(40), show_quota: Some(false) };
+        let n = apply_patch(&cur, p);
+        assert_eq!(n.language, Language::En);
+        assert_eq!(n.default_agent, AgentKind::Codex);
+        assert_eq!(n.glass_opacity, 40);
+        assert!(!n.show_quota);
+        let expect = AppConfig { language: Language::En, default_agent: AgentKind::Codex, glass_opacity: 40, show_quota: false, ..cur.clone() };
+        assert_eq!(n, expect);
+        assert_eq!(n.default_cwd, cur.default_cwd);
+        assert_eq!(n.dock_width, 500);
+        assert_eq!(n.last_agent, AgentKind::Claude);
+        assert_eq!(n.choices, cur.choices);
+    }
+
+    #[test]
+    fn empty_patch_changes_nothing() {
         let cur = AppConfig::default();
-        let mut asked = cur.clone();
-        asked.default_cwd = PathBuf::from("/home/u/.ssh");
-        asked.dock_width = 500;
-        let merged = from_page(&cur, asked);
-        assert_eq!(merged.default_cwd, cur.default_cwd);
-        assert_eq!(merged.dock_width, 500);
+        assert_eq!(apply_patch(&cur, ConfigPatch::default()), cur);
+    }
+
+    #[test]
+    fn patch_clamps_glass_opacity() {
+        let n = apply_patch(&AppConfig::default(), ConfigPatch { glass_opacity: Some(250), ..Default::default() });
+        assert_eq!(n.glass_opacity, 100);
+    }
+
+    #[test]
+    fn save_is_atomic() {
+        let d = tempfile::tempdir().unwrap();
+        save(d.path(), &AppConfig::default()).unwrap();
+        assert!(!d.path().join("config.json.tmp").exists());
+        assert_eq!(load(d.path()), AppConfig::default());
+        // A directory squatting on the target makes the rename fail; the temp file must not stay.
+        let d2 = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d2.path().join("config.json")).unwrap();
+        assert!(save(d2.path(), &AppConfig::default()).is_err());
+        assert!(!d2.path().join("config.json.tmp").exists());
+    }
+
+    #[test]
+    fn save_failure_is_reported() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let r = save(d.path(), &AppConfig::default());
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        if std::fs::write(d.path().join("probe"), b"").is_ok() {
+            return; // running as a user who ignores permissions (root): nothing to assert
+        }
+        assert!(r.is_err());
     }
 
     #[test]
@@ -142,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn load_missing_or_corrupt_file_gives_default() {
+    fn corrupt_config_gives_default() {
         let d = tempfile::tempdir().unwrap();
         assert_eq!(load(d.path()), AppConfig::default());
         std::fs::write(d.path().join("config.json"), "{oops").unwrap();

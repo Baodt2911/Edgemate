@@ -12,7 +12,7 @@ pub mod shell;
 
 use config::AppConfig;
 use std::sync::Mutex;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 pub struct AppState {
     pub config: Mutex<AppConfig>,
@@ -24,22 +24,44 @@ fn config_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
     app.path().app_config_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
 }
 
-fn primary_monitor_width(app: &tauri::AppHandle) -> u32 {
-    app.primary_monitor().ok().flatten().map(|m| m.size().width).unwrap_or(1920)
-}
-
 #[tauri::command]
 fn get_config(state: State<AppState>) -> AppConfig {
     state.config.lock().unwrap().clone()
 }
 
+/// The only code that saves the config and announces it. The change reaches memory only after the
+/// save succeeded; a failed save returns `Err` and changes nothing.
+pub(crate) fn commit_config(app: &tauri::AppHandle, f: impl FnOnce(&mut AppConfig)) -> Result<AppConfig, String> {
+    let state = app.state::<AppState>();
+    let new = {
+        let mut cur = state.config.lock().unwrap();
+        let mut next = cur.clone();
+        f(&mut next);
+        config::save(&config_dir(app), &next).map_err(|e| e.to_string())?;
+        *cur = next.clone();
+        next
+    };
+    let _ = app.emit("config-updated", &new);
+    Ok(new)
+}
+
 #[tauri::command]
-fn set_config(app: tauri::AppHandle, state: State<AppState>, cfg: AppConfig) -> Result<AppConfig, String> {
-    let mut cfg = config::from_page(&state.config.lock().unwrap(), cfg);
-    cfg.dock_width = config::clamp_width(cfg.dock_width, primary_monitor_width(&app));
-    config::save(&config_dir(&app), &cfg).map_err(|e| e.to_string())?;
-    *state.config.lock().unwrap() = cfg.clone();
-    Ok(cfg)
+fn set_config(app: tauri::AppHandle, cfg: config::ConfigPatch) -> Result<AppConfig, String> {
+    commit_config(&app, |c| *c = config::apply_patch(c, cfg))
+}
+
+/// The agent used last (the dock opens with it unless a default agent is set).
+#[tauri::command]
+fn set_last_agent(app: tauri::AppHandle, agent: config::AgentKind) -> Result<AppConfig, String> {
+    commit_config(&app, |c| c.last_agent = agent)
+}
+
+/// The model and thinking level chosen for an agent.
+#[tauri::command]
+fn set_agent_choice(app: tauri::AppHandle, agent: config::AgentKind, model: String, effort: Option<String>) -> Result<AppConfig, String> {
+    commit_config(&app, |c| {
+        c.choices.insert(agent, config::Choice { model, effort });
+    })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -127,7 +149,7 @@ pub fn run() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::quit_app])
+        .invoke_handler(tauri::generate_handler![get_config, set_config, set_last_agent, set_agent_choice, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::quit_app])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
