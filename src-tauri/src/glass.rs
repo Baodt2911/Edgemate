@@ -111,9 +111,47 @@ fn gsettings(schema: &str, key: &str) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+const BACKGROUND_SCHEMAS: [&str; 2] = ["org.cinnamon.desktop.background", "org.gnome.desktop.background"];
+
+/// The background schemas to watch: only those installed (creating GSettings for a missing schema aborts).
+pub fn watch_schemas(installed: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    BACKGROUND_SCHEMAS.into_iter().filter(|s| installed(s)).collect()
+}
+
+/// Keys whose change means the glass must be rebuilt.
+pub fn is_wallpaper_key(key: &str) -> bool {
+    key.starts_with("picture-uri") || key == "picture-options"
+}
+
+/// Emit `wallpaper-changed` as soon as the desktop wallpaper changes (no polling).
+/// Must run on the main thread (GLib main loop); the watchers live as long as the app.
+#[cfg(target_os = "linux")]
+pub fn watch_wallpaper(app: &tauri::AppHandle) {
+    use gtk::gio::{self, prelude::*};
+    use tauri::Emitter;
+    let Some(src) = gio::SettingsSchemaSource::default() else { return };
+    for name in watch_schemas(|s| src.lookup(s, true).is_some()) {
+        let Some(schema) = src.lookup(name, true) else { continue };
+        let settings = gio::Settings::new(name);
+        let app = app.clone();
+        settings.connect_changed(None, move |_, key| {
+            if is_wallpaper_key(key) {
+                let _ = app.emit("wallpaper-changed", ());
+            }
+        });
+        // GSettings only reports changes of keys that were read once after connecting.
+        for key in ["picture-uri", "picture-uri-dark", "picture-options"] {
+            if schema.has_key(key) {
+                let _ = settings.value(key);
+            }
+        }
+        std::mem::forget(settings);
+    }
+}
+
 /// Current wallpaper URI and fit mode (Cinnamon, then GNOME).
 pub fn current_wallpaper() -> Option<(String, FitMode)> {
-    for schema in ["org.cinnamon.desktop.background", "org.gnome.desktop.background"] {
+    for schema in BACKGROUND_SCHEMAS {
         if let (Some(uri), Some(opt)) = (gsettings(schema, "picture-uri"), gsettings(schema, "picture-options")) {
             let uri = uri.trim_matches('\'').to_string();
             if !uri.is_empty() {
@@ -241,5 +279,22 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         let r = build_from("file:///definitely/missing.png", FitMode::Zoom, Rect { x: 1500, y: 0, w: 420, h: 1040 }, (1920, 1080), out.path());
         assert!(r.is_none());
+    }
+
+    #[test]
+    fn watches_only_installed_background_schemas() {
+        let only_gnome = |s: &str| s == "org.gnome.desktop.background";
+        assert_eq!(watch_schemas(only_gnome), vec!["org.gnome.desktop.background"]);
+        assert_eq!(watch_schemas(|_| true).len(), 2);
+        assert!(watch_schemas(|_| false).is_empty());
+    }
+
+    #[test]
+    fn only_wallpaper_keys_trigger_a_refresh() {
+        assert!(is_wallpaper_key("picture-uri"));
+        assert!(is_wallpaper_key("picture-uri-dark"));
+        assert!(is_wallpaper_key("picture-options"));
+        assert!(!is_wallpaper_key("primary-color"));
+        assert!(!is_wallpaper_key("slideshow-delay"));
     }
 }

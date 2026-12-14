@@ -32,12 +32,13 @@
   });
 
   function showToast(msg: string, ms = 6000) { toast = msg; setTimeout(() => (toast = null), ms); }
-  // Refresh the glass on show and every 20 s while open (wallpaper may change); ignore stale results.
+  // Refresh the glass on show and whenever the desktop wallpaper changes; ignore stale results.
+  // A wallpaper change while hidden keeps the old glass (the next show rebuilds it).
   let glassReq = 0;
-  async function refreshGlass() {
+  async function refreshGlass(keepOnFail = false) {
     const id = ++glassReq;
     const v = await api.glassBackground().catch(() => null);
-    if (id === glassReq) bg = v;
+    if (id === glassReq && (v || !keepOnFail)) bg = v;
   }
 
   onMount(() => {
@@ -46,6 +47,7 @@
     // Kept until dismissed: the dock may first be opened from the tray long after startup.
     api.hotkeyError().then((m) => { if (m) hotkeyWarn = m; }).catch(() => {});
     un.push(api.onDockShown(() => { refreshGlass(); composer?.focus(); }));
+    un.push(api.onWallpaperChanged(() => refreshGlass(true)));
     un.push(api.onAgentEvent(enqueue));
     un.push(api.onOpenSettings(() => openSettings()));
     un.push(api.onHotkeyError((m) => (hotkeyWarn = m)));
@@ -58,8 +60,7 @@
     // Clicking into the dock must give it the keyboard (the WM will not do it for a dock window).
     const grabFocus = () => { if (!document.hasFocus()) api.focusDock().catch(() => {}); };
     window.addEventListener("pointerdown", grabFocus, true);
-    const glassTimer = setInterval(() => { if (document.visibilityState === "visible") refreshGlass(); }, 20000);
-    return () => { clearInterval(glassTimer); window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
+    return () => { window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
   });
 
   function newChat() {

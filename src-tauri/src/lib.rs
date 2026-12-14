@@ -48,6 +48,8 @@ pub fn run() {
             if let Some(w) = app.get_webview_window(shell::DOCK) {
                 dock::prepare(&w);
             }
+            #[cfg(target_os = "linux")]
+            glass::watch_wallpaper(app.handle());
             app.manage(shell::HotkeyStatus::default());
             shell::setup_tray(app.handle(), &cfg)?;
             let _ = shell::register_hotkey(app.handle(), &cfg.hotkey_toggle);

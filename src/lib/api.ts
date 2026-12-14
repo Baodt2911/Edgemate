@@ -25,6 +25,7 @@ export const quitApp = () => invoke<void>("quit_app");
 export const onAgentEvent = (f: (ev: import("./chatStore").AgentEvent) => void): Promise<UnlistenFn> =>
   listen<import("./chatStore").AgentEvent>("agent-event", (e) => f(e.payload));
 
+export const onWallpaperChanged = (f: () => void): Promise<UnlistenFn> => listen("wallpaper-changed", () => f());
 export const onDockShown = (f: () => void): Promise<UnlistenFn> => listen("dock-shown", () => f());
 export const onOpenSettings = (f: () => void): Promise<UnlistenFn> => listen("open-settings", () => f());
 export const onHotkeyError = (f: (message: string) => void): Promise<UnlistenFn> =>
