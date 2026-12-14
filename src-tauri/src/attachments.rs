@@ -75,6 +75,15 @@ pub async fn paste_image(app: tauri::AppHandle) -> Result<Option<Dropped>, Strin
     use base64::Engine;
     use tauri::Manager;
     let dir = app.path().app_data_dir().map_err(|_| "write_failed".to_string())?;
+    // Fast path: the clipboard usually already holds an encoded file (screenshots are PNG); take
+    // its bytes as they are instead of decoding to pixels and encoding again.
+    if let Some((bytes, mime)) = clipboard_file(&app).await {
+        if bytes.len() <= MAX_BYTES {
+            let path = store(&dir, &bytes, mime).map_err(String::from)?;
+            let url = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
+            return Ok(Some(Dropped { path: Some(path.display().to_string()), url: Some(url), error: None }));
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let Ok(mut cb) = arboard::Clipboard::new() else { return Ok(None) };
         let Ok(img) = cb.get_image() else { return Ok(None) };
@@ -88,6 +97,33 @@ pub async fn paste_image(app: tauri::AppHandle) -> Result<Option<Dropped>, Strin
     })
     .await
     .map_err(|_| "write_failed".to_string())?
+}
+
+/// The clipboard's image as an already-encoded file, if it offers one (GTK, main thread).
+#[cfg(target_os = "linux")]
+async fn clipboard_file(app: &tauri::AppHandle) -> Option<(Vec<u8>, &'static str)> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let cb = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+        let mut found = None;
+        for mime in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
+            if let Some(data) = cb.wait_for_contents(&gtk::gdk::Atom::intern(mime)) {
+                let bytes = data.data();
+                if !bytes.is_empty() {
+                    found = Some((bytes, mime));
+                    break;
+                }
+            }
+        }
+        let _ = tx.send(found);
+    })
+    .ok()?;
+    tokio::time::timeout(std::time::Duration::from_secs(3), rx).await.ok()?.ok()?
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn clipboard_file(_app: &tauri::AppHandle) -> Option<(Vec<u8>, &'static str)> {
+    None
 }
 
 /// What the dock receives for each dropped file: the saved path and a data URL to show, or why not.
