@@ -8,7 +8,10 @@ button{font:inherit;color:inherit}
 ::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.32);border:2px solid transparent;background-clip:padding-box}
 .dock{position:fixed;inset:0;display:flex;flex-direction:column;background:#16171c;background-size:cover;border-left:1px solid var(--edge)}
 .dock::before{content:"";position:absolute;inset:0;background:rgba(16,19,24,.46);pointer-events:none}
-.dock>*{position:relative}
+.dock>*{position:relative;transition:opacity .2s ease-out,transform .26s cubic-bezier(.2,.8,.2,1)}
+/* Light entrance: while hidden the content waits 14px to the right, then slides and fades in on show. */
+.dock.away>*{opacity:0;transform:translateX(14px);transition:none}
+@media (prefers-reduced-motion:reduce){.dock>*{transform:none!important}}
 .head{display:flex;align-items:center;gap:4px;padding:10px 10px 10px 14px}
 .ctitle{flex:1;min-width:0;font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ib{border:0;background:transparent;color:var(--mut);width:34px;height:34px;border-radius:10px;cursor:pointer;display:grid;place-items:center;transition:background .15s,color .15s,transform .12s}

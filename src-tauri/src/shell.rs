@@ -81,6 +81,8 @@ fn hide_now(app: &AppHandle) {
     let Some(win) = app.get_webview_window(DOCK) else { return };
     crate::dock::before_hide(app, &win);
     let _ = win.hide();
+    // The page parks its content off to the side so the next show can slide it in.
+    let _ = app.emit("dock-hidden", ());
 }
 
 /// Give the dock keyboard focus (called when the user clicks into it: Muffin does not focus

@@ -23,6 +23,8 @@
   let turnId: number | null = null;
   // Until every listener is registered a reply could be missed, so sending waits for it.
   let ready = $state(false);
+  // Content waits off to the side while hidden and slides in on show.
+  let away = $state(true);
   let chatEl: HTMLDivElement;
 
   // Plan 1 runs only agy; other agents arrive with plan 2.
@@ -39,7 +41,7 @@
 
   function showToast(msg: string, ms = 6000) { toast = msg; setTimeout(() => (toast = null), ms); }
   const glass = createGlass(api.glassBackground, (v) => (bg = v), api.dockVisible);
-  const onShown = () => { glass.refresh(); composer?.focus(); };
+  const onShown = () => { away = false; glass.refresh(); composer?.focus(); };
 
   onMount(() => {
     const un: Promise<() => void>[] = [];
@@ -47,6 +49,7 @@
     // Kept until dismissed: the dock may first be opened from the tray long after startup.
     api.hotkeyError().then((m) => { if (m) hotkeyWarn = m; }).catch(() => {});
     un.push(api.onDockShown(onShown));
+    un.push(api.onDockHidden(() => (away = true)));
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(enqueue));
     un.push(api.onOpenSettings(() => openSettings()));
@@ -101,7 +104,7 @@
   }
 </script>
 
-<div class="dock" style={bg ? `background-image:url(${bg})` : ""}>
+<div class="dock" class:away style={bg ? `background-image:url(${bg})` : ""}>
   <div class="head">
     <div class="ctitle">{chat.messages[0]?.text.slice(0, 42) ?? t("newChat", lang)}</div>
     <button class="ib" type="button" title={canStartNewChat(chat) ? t("newChat", lang) : t("newChatBlocked", lang)} aria-label={t("newChat", lang)} disabled={!canStartNewChat(chat)} onclick={newChat}>
