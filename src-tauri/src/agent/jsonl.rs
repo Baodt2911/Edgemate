@@ -9,12 +9,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
+use super::process::{self, Pipe, SpawnSpec, TreeHandle};
 use tokio::sync::{mpsc, watch};
 
 pub struct Child {
     out: Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>,
     pid: Option<u32>,
+    tree: TreeHandle,
     closed: Arc<AtomicBool>,
     exited: watch::Receiver<bool>,
     skipped: Arc<AtomicUsize>,
@@ -25,29 +26,29 @@ impl Child {
     /// ends when its stdout closes. Lines that are not JSON (or not UTF-8) are skipped. Stderr is
     /// discarded.
     pub async fn spawn(program: &Path, args: &[String], envs: &[(String, String)], cwd: &Path) -> io::Result<(Child, mpsc::UnboundedReceiver<Value>)> {
-        let mut cmd = Command::new(program);
-        cmd.args(args)
-            .envs(envs.iter().map(|(k, v)| (k, v)))
-            .current_dir(cwd)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        #[cfg(unix)]
-        cmd.process_group(0);
-        let mut child = cmd.spawn()?;
+        let mut child = process::spawn(SpawnSpec {
+            program: program.to_path_buf(),
+            args: args.to_vec(),
+            envs: envs.to_vec(),
+            cwd: Some(cwd.to_path_buf()),
+            stdin: Pipe::Piped,
+            stdout: Pipe::Piped,
+            stderr: Pipe::Null,
+        })?;
         let mut stdin = child.stdin.take().ok_or_else(|| io::Error::other("no stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| io::Error::other("no stdout"))?;
         let pid = child.id();
+        let tree = child.tree();
 
         // Writer: queued lines, written in order; ends (closing stdin) when the queue is dropped.
         // A failed write means the child no longer reads us: it is ended, so nothing waits for a
         // reply to a message that never arrived.
         let (wtx, mut wrx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let wtree = tree.clone();
         tokio::spawn(async move {
             while let Some(buf) = wrx.recv().await {
                 if stdin.write_all(&buf).await.is_err() || stdin.flush().await.is_err() {
-                    kill_group(pid);
+                    wtree.kill();
                     break;
                 }
             }
@@ -55,9 +56,10 @@ impl Child {
 
         // Waiter: when the leader exits, take its whole group down with it.
         let (etx, erx) = watch::channel(false);
+        let ktree = tree.clone();
         tokio::spawn(async move {
             let _ = child.wait().await;
-            kill_group(pid);
+            ktree.kill();
             let _ = etx.send(true);
         });
 
@@ -105,7 +107,7 @@ impl Child {
             }
             c2.store(true, SeqCst);
         });
-        Ok((Child { out: Mutex::new(Some(wtx)), pid, closed, exited: erx, skipped }, rx))
+        Ok((Child { out: Mutex::new(Some(wtx)), pid, tree, closed, exited: erx, skipped }, rx))
     }
 
     /// Queue one value as a line (never waits for the child to read it).
@@ -143,7 +145,7 @@ impl Child {
     /// Kill the whole process group and wait until the leader is gone.
     pub async fn kill_and_wait(&self) {
         if !self.exited() {
-            kill_group(self.pid);
+            self.tree.kill();
         }
         let mut rx = self.exited.clone();
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), rx.wait_for(|e| *e)).await;
@@ -154,7 +156,7 @@ impl Drop for Child {
     fn drop(&mut self) {
         // After the leader is reaped the waiter already signalled the group; its id may be reused.
         if !self.exited() {
-            kill_group(self.pid);
+            self.tree.kill();
         }
     }
 }
@@ -188,16 +190,4 @@ async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(r: &mut R, buf: &mut Vec<
             Ok(_) => {}
         }
     }
-}
-
-pub(crate) fn kill_group(pid: Option<u32>) {
-    #[cfg(unix)]
-    if let Some(p) = pid {
-        // The child leads its own group (process_group(0)): take its helpers down with it.
-        unsafe {
-            libc::kill(-(p as i32), libc::SIGKILL);
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = pid;
 }

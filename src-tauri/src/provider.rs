@@ -157,11 +157,11 @@ pub enum OneShotResult {
 }
 
 /// Kills the command's whole process group when dropped.
-struct Group(Option<u32>);
+struct Group(crate::agent::process::TreeHandle);
 
 impl Drop for Group {
     fn drop(&mut self) {
-        crate::agent::jsonl::kill_group(self.0);
+        self.0.kill();
     }
 }
 
@@ -177,17 +177,19 @@ pub async fn run_oneshot(spec: &LaunchSpec, timeout: Duration, want_stdout: bool
 /// wait until it is really gone.
 pub async fn run_oneshot_in(spec: &LaunchSpec, timeout: Duration, want_stdout: bool, live: Option<&Mutex<HashSet<u32>>>) -> OneShotResult {
     let Ok((program, args)) = resolve(spec) else { return OneShotResult::NotFound };
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args)
-        .envs(spec.envs.iter().map(|(k, v)| (k, v)))
-        .stdin(std::process::Stdio::null())
-        .stdout(if want_stdout { std::process::Stdio::piped() } else { std::process::Stdio::null() })
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    cmd.process_group(0);
-    let Ok(mut child) = cmd.spawn() else { return OneShotResult::Failed };
-    let _group = Group(child.id());
+    use crate::agent::process::{self, Pipe, SpawnSpec};
+    let Ok(mut child) = process::spawn(SpawnSpec {
+        program,
+        args,
+        envs: spec.envs.clone(),
+        cwd: None,
+        stdin: Pipe::Null,
+        stdout: if want_stdout { Pipe::Piped } else { Pipe::Null },
+        stderr: Pipe::Null,
+    }) else {
+        return OneShotResult::Failed;
+    };
+    let _group = Group(child.tree());
     if let (Some(l), Some(pid)) = (live, child.id()) {
         l.lock().unwrap().insert(pid);
     }

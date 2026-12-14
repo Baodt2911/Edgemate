@@ -482,6 +482,12 @@ impl ClaudeBackend {
     /// `initialize` when it does not know the session: that is `ResumeFailed`.
     pub async fn spawn_with(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, first: &Prompt, resume: Option<String>, telemetry: super::telemetry::TelemetryTx) -> Result<ClaudeBackend, StartError> {
         let mut spec = spec;
+        // Values reach a command line (a `.cmd` shim on Windows): only plain ids pass, checked
+        // before anything is resolved or started.
+        let unsafe_value = resume.iter().chain(first.model.iter()).chain(first.effort.iter()).any(|v| !super::process::safe_arg(v));
+        if unsafe_value {
+            return Err(START_FAILED);
+        }
         if let Some(id) = &resume {
             spec.args.extend(["--resume".to_string(), id.clone()]);
         }
@@ -576,5 +582,17 @@ mod tests {
         assert_eq!(CONTEXT_TIMEOUT, Duration::from_secs(5));
         assert!(!p.expired(t0 + Duration::from_millis(4999)));
         assert!(p.expired(t0 + Duration::from_secs(5)));
+    }
+
+    #[tokio::test]
+    async fn claude_rejects_unsafe_values_without_spawning() {
+        let spec = || LaunchSpec { kind: crate::config::AgentKind::Claude, program: "/nonexistent/edgemate-no-such-claude".into(), args: vec![], envs: vec![] };
+        let cases: [(Option<&str>, Option<&str>, Option<&str>); 4] = [(Some("x&calc"), None, None), (None, Some("%PATH%"), None), (None, None, Some("-x")), (Some(&"a".repeat(129)), None, None)];
+        for (model, effort, resume) in cases {
+            let (_c, cancel) = oneshot::channel();
+            let first = Prompt { model: model.map(String::from), effort: effort.map(String::from), ..Prompt::text("hi") };
+            let r = ClaudeBackend::spawn_with(spec(), "c".into(), std::env::temp_dir(), SpawnOpts::default(), cancel, &first, resume.map(String::from), super::super::telemetry::discard()).await;
+            assert!(matches!(r, Err(StartError::Failed(ErrorCode::StartFailed))), "{model:?} {effort:?} {resume:?}");
+        }
     }
 }
