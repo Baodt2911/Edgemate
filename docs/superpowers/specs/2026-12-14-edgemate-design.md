@@ -33,11 +33,11 @@ Mã nguồn mở (MIT), cài được trên Linux, Windows, macOS; mỗi ngườ
 - **Gợi ý khi gõ `/` `$` `@`** trong ô nhập: `/` = lệnh/skill/plugin agent báo (Claude: `slash_commands` trong message init; agy: ACP `available_commands_update`; Codex: không có lệnh / qua app-server) + lệnh riêng của Edgemate (/new, /model, /clear); `$` = skill của Codex (skills list/`skills/changed`); `@` = file trong thư mục làm việc (Codex `fuzzyFileSearch`, còn lại Edgemate tự tìm, gửi dạng đường dẫn hoặc ACP `resource_link`). Skill, plugin, MCP, hook, CLAUDE.md/AGENTS.md do CLI tự nạp từ cấu hình của người dùng. Lệnh chỉ dành cho terminal (/login, /config…) không có; Edgemate thay bằng giao diện riêng.
 - **Dán / kéo-thả ảnh** vào ô nhập: ảnh hiện thành thumbnail phía trên ô (rê chuột để bỏ), gửi kèm câu hỏi và hiện trong tin nhắn đã gửi. Gửi qua kênh chính chủ: Claude khối image trong stream-json, Codex `localImage` trong UserInput của app-server, ACP khối image (khi agent báo hỗ trợ ảnh trong promptCapabilities; không hỗ trợ thì báo rõ).
 - **Thanh cuộn** mảnh, trong suốt, bo tròn, sáng hơn khi rê chuột; áp dụng cho khung chat, danh sách, popup.
-- **Icon agent** dạng trong suốt, không nền (logo OpenAI đảo sang trắng trên nền tối).
+- **Icon agent** dạng trong suốt, không nền (logo OpenAI đảo sang trắng trên nền tối; Antigravity dùng logo chữ A chính chủ, không phải logo Gemini).
 - **Cài đặt chia tab**: Chung · Provider · Phím tắt.
 - **Đổi phím tắt** trong Cài đặt: bấm vào ô phím rồi nhấn tổ hợp mới (mở/ẩn khung chat, hội thoại mới, đổi model).
 - **Ngôn ngữ giao diện**: Tiếng Việt và English, đổi trong Cài đặt (mặc định theo ngôn ngữ hệ thống).
-- Icon agent dùng logo thật: Claude (Simple Icons), OpenAI, Gemini. Chip model ở ô nhập chỉ hiện tên model, không icon.
+- Icon agent dùng logo thật: Claude (Simple Icons), OpenAI, Antigravity (icon chính chủ của app Antigravity). Chip model ở ô nhập chỉ hiện tên model, không icon.
 - Giao diện kính mờ (frosted glass) trên nền desktop; độ trong suốt chỉnh được trong Cài đặt.
 - Thư mục làm việc **tuỳ chọn**: mặc định là một thư mục riêng của Edgemate; người dùng có thể chọn thư mục khác cho từng hội thoại.
 - **Không giới hạn quyền**: agent được đọc/sửa file, chạy lệnh, tra web mà không hỏi duyệt
