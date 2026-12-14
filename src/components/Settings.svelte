@@ -64,6 +64,11 @@
   function refresh(a: AgentKind) {
     api.refreshProvider(a).then(onprovider).catch(() => {});
   }
+  /** The tab shows what the CLIs say now: every agent is read when it opens. */
+  function openProvider() {
+    tab = "provider";
+    for (const a of AGENTS) refresh(a.kind);
+  }
   async function signOut(a: AgentKind) {
     confirming = null;
     await api.logout(a).catch((e) => ontoast(t(String(e).includes("busy") ? "err_busy" : "signOutFailed", lang)));
@@ -79,7 +84,7 @@
   </div>
   <div class="stabs" role="tablist">
     <button type="button" role="tab" class:on={tab === "general"} aria-selected={tab === "general"} onclick={() => (tab = "general")}>{t("tabGeneral", lang)}</button>
-    <button type="button" role="tab" class:on={tab === "provider"} aria-selected={tab === "provider"} onclick={() => (tab = "provider")}>{t("tabProvider", lang)}</button>
+    <button type="button" role="tab" class:on={tab === "provider"} aria-selected={tab === "provider"} onclick={openProvider}>{t("tabProvider", lang)}</button>
     <button type="button" role="tab" class:on={tab === "shortcuts"} aria-selected={tab === "shortcuts"} onclick={() => (tab = "shortcuts")}>{t("tabShortcuts", lang)}</button>
   </div>
   <div class="sbody">

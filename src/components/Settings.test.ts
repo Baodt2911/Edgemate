@@ -39,6 +39,7 @@ const flush = async () => { for (let i = 0; i < 3; i++) { await tick(); await Pr
 beforeEach(() => {
   Object.values(api).forEach((f) => f.mockReset());
   api.setConfig.mockImplementation(async (p: Partial<AppConfig>) => ({ ...(props.cfg as AppConfig), ...p }));
+  api.refreshProvider.mockImplementation(async (a: string) => prov(a as never));
 });
 afterEach(() => { if (app) unmount(app); app = null; document.body.innerHTML = ""; });
 
@@ -191,6 +192,18 @@ describe("Settings provider tab", () => {
     flushSync();
     expect(document.body.querySelector(".pconfirm")).toBeNull();
     expect(api.logout).not.toHaveBeenCalled();
+  });
+  it("opening_the_provider_tab_reads_every_agent_and_other_tabs_do_not", async () => {
+    api.refreshProvider.mockImplementation(async (a: string) => prov(a as never));
+    render();
+    tab("Phím tắt");
+    tab("Chung");
+    await flush();
+    expect(api.refreshProvider).not.toHaveBeenCalled();
+    tab("Provider");
+    await flush();
+    expect(api.refreshProvider.mock.calls.map((c: unknown[]) => c[0]).sort()).toEqual(["agy", "claude", "codex"]);
+    expect(props.onprovider).toHaveBeenCalledTimes(3);
   });
   it("refresh_button_calls_refresh_provider", async () => {
     api.refreshProvider.mockResolvedValue(prov("claude"));
