@@ -2,10 +2,10 @@
   import { tick } from "svelte";
   import { t, type Lang, type MsgKey } from "$lib/i18n";
   import { composerHeight } from "$lib/composerSize";
-  import { checkImage, insertImage, markTokens, removeImage, syncTokens, MAX_IMAGES, type Att } from "$lib/attachments";
+  import { checkImage, fill, removeImage, reserve, syncTokens, MAX_IMAGES, type Att } from "$lib/attachments";
   import * as api from "$lib/api";
   import { acceptAt, edgemateCommands, rank, trigger, type Trigger } from "$lib/autocomplete";
-  import { createSerial, submitDraft } from "$lib/draft";
+  import { submitDraft } from "$lib/draft";
   import Suggest, { type SuggestItem } from "./Suggest.svelte";
 
   let { dragging = false, lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal }: {
@@ -24,6 +24,8 @@
   let acHead = $state("");
   let acEmpty = $state("");
   let fileReq = 0;
+  /** Which @ search the shown file items answer (trigger place and query): a pick needs the same. */
+  let acFor = "";
   let fileTimer: ReturnType<typeof setTimeout> | undefined;
 
   function closeAc() { trig = null; acItems = []; fileReq++; clearTimeout(fileTimer); }
@@ -34,6 +36,8 @@
     const caret = ta?.selectionStart ?? text.length;
     const tr = trigger(text, caret);
     if (!tr) return closeAc();
+    // Items of another trigger (or an older @ query) must never stay pickable.
+    if (!trig || trig.char !== tr.char || trig.start !== tr.start || tr.char === "@") acItems = [];
     trig = tr;
     acSel = 0;
     acEmpty = t("acNone", lang);
@@ -60,6 +64,7 @@
       fileTimer = setTimeout(async () => {
         const hits = cwd ? await api.searchFiles(cwd, q).catch(() => []) : [];
         if (id !== fileReq || !trig) return;
+        acFor = "@" + tr.start + ":" + q;
         acItems = hits.map((h) => ({ name: h.path, label: "@" + h.path + (h.dir ? "/" : ""), insert: "@" + h.path + (h.dir ? "/" : "") }));
       }, 120);
     }
@@ -71,7 +76,8 @@
     const caret = ta?.selectionStart ?? text.length;
     // The caret may have moved since the list was drawn: act only on the trigger under it now.
     const now = trigger(text, caret);
-    if (!now || now.char !== trig.char) { closeAc(); return; }
+    if (!now || now.char !== trig.char || now.start !== trig.start) { closeAc(); return; }
+    if (now.char === "@" && "@" + now.start + ":" + now.query !== acFor) { closeAc(); return; }
     if (it.local) {
       text = text.slice(0, now.start) + text.slice(caret);
       closeAc();
@@ -86,6 +92,13 @@
     atts = s.atts;
     caretTo(r.caret);
   }
+
+  /** The chip's model name may shrink; its level (after the last " · ") always stays visible. */
+  const chipParts = $derived.by(() => {
+    const s = chip || agentName;
+    const i = s.lastIndexOf(" · ");
+    return i < 0 ? { nm: s, lv: "" } : { nm: s.slice(0, i), lv: s.slice(i) };
+  });
 
   let text = $state("");
   let atts = $state<Att[]>([]);
@@ -111,7 +124,7 @@
 
   export function focus() { ta?.focus(); }
   /** Put a draft back (a rejected send, or a new chat that keeps what was typed). */
-  export function setDraft(v: string, images: Att[] = []) { text = markTokens(v, images.length); atts = images; ta?.focus(); }
+  export function setDraft(v: string, images: Att[] = []) { text = v; atts = images; ta?.focus(); }
   export function draft(): { text: string; atts: Att[] } { return { text, atts }; }
 
   async function caretTo(pos: number) {
@@ -129,49 +142,63 @@
     });
   }
 
-  // Image saves run one at a time, in paste order; sending waits until they are done.
-  const saves = createSerial();
+  // An image being read (a paste or a drop) holds a place in the text from the moment of the
+  // gesture, and its share of the 10 images. Sending waits until every place is filled.
+  let nextPlace = 1;
+  const held = new Map<number, number>(); // place id -> images it may take
   let saving = $state(0);
 
-  async function addOne(f: File) {
-    if (atts.length >= MAX_IMAGES) { onerror("tooManyImages"); return; }
-    const bad = checkImage(f.type, f.size);
-    if (bad) { onerror(bad === "too_large" ? "imageTooLarge" : "imageUnsupported"); return; }
-    let url: string, path: string;
-    try {
-      url = await readDataUrl(f);
-      path = await api.saveAttachment(url.slice(url.indexOf(",") + 1), f.type);
-    } catch {
-      onerror("imageUnsupported");
-      return;
-    }
-    const caret = ta?.selectionStart ?? text.length;
-    const r = insertImage(text, caret, atts, { id: crypto.randomUUID(), path, url });
+  /** Keep a place at the caret for up to `want` images; null when the draft is full. */
+  function hold(want: number): { id: number; n: number } | null {
+    let used = atts.length;
+    for (const n of held.values()) used += n;
+    const n = Math.min(want, MAX_IMAGES - used);
+    if (n <= 0) { onerror("tooManyImages"); return null; }
+    const id = nextPlace++;
+    held.set(id, n);
+    saving = held.size;
+    const r = reserve(text, ta?.selectionStart ?? text.length, id);
     text = r.text;
-    atts = r.atts;
-    await caretTo(r.caret);
+    caretTo(r.caret);
+    return { id, n };
   }
 
-  /** Images the OS dropped on the dock (saved by Rust already). */
-  export function addDropped(files: api.DroppedFile[]) {
-    for (const f of files) {
-      saving++;
-      saves(async () => {
-        if (f.error || !f.path || !f.url) { onerror(f.error === "too_large" ? "imageTooLarge" : "imageUnsupported"); return; }
-        if (atts.length >= MAX_IMAGES) { onerror("tooManyImages"); return; }
-        const caret = ta?.selectionStart ?? text.length;
-        const r = insertImage(text, caret, atts, { id: crypto.randomUUID(), path: f.path, url: f.url });
-        text = r.text;
-        atts = r.atts;
-        await caretTo(r.caret);
-      }).finally(() => saving--);
-    }
+  /** Put what was read in its place (not if the user deleted the place), keeping the caret. */
+  function place(id: number, files: api.DroppedFile[]) {
+    held.delete(id);
+    saving = held.size;
+    const bad = files.find((f) => f.error || !f.path || !f.url);
+    if (bad) onerror(bad.error === "too_large" ? "imageTooLarge" : "imageUnsupported");
+    const ok = files.filter((f) => !f.error && f.path && f.url).map((f) => ({ id: crypto.randomUUID(), path: f.path!, url: f.url! }));
+    const caret = ta?.selectionStart ?? text.length;
+    const r = fill(text, atts, id, ok);
+    if (!r) return;
+    text = r.text;
+    atts = r.atts;
+    if (document.activeElement === ta) caretTo(caret > r.at ? Math.max(r.at, caret + r.delta) : caret);
+  }
+  const failed: api.DroppedFile = { path: null, url: null, error: "unsupported" };
+
+  /** Files dropped on the window, announced by Rust before anything is copied. */
+  export function dropStarted(dropId: number, count: number) {
+    const h = hold(count);
+    if (!h) { api.importDrop(dropId, 0).catch(() => {}); return; }
+    api.importDrop(dropId, h.n).then((r) => {
+      place(h.id, r.files);
+      if (r.overflow > 0) onerror("tooManyImages");
+    }, () => place(h.id, [failed]));
   }
 
   function addFiles(files: File[]) {
     for (const f of files) {
-      saving++;
-      saves(() => addOne(f)).finally(() => saving--);
+      const bad = checkImage(f.type, f.size);
+      if (bad) { onerror(bad === "too_large" ? "imageTooLarge" : "imageUnsupported"); continue; }
+      const h = hold(1);
+      if (!h) return;
+      readDataUrl(f)
+        .then(async (url): Promise<api.DroppedFile> => ({ path: await api.saveAttachment(url.slice(url.indexOf(",") + 1), f.type), url, error: null }))
+        .catch(() => failed)
+        .then((r) => place(h.id, [r]));
     }
   }
 
@@ -185,7 +212,9 @@
     if (images.length) { e.preventDefault(); addFiles(images); return; }
     if (dt && dt.getData("text/plain")) return; // ordinary text paste
     e.preventDefault();
-    api.pasteImage().then((r) => { if (r) addDropped([r]); }).catch(() => onerror("imageUnsupported"));
+    const h = hold(1);
+    if (!h) return;
+    api.pasteImage().then((r) => place(h.id, r ? [r] : []), () => place(h.id, [failed]));
   }
   function drop(e: DragEvent) {
     const files = [...(e.dataTransfer?.files ?? [])];
@@ -258,7 +287,7 @@
   {/if}
   <textarea bind:this={ta} bind:value={text} rows="2" placeholder={t("askPlaceholderImages", lang)} onkeydown={key} onkeyup={keyup} onpaste={paste} oninput={input} onclick={updateAc} onblur={() => setTimeout(closeAc, 120)}></textarea>
   <div class="crow">
-    <button class="chipbtn" type="button" title={t("chipTitle", lang)} disabled={chipLocked} onclick={(e) => { e.stopPropagation(); onchip(); }}>{chip || agentName}<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+    <button class="chipbtn" type="button" title={(chip || agentName) + "\n" + t("chipTitle", lang)} disabled={chipLocked} onclick={(e) => { e.stopPropagation(); onchip(); }}><span class="nm">{chipParts.nm}</span>{#if chipParts.lv}<span class="lv">{chipParts.lv}</span>{/if}<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
     <button class="chipbtn" type="button" title={folderLocked ? t("folderLocked", lang) : t("chooseFolder", lang)} disabled={folderLocked} onclick={onfolder}>📁 {folderLabel}</button>
     {#if running}
       <button class="send" type="button" aria-label={t("stop", lang)} onclick={onstop}>

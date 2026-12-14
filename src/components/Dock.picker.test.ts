@@ -1,10 +1,24 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { mount, flushSync, tick } from "svelte";
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
+import { mount, unmount, flushSync, tick } from "svelte";
 import catalogs from "./fixtures/catalogs.json";
 
 // The dock against a fake Rust side: first launch (no saved choices), catalogs still loading.
 const handlers: Record<string, (p: unknown) => void> = {};
 let config: Record<string, unknown>;
+/** Replies the test hands out by hand, to choose the order async work ends in. */
+function deferred<T>() {
+  let resolve!: (v: T) => void, reject!: (e: unknown) => void;
+  const promise = new Promise<T>((a, b) => { resolve = a; reject = b; });
+  return { promise, resolve, reject };
+}
+const fake = {
+  pastes: [] as ReturnType<typeof deferred<unknown>>[],
+  drops: new Map<number, ReturnType<typeof deferred<unknown>>>(),
+  sends: [] as ReturnType<typeof deferred<number>>[],
+  importDrop: vi.fn(),
+  sendPrompt: vi.fn(),
+  closeConversation: vi.fn(),
+};
 vi.mock("$lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
   return {
@@ -23,13 +37,25 @@ vi.mock("$lib/api", async () => {
     onAgentEvent: listen("agent"),
     onOpenSettings: listen("settings"),
     onHotkeyError: listen("hotkey"),
-    onFilesDropped: listen("drop"),
+    onFilesDropping: listen("dropping"),
     onDragState: listen("drag"),
-    closeConversation: () => Promise.resolve(),
+    closeConversation: (...a: unknown[]) => { fake.closeConversation(...a); return Promise.resolve(); },
+    pasteImage: () => { const d = deferred<unknown>(); fake.pastes.push(d); return d.promise; },
+    importDrop: (id: number, room: number) => { fake.importDrop(id, room); const d = deferred<unknown>(); fake.drops.set(id, d); return d.promise; },
+    sendPrompt: (...a: unknown[]) => { fake.sendPrompt(...a); const d = deferred<number>(); fake.sends.push(d); return d.promise; },
+    searchFiles: () => new Promise(() => {}),
+    cancelPrompt: () => Promise.resolve(),
   };
 });
 
-// Browser APIs jsdom lacks.
+// Browser APIs jsdom lacks (put back after these tests).
+const saved = { ro: globalThis.ResizeObserver, mm: window.matchMedia, an: Element.prototype.animate, si: Element.prototype.scrollIntoView };
+afterAll(() => {
+  globalThis.ResizeObserver = saved.ro;
+  window.matchMedia = saved.mm;
+  Element.prototype.animate = saved.an;
+  Element.prototype.scrollIntoView = saved.si;
+});
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
 window.matchMedia = ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 Element.prototype.animate = (() => ({ cancel() {}, finished: Promise.resolve() })) as unknown as typeof Element.prototype.animate;
@@ -42,10 +68,25 @@ async function settle() {
   flushSync();
 }
 
+let dock: ReturnType<typeof mount> | null = null;
+afterEach(() => {
+  if (dock) unmount(dock); // its window listeners go with it
+  dock = null;
+  document.body.innerHTML = "";
+});
+beforeEach(() => {
+  for (const k of Object.keys(handlers)) delete handlers[k];
+  fake.pastes = [];
+  fake.drops.clear();
+  fake.sends = [];
+  fake.importDrop.mockClear();
+  fake.sendPrompt.mockClear();
+  fake.closeConversation.mockClear();
+});
+
 async function firstLaunch(agent: string) {
   config = { hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "en", default_agent: "agy", default_cwd: "/w", last_agent: agent, choices: {} };
-  document.body.innerHTML = "";
-  mount(Dock, { target: document.body });
+  dock = mount(Dock, { target: document.body });
   await settle();
   for (const c of catalogs) handlers.catalog(c);
   await settle();
@@ -61,7 +102,6 @@ function openPicker() {
 }
 
 describe("thinking level on first launch", () => {
-  beforeEach(() => { for (const k of Object.keys(handlers)) delete handlers[k]; });
   for (const [agent, model, level] of [["codex", "GPT-6.2-Sol", "medium"], ["agy", "Gemini 4 Neon", "high"], ["claude", "Default (recommended)", "high"]]) {
     it(`${agent}: the chip and the picker show the default level`, async () => {
       await firstLaunch(agent);
@@ -77,5 +117,131 @@ describe("thinking level on first launch", () => {
     astra.click();
     await settle();
     expect(chip()).toBe("GPT-6.3-Astra · low");
+  });
+});
+
+const box = () => document.querySelector("textarea") as HTMLTextAreaElement;
+function type(v: string, caret = v.length) {
+  const ta = box();
+  ta.value = v;
+  ta.setSelectionRange(caret, caret);
+  ta.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+}
+function caret(n: number) { box().setSelectionRange(n, n); }
+function enter() { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); flushSync(); }
+function pasteNative() { box().dispatchEvent(new Event("paste", { bubbles: true, cancelable: true })); flushSync(); }
+const shown = () => [...document.querySelectorAll(".atts .att img")].map((i) => i.getAttribute("src"));
+const file = (n: string) => ({ path: "/d/" + n + ".png", url: "data:" + n, error: null });
+
+describe("images still being read", () => {
+  it("a paste blocks Send until it is read, and lands where it was pasted", async () => {
+    await firstLaunch("codex");
+    type("hello world", 5);
+    pasteNative();
+    enter();
+    expect(fake.sendPrompt).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Images are still being saved");
+    fake.pastes[0].resolve(file("a"));
+    await settle();
+    expect(shown()).toEqual(["data:a"]);
+    enter();
+    await settle();
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+    const [, , text, , opts] = fake.sendPrompt.mock.calls[0] as [string, string, string, string, { images: string[] }];
+    expect(text).toBe("hello[Image #1]  world");
+    expect(opts.images).toEqual(["/d/a.png"]);
+  });
+  it("two drops keep the places they were dropped at, whichever ends first", async () => {
+    await firstLaunch("codex");
+    type("x");
+    handlers.dropping({ id: 1, count: 1 });
+    await settle();
+    caret(0);
+    handlers.dropping({ id: 2, count: 2 });
+    await settle();
+    expect(fake.importDrop.mock.calls).toEqual([[1, 1], [2, 2]]);
+    fake.drops.get(2)!.resolve({ files: [file("b1"), file("b2")], overflow: 0 });
+    await settle();
+    fake.drops.get(1)!.resolve({ files: [file("a")], overflow: 0 });
+    await settle();
+    expect(shown()).toEqual(["data:b1", "data:b2", "data:a"]);
+  });
+  it("a drop takes only the room left, and a full draft takes none", async () => {
+    await firstLaunch("codex");
+    handlers.dropping({ id: 5, count: 15 });
+    await settle();
+    handlers.dropping({ id: 6, count: 1 });
+    await settle();
+    expect(fake.importDrop.mock.calls).toEqual([[5, 10], [6, 0]]);
+    expect(document.body.textContent).toContain("Up to 10 images");
+  });
+  it("an image whose place was deleted is not attached", async () => {
+    await firstLaunch("codex");
+    pasteNative();
+    type("");
+    fake.pastes[0].resolve(file("a"));
+    await settle();
+    expect(shown()).toEqual([]);
+  });
+});
+
+describe("suggestions", () => {
+  it("a command list replaced by a file search cannot be picked", async () => {
+    await firstLaunch("codex");
+    type("/new");
+    await settle();
+    type("@");
+    await Promise.resolve();
+    enter();
+    await settle();
+    expect(fake.closeConversation).not.toHaveBeenCalled();
+  });
+});
+
+describe("refused sends", () => {
+  it("a missing image gives the draft back with its own message", async () => {
+    await firstLaunch("codex");
+    type("hi");
+    enter();
+    fake.sends[0].reject("bad_attachment");
+    await settle();
+    expect(box().value).toBe("hi");
+    expect(document.querySelectorAll(".msg.me").length).toBe(0);
+    expect(document.body.textContent).toContain("could not be found");
+  });
+  it("a late refusal never overwrites what was typed since", async () => {
+    await firstLaunch("codex");
+    type("hi");
+    enter();
+    type("newer");
+    fake.sends[0].reject("busy");
+    await settle();
+    expect(box().value).toBe("newer");
+    expect(document.querySelectorAll(".msg.me").length).toBe(1); // the refused text stays readable
+  });
+});
+
+describe("sent message", () => {
+  it("a typed [Image #1] stays text; only the pasted image shows as a preview", async () => {
+    await firstLaunch("codex");
+    type("[Image #1] ");
+    pasteNative();
+    fake.pastes[0].resolve(file("a"));
+    await settle();
+    enter();
+    await settle();
+    expect(fake.sendPrompt.mock.calls[0][2]).toBe("[Image #1] [Image #1]");
+    expect(document.querySelectorAll(".msg.me .itok").length).toBe(1);
+  });
+});
+
+describe("chip", () => {
+  it("the level has its own part that never shrinks, and the full label is in the title", async () => {
+    await firstLaunch("claude");
+    const btn = document.querySelector(".crow .chipbtn") as HTMLElement;
+    expect(btn.querySelector(".nm")?.textContent).toBe("Default (recommended)");
+    expect(btn.querySelector(".lv")?.textContent).toBe(" · high");
+    expect(btn.title).toContain("Default (recommended) · high");
   });
 });

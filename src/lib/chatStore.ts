@@ -49,10 +49,12 @@ export function userMessage(s: ChatState, text: string, images: string[] = []): 
 }
 
 /** Undo `userMessage` when the send was rejected before reaching the agent. */
-export function revertLastTurn(s: ChatState): ChatState {
+/** Undo a turn the agent never started; keepUser leaves the user's text in the transcript (used
+ *  when it cannot go back to the composer because something newer was typed there). */
+export function revertLastTurn(s: ChatState, keepUser = false): ChatState {
   const msgs = s.messages.slice();
   if (msgs.at(-1)?.role === "assistant" && msgs.at(-1)?.text === "") msgs.pop();
-  if (msgs.at(-1)?.role === "user") msgs.pop();
+  if (!keepUser && msgs.at(-1)?.role === "user") msgs.pop();
   return { ...s, messages: msgs, running: false };
 }
 

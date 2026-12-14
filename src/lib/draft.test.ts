@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { submitDraft, createSerial } from "./draft";
+import { submitDraft, handBack } from "./draft";
 import { token, type Att } from "./attachments";
 
 const att = (id: string): Att => ({ id, path: "/a/" + id, url: "u" + id });
@@ -18,32 +18,19 @@ describe("submitDraft", () => {
     submitDraft("only text", [att("a")], send);
     expect(send).toHaveBeenCalledWith("only text", []);
   });
-  it("the agent gets plain [Image #n] tokens", () => {
+  it("the dock gets the marked text (it makes the plain one for the agent)", () => {
     const send = vi.fn(() => true);
     submitDraft("see " + token(1), [att("a")], send);
-    expect(send).toHaveBeenCalledWith("see [Image #1]", [att("a")]);
+    expect(send).toHaveBeenCalledWith("see " + token(1), [att("a")]);
+  });
+  it("a refused send is handed back only to an empty composer", () => {
+    expect(handBack({ text: "  ", atts: [] })).toBe(true);
+    expect(handBack({ text: "newer", atts: [] })).toBe(false);
+    expect(handBack({ text: "", atts: [att("a")] })).toBe(false);
   });
   it("nothing to send leaves everything as it is", () => {
     const send = vi.fn(() => true);
     expect(submitDraft("   ", [], send)).toEqual({ text: "   ", atts: [] });
     expect(send).not.toHaveBeenCalled();
-  });
-});
-
-describe("createSerial", () => {
-  it("runs jobs one after another even when an earlier one is slower", async () => {
-    const run = createSerial();
-    const order: string[] = [];
-    const slow = run(async () => { await new Promise((r) => setTimeout(r, 30)); order.push("first"); });
-    const fast = run(async () => { order.push("second"); });
-    await Promise.all([slow, fast]);
-    expect(order).toEqual(["first", "second"]);
-  });
-  it("counts pending jobs", async () => {
-    const run = createSerial();
-    const p = run(() => new Promise((r) => setTimeout(r, 10)));
-    expect(run.pending()).toBe(1);
-    await p;
-    expect(run.pending()).toBe(0);
   });
 });

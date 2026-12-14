@@ -55,7 +55,51 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 # Image, PNG and JPEG work (glass blur, pasted images) is ~10x slower unoptimized: optimize
 # dependencies even in dev builds (our own crate stays quick to compile).
-[profile.dev.package."*"]
+# Clipboard images are encoded in dev builds too: a debug PNG encode took over a second.
+# Only the image and compression crates are optimised, so the rest of a dev build stays fast.
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+
+[profile.dev.package.adler2]
+opt-level = 2
+
+[profile.dev.package.crc32fast]
+opt-level = 2
+
+[profile.dev.package."simd-adler32"]
+opt-level = 2
+
+[profile.dev.package."zune-jpeg"]
+opt-level = 2
+
+[profile.dev.package."zune-core"]
+opt-level = 2
+
+[profile.dev.package."image-webp"]
+opt-level = 2
+
+[profile.dev.package.weezl]
+opt-level = 2
+
+[profile.dev.package."byteorder-lite"]
+opt-level = 2
+
+[profile.dev.package.base64]
+opt-level = 2
+
+[profile.dev.package.arboard]
 opt-level = 2
 
 [profile.release]

@@ -72,3 +72,9 @@ test("a user message keeps its images in order", () => {
   const s = userMessage(createChat("c"), "a [Image #1] b [Image #2]", ["u1", "u2"]);
   expect(s.messages[0].images).toEqual(["u1", "u2"]);
 });
+
+test("a refused turn can keep the user's text when it cannot go back to the composer", () => {
+  const s = revertLastTurn(userMessage(createChat("c1"), "hi"), true);
+  expect(s.messages.map((m) => [m.role, m.text])).toEqual([["user", "hi"]]);
+  expect(s.running).toBe(false);
+});

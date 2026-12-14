@@ -107,6 +107,8 @@ button{font:inherit;color:inherit}
 .agico.inv{filter:invert(1)}
 .comp.dragging{outline:2px dashed rgba(255,255,255,.35);outline-offset:-4px;border-radius:16px}
 .chipbtn .chev{width:13px;height:13px;color:var(--mut);flex:none}
+.chipbtn .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.chipbtn .lv{flex:none;white-space:pre}
 /* Suggestions never scroll sideways: long names and descriptions are cut with an ellipsis. */
 .ac{overflow-x:hidden;overflow-y:auto}
 .aci{min-width:0}

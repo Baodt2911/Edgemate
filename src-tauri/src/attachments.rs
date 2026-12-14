@@ -94,14 +94,20 @@ pub async fn paste_image(app: tauri::AppHandle) -> Result<Option<Dropped>, Strin
     use base64::Engine;
     use tauri::Manager;
     let dir = app.path().app_data_dir().map_err(|_| "write_failed".to_string())?;
-    // Fast path: the clipboard usually already holds an encoded file (screenshots are PNG); take
-    // its bytes as they are instead of decoding to pixels and encoding again.
-    if let Some((bytes, mime)) = clipboard_file(&app).await {
-        if bytes.len() <= MAX_BYTES {
+    // The clipboard usually holds an encoded file (screenshots are PNG): take its bytes as they
+    // are. Only when it offers no file at all are raw pixels read and encoded.
+    let clip = clipboard_file(&app).await;
+    match paste_plan(&clip) {
+        Plan::UseFile => {
+            let Clip::Found(bytes, mime) = clip else { return Ok(None) };
             let path = store(&dir, &bytes, mime).map_err(String::from)?;
+            let mime = sniff(&bytes).unwrap_or(mime);
             let url = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
             return Ok(Some(Dropped { path: Some(path.display().to_string()), url: Some(url), error: None }));
         }
+        Plan::TooLarge => return Ok(Some(Dropped { path: None, url: None, error: Some("too_large".into()) })),
+        Plan::Nothing => return Ok(None),
+        Plan::Pixels => {}
     }
     tauri::async_runtime::spawn_blocking(move || {
         let Ok(mut cb) = arboard::Clipboard::new() else { return Ok(None) };
@@ -118,11 +124,40 @@ pub async fn paste_image(app: tauri::AppHandle) -> Result<Option<Dropped>, Strin
     .map_err(|_| "write_failed".to_string())?
 }
 
+/// What the clipboard gave for one paste.
+#[derive(Debug, PartialEq)]
+pub enum Clip {
+    /// An encoded image file (PNG, JPEG, …), as the copying app offered it.
+    Found(Vec<u8>, &'static str),
+    /// The clipboard answered but has no image file (maybe raw pixels).
+    NoImageFile,
+    /// The clipboard did not answer in time: nothing is attached (a second read could see a
+    /// different image if the user copied again meanwhile).
+    Unavailable,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Plan {
+    UseFile,
+    TooLarge,
+    Pixels,
+    Nothing,
+}
+
+pub fn paste_plan(c: &Clip) -> Plan {
+    match c {
+        Clip::Found(b, _) if b.len() <= MAX_BYTES => Plan::UseFile,
+        Clip::Found(..) => Plan::TooLarge,
+        Clip::NoImageFile => Plan::Pixels,
+        Clip::Unavailable => Plan::Nothing,
+    }
+}
+
 /// The clipboard's image as an already-encoded file, if it offers one (GTK, main thread).
 #[cfg(target_os = "linux")]
-async fn clipboard_file(app: &tauri::AppHandle) -> Option<(Vec<u8>, &'static str)> {
+async fn clipboard_file(app: &tauri::AppHandle) -> Clip {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.run_on_main_thread(move || {
+    if app.run_on_main_thread(move || {
         let cb = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
         let mut found = None;
         for mime in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
@@ -134,15 +169,23 @@ async fn clipboard_file(app: &tauri::AppHandle) -> Option<(Vec<u8>, &'static str
                 }
             }
         }
+        // A late answer (after the timeout below) goes nowhere: the paste already gave up.
         let _ = tx.send(found);
     })
-    .ok()?;
-    tokio::time::timeout(std::time::Duration::from_secs(3), rx).await.ok()?.ok()?
+    .is_err()
+    {
+        return Clip::Unavailable;
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(3), rx).await {
+        Ok(Ok(Some((bytes, mime)))) => Clip::Found(bytes, mime),
+        Ok(Ok(None)) => Clip::NoImageFile,
+        _ => Clip::Unavailable,
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn clipboard_file(_app: &tauri::AppHandle) -> Option<(Vec<u8>, &'static str)> {
-    None
+async fn clipboard_file(_app: &tauri::AppHandle) -> Clip {
+    Clip::NoImageFile
 }
 
 /// What the dock receives for each dropped file: the saved path and a data URL to show, or why not.
@@ -153,22 +196,71 @@ pub struct Dropped {
     pub error: Option<String>,
 }
 
-/// Files dropped on the window (native drag and drop: the OS gives real paths).
-pub fn import_dropped(app: &tauri::AppHandle, paths: &[PathBuf]) -> Vec<Dropped> {
+/// Import dropped files until `room` images were taken; returns what happened to each file looked
+/// at, and how many were left out for lack of room (nothing beyond the room is written).
+pub fn import_paths(data_dir: &Path, paths: &[PathBuf], room: usize) -> (Vec<Dropped>, usize) {
     use base64::Engine;
-    use tauri::Manager;
-    let Ok(dir) = app.path().app_data_dir() else { return vec![] };
-    paths
-        .iter()
-        .map(|p| match import_file(&dir, p) {
+    let mut out = vec![];
+    let mut taken = 0;
+    let mut looked = 0;
+    for p in paths {
+        if taken >= room {
+            break;
+        }
+        looked += 1;
+        out.push(match import_file(data_dir, p) {
             Ok((saved, mime)) => {
+                taken += 1;
                 let url = std::fs::read(&saved).ok().map(|b| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b)));
                 Dropped { path: Some(saved.display().to_string()), url, error: None }
             }
             Err(e) => Dropped { path: None, url: None, error: Some(e.into()) },
-        })
-        .collect()
+        });
+    }
+    (out, paths.len() - looked)
 }
+
+/// Paths the OS dropped on the window, waiting for the page to say how many images still fit.
+#[derive(Default)]
+pub struct Drops {
+    next: std::sync::atomic::AtomicU64,
+    waiting: std::sync::Mutex<std::collections::HashMap<u64, Vec<PathBuf>>>,
+}
+
+impl Drops {
+    /// Keep the dropped paths; the id goes to the page (paths never come back from it).
+    pub fn add(&self, paths: Vec<PathBuf>) -> u64 {
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut w = self.waiting.lock().unwrap();
+        if w.len() > 16 {
+            w.clear(); // drops the page never claimed
+        }
+        w.insert(id, paths);
+        id
+    }
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct DropResult {
+    pub files: Vec<Dropped>,
+    pub overflow: usize,
+}
+
+/// Import drop `id` (announced as `files-dropping`), at most `room` images.
+#[tauri::command]
+pub async fn import_drop(app: tauri::AppHandle, drops: tauri::State<'_, Drops>, id: u64, room: usize) -> Result<DropResult, String> {
+    use tauri::Manager;
+    let paths = drops.waiting.lock().unwrap().remove(&id).unwrap_or_default();
+    let dir = app.path().app_data_dir().map_err(|_| "write_failed".to_string())?;
+    let room = room.min(MAX_IMAGES);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (files, overflow) = import_paths(&dir, &paths, room);
+        DropResult { files, overflow }
+    })
+    .await
+    .map_err(|_| "write_failed".to_string())
+}
+
 
 /// The images of a send, checked at the trust boundary: at most ten regular files (not links)
 /// that Edgemate itself saved under `<data_dir>/attachments`, of an image type and size it accepts.
@@ -372,6 +464,29 @@ mod tests {
     #[test]
     fn bad_clipboard_data_is_refused() {
         assert_eq!(encode_clipboard(10, 10, &[0u8; 3]).err(), Some("unsupported"));
+    }
+
+    #[test]
+    fn a_drop_imports_only_what_fits() {
+        let d = tempfile::tempdir().unwrap();
+        let srcs: Vec<PathBuf> = (0..5)
+            .map(|i| {
+                let p = d.path().join(format!("p{i}.png"));
+                std::fs::write(&p, png()).unwrap();
+                p
+            })
+            .collect();
+        let (files, overflow) = import_paths(d.path(), &srcs, 2);
+        assert_eq!((files.iter().filter(|f| f.path.is_some()).count(), overflow), (2, 3));
+        assert_eq!(std::fs::read_dir(d.path().join("attachments")).unwrap().count(), 2, "nothing beyond the room is written");
+    }
+
+    #[test]
+    fn paste_takes_the_clipboard_file_or_says_why_not() {
+        assert_eq!(paste_plan(&Clip::Found(vec![0; 10], "image/png")), Plan::UseFile);
+        assert_eq!(paste_plan(&Clip::Found(vec![0; MAX_BYTES + 1], "image/jpeg")), Plan::TooLarge);
+        assert_eq!(paste_plan(&Clip::NoImageFile), Plan::Pixels);
+        assert_eq!(paste_plan(&Clip::Unavailable), Plan::Nothing);
     }
 
     #[test]

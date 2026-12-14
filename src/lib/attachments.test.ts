@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { insertImage, syncTokens, removeImage, imagesInOrder, checkImage, plainText, markTokens, token, MAX_IMAGES, type Att } from "./attachments";
+import { insertImage, syncTokens, removeImage, imagesInOrder, checkImage, plainText, token, reserve, fill, splitTokens, MAX_IMAGES, type Att } from "./attachments";
+
+const ZW = String.fromCharCode(0x200b);
 
 const att = (id: string): Att => ({ id, path: "/a/" + id + ".png", url: "data:" + id });
 const T = token;
@@ -52,10 +54,49 @@ describe("attachments", () => {
   it("the text sent to the agent has no hidden markers", () => {
     expect(plainText("a " + T(1))).toBe("a [Image #1]");
   });
-  it("a draft handed back after a refused send gets its images again", () => {
-    const back = markTokens("see [Image #1] and [Image #3]", 2);
-    expect(back).toBe("see " + token(1) + " and [Image #3]");
-    expect(syncTokens(back, [att("a"), att("b")]).atts.map((a) => a.id)).toEqual(["a"]);
+  it("a draft handed back keeps a typed [Image #1] as text and the real token as the image", () => {
+    // The raw draft (with its markers) is what comes back after Busy: nothing is re-marked.
+    const raw = "[Image #1] then " + T(1);
+    const back = syncTokens(raw, [att("a")]);
+    expect(back.text).toBe(raw);
+    expect(back.atts.map((a) => a.id)).toEqual(["a"]);
+    expect(plainText(back.text)).toBe("[Image #1] then [Image #1]");
+  });
+  it("zero-width characters the user typed are sent as they are", () => {
+    expect(plainText("a" + ZW + "b " + T(1))).toBe("a" + ZW + "b [Image #1]");
+  });
+  it("a marked token whose image is gone becomes plain text and cannot take a later image", () => {
+    const r = syncTokens("see " + T(2), [att("a")]);
+    expect(r.text).toBe("see [Image #2]");
+    const later = insertImage(r.text, r.text.length, r.atts, att("b"));
+    expect(later.atts.map((a) => a.id)).toEqual(["b"]);
+    expect(later.text).toBe("see [Image #2]" + T(1) + " ");
+    expect(syncTokens(later.text, later.atts).atts.map((a) => a.id)).toEqual(["b"]);
+  });
+  it("only marked tokens show as image previews", () => {
+    const parts = splitTokens("[Image #1] and " + T(1), ["u1"]);
+    expect(parts).toEqual([{ text: "[Image #1] and " }, { text: "[Image #1]", img: "u1" }, { text: "" }]);
+  });
+  it("a reserved slot takes its images where the gesture happened, whatever order they arrive", () => {
+    let s = reserve("ab", 1, 1);           // paste A at 1
+    s = reserve(s.text, s.text.length, 2); // drop B at the end
+    let st = { text: s.text, atts: [] as Att[] };
+    const b = fill(st.text, st.atts, 2, [att("b1"), att("b2")])!; // B finishes first
+    st = { text: b.text, atts: b.atts };
+    const a = fill(st.text, st.atts, 1, [att("a")])!;
+    expect(a.atts.map((x) => x.id)).toEqual(["a", "b1", "b2"]);
+    expect(a.text).toBe("a" + T(1) + " b" + T(2) + " " + T(3) + " ");
+  });
+  it("a slot the user deleted takes nothing", () => {
+    const s = reserve("", 0, 7);
+    expect(fill("typed over", [], 7, [att("a")])).toBeNull();
+    expect(fill(s.text, [], 7, [])!.text).toBe("");
+  });
+  it("the caret after a slot moves with what replaced it", () => {
+    const s = reserve("xy", 1, 3);
+    const f = fill(s.text, [], 3, [att("a")])!;
+    expect(f.at).toBe(1);
+    expect(f.delta).toBe(f.text.length - s.text.length);
   });
   it("at most 10 images", () => {
     let r = { text: "", caret: 0, atts: [] as Att[] };

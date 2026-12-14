@@ -39,8 +39,10 @@ export const refreshCatalog = (agent: AgentKind, cwd: string | null = null) => i
 export const onCatalogUpdated = (f: (c: Catalog) => void): Promise<UnlistenFn> => listen<Catalog>("catalog-updated", (e) => f(e.payload));
 export const searchFiles = (cwd: string, query: string) => invoke<{ path: string; dir: boolean }[]>("search_files", { cwd, query });
 export interface DroppedFile { path: string | null; url: string | null; error: string | null }
-/** Image files dropped on the dock (already copied into the attachments folder). */
-export const onFilesDropped = (f: (files: DroppedFile[]) => void): Promise<UnlistenFn> => listen<DroppedFile[]>("files-dropped", (e) => f(e.payload));
+/** Files were dropped on the dock: nothing is copied until the page says how many images fit (importDrop). */
+export const onFilesDropping = (f: (d: { id: number; count: number }) => void): Promise<UnlistenFn> => listen<{ id: number; count: number }>("files-dropping", (e) => f(e.payload));
+/** Copy at most `room` images of drop `id` into the attachments folder; overflow = files left out. */
+export const importDrop = (id: number, room: number) => invoke<{ files: DroppedFile[]; overflow: number }>("import_drop", { id, room });
 export const onDragState = (f: (over: boolean) => void): Promise<UnlistenFn> => listen<boolean>("drag-state", (e) => f(e.payload));
 /** Ctrl+V: the image on the system clipboard, saved (null when it holds no image). */
 export const pasteImage = () => invoke<DroppedFile | null>("paste_image");

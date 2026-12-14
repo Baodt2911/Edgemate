@@ -58,6 +58,7 @@ pub fn run() {
             app.manage(shell::HotkeyStatus::default());
             shell::setup_tray(app.handle(), &cfg)?;
             let _ = shell::register_hotkey(app.handle(), &cfg.hotkey_toggle);
+            app.manage(attachments::Drops::default());
             app.manage(AppState { config: Mutex::new(cfg), picked: Mutex::new(Default::default()) });
             let mgr = std::sync::Arc::new(agent::manager::SessionManager::new(agent::launch::default_spec));
             commands::start_reaper(mgr.clone());
@@ -84,20 +85,20 @@ pub fn run() {
                     tauri::DragDropEvent::Leave => {
                         let _ = win.emit("drag-state", false);
                     }
+                    // The page is told at once (it reserves the spot and blocks Send), then asks
+                    // for the import with how many images still fit.
                     tauri::DragDropEvent::Drop { paths, .. } => {
                         let _ = win.emit("drag-state", false);
-                        let (app, paths) = (win.app_handle().clone(), paths.clone());
-                        tauri::async_runtime::spawn_blocking(move || {
-                            let files = attachments::import_dropped(&app, &paths);
-                            let _ = app.emit("files-dropped", files);
-                        });
+                        let count = paths.len();
+                        let id = win.app_handle().state::<attachments::Drops>().add(paths.clone());
+                        let _ = win.emit("files-dropping", serde_json::json!({ "id": id, "count": count }));
                     }
                     _ => {}
                 }
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::close_conversation, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, commands::search_files, commands::quit_app])
+        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::close_conversation, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::quit_app])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

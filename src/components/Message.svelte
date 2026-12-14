@@ -2,26 +2,16 @@
   import { renderMarkdown } from "$lib/markdown";
   import { activityLabel, type ActivitySummary } from "$lib/activity";
   import { noticeText, t, type Lang } from "$lib/i18n";
+  import { splitTokens } from "$lib/attachments";
 
   let { role, text, agentName = "", activity = { commands: 0, files: 0 }, running = false, lang, images = [], onimage }: {
     role: "user" | "assistant" | "notice"; text: string; agentName?: string; activity?: ActivitySummary; running?: boolean; lang: Lang;
     images?: string[]; onimage?: (url: string, label: string) => void;
   } = $props();
 
-  /** The user's text split around [Image #n] tokens (shown as chips with a hover preview). */
-  const parts = $derived.by(() => {
-    if (role !== "user") return [];
-    const out: { text: string; img?: string }[] = [];
-    let last = 0;
-    for (const m of text.matchAll(/\[Image #(\d+)\]/g)) {
-      out.push({ text: text.slice(last, m.index) });
-      const url = images[Number(m[1]) - 1];
-      out.push(url ? { text: m[0], img: url } : { text: m[0] });
-      last = m.index! + m[0].length;
-    }
-    out.push({ text: text.slice(last) });
-    return out;
-  });
+  /** The user's text split around its image tokens (chips with a hover preview); a typed
+   *  "[Image #1]" is only text. */
+  const parts = $derived(role === "user" ? splitTokens(text, images) : []);
 
   const html = $derived(role === "assistant" ? renderMarkdown(text) : "");
   const act = $derived(activityLabel(activity, lang));

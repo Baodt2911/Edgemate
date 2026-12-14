@@ -3,7 +3,8 @@
   import Message from "./Message.svelte";
   import Composer from "./Composer.svelte";
   import Lightbox from "./Lightbox.svelte";
-  import { imagesInOrder, type Att } from "$lib/attachments";
+  import { imagesInOrder, plainText, type Att } from "$lib/attachments";
+  import { handBack } from "$lib/draft";
   import { detectLanguage, t, type Lang, type MsgKey } from "$lib/i18n";
   import { summarizeActivity } from "$lib/activity";
   import { applyEvent, canChangeFolder, canStartNewChat, createChat, revertLastTurn, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
@@ -85,7 +86,7 @@
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(enqueue));
     un.push(api.onCatalogUpdated(keepCatalog));
-    un.push(api.onFilesDropped((files) => composer?.addDropped(files)));
+    un.push(api.onFilesDropping((d) => (composer ? composer.dropStarted(d.id, d.count) : api.importDrop(d.id, 0).catch(() => {}))));
     un.push(api.onDragState((over) => (dragging = over)));
     for (const a of ["agy", "codex", "claude"] as const) loadCatalog(a);
     // (config arrives asynchronously; the default folder is resolved in Rust when none is given)
@@ -116,24 +117,31 @@
     loadCatalog(agent); // back to the default folder's commands and skills
     composer?.focus();
   }
-  /** False when the dock refuses the send (the composer then keeps the draft). */
-  function send(text: string, atts: Att[] = []): boolean {
+  /** False when the dock refuses the send (the composer then keeps the draft). `raw` keeps the
+   *  image markers: the transcript and a refused send use it, the agent gets the plain text. */
+  function send(raw: string, atts: Att[] = []): boolean {
+    const text = plainText(raw);
     if (!ready) return false;
     if (atts.length && !imagesAllowed(catalog, choice)) {
       showToast(t("notice_images_unsupported", lang), 4000);
       return false;
     }
-    chat = userMessage(chat, text, atts.map((a) => a.url));
+    chat = userMessage(chat, raw, atts.map((a) => a.url));
     const convId = chat.convId;
     const skills = agent === "codex" ? skillRefs(text, catalog?.skills ?? []) : [];
     const sent = api.sendPrompt(convId, agent, text, folder, { images: imagesInOrder(atts), skills, model: choice?.model ?? null, effort: choice?.effort ?? null });
     turns.begin(sent);
     sent.catch((err) => {
       if (chat.convId !== convId) return;
-      if (String(err).includes("busy")) {
-        chat = revertLastTurn(chat);
-        composer?.setDraft(text, atts);
-        showToast(t("err_busy", lang), 3000);
+      // Refused before the agent got it: the draft comes back, unless something newer was typed
+      // meanwhile (then the refused text stays readable in the transcript).
+      const e = String(err);
+      const why = e.includes("busy") ? "err_busy" : e.includes("bad_attachment") ? "attachmentMissing" : null;
+      if (why) {
+        const back = !!composer && handBack(composer.draft());
+        chat = revertLastTurn(chat, !back);
+        if (back) composer.setDraft(raw, atts);
+        showToast(t(why, lang), 4000);
       } else {
         enqueue({ type: "error", conv_id: convId, code: "start_failed" });
       }
