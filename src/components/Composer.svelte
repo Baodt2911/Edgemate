@@ -126,7 +126,13 @@
 
   export function focus() { ta?.focus(); }
   /** Put a draft back (a rejected send, or a new chat that keeps what was typed). */
-  export function setDraft(v: string, images: Att[] = []) { text = v; atts = images; ta?.focus(); }
+  /** `other`: the draft of another chat: images still being read belong to the one left. */
+  export function setDraft(v: string, images: Att[] = [], other = false) {
+    if (other) { held.clear(); saving = 0; }
+    text = v;
+    atts = images;
+    ta?.focus();
+  }
   export function draft(): { text: string; atts: Att[] } { return { text, atts }; }
 
   async function caretTo(pos: number) {
@@ -175,7 +181,8 @@
     const caret = ta?.selectionStart ?? text.length;
     const r = fill(text, atts, id, ok);
     if (!r) {
-      if (ok.length) onorphan(id, ok);
+      // Its place is in another chat's draft now (filled, or removed when nothing was read).
+      onorphan(id, ok);
       return;
     }
     text = r.text;

@@ -1,4 +1,4 @@
-import type { ConvSummary } from "./api";
+import type { AgentKind, ConvSummary } from "./api";
 import { fill, type Att } from "./attachments";
 import type { Lang } from "./i18n";
 
@@ -12,7 +12,12 @@ export function removeSummary(list: ConvSummary[], id: string): ConvSummary[] {
   return id === "*" ? [] : list.filter((x) => x.id !== id);
 }
 
-export interface Draft { text: string; atts: Att[] }
+export interface Draft {
+  text: string;
+  atts: Att[];
+  /** An unsent new chat keeps its agent, folder and model with its draft. */
+  ctx?: { agent: AgentKind; folder: string | null; choice: { model: string; effort: string | null } | null };
+}
 
 /** What was typed in each conversation (kept while the app runs). */
 export function createDrafts() {
@@ -21,7 +26,7 @@ export function createDrafts() {
     entries: (): [string, Draft][] => [...m.entries()],
     get: (id: string): Draft => m.get(id) ?? { text: "", atts: [] },
     set: (id: string, d: Draft) => {
-      if (d.text === "" && d.atts.length === 0) m.delete(id);
+      if (d.text === "" && d.atts.length === 0 && !d.ctx) m.delete(id);
       else m.set(id, d);
     },
   };
@@ -45,7 +50,7 @@ export function placeInDrafts(drafts: ReturnType<typeof createDrafts>, placeId: 
   for (const [id, d] of drafts.entries()) {
     const r = fill(d.text, d.atts, placeId, atts);
     if (r) {
-      drafts.set(id, { text: r.text, atts: r.atts });
+      drafts.set(id, { ...d, text: r.text, atts: r.atts });
       return id;
     }
   }

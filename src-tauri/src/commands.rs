@@ -282,8 +282,9 @@ pub async fn send_prompt(
         }
     };
     recorder.begin_turn(&conv_id, planned.answer, agent, planned.slash);
-    // A message is sent from the chat on screen: its reply is seen when it ends.
-    if let Some(s) = recorder.open_conv(Some(conv_id.clone())) {
+    // The dock said which chat is on screen before sending (a later navigation comes after it);
+    // here the list only learns of the new or moved chat.
+    if let Ok(Some(s)) = history.summary(&conv_id) {
         let _ = app.emit("conversation-updated", s);
     }
     let prompt = Prompt { text: planned.text, images, skills, model, effort };

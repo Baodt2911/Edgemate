@@ -26,7 +26,20 @@ const fake = {
   switchFail: false,
   loads: 0,
   oldRunning: false,
+  /** When set, each load waits here until the test answers it. */
+  loadGate: null as null | ReturnType<typeof deferred<unknown>>[],
+  convFolder: "/w",
+  userImages: [] as string[],
+  deleteFail: false,
+  switchGate: null as null | ReturnType<typeof deferred<void>>,
 };
+/** A saved chat as Rust returns it. */
+function stored(id: string, running: boolean, answer: string) {
+  return { id, folder: fake.convFolder, running, choice: { agent: "codex", model: null, effort: null }, messages: [
+    { seq: 1, role: "user", text: "old question", agent: null, model: null, status: "done", images: fake.userImages, tools: [] },
+    { seq: 2, role: "assistant", text: answer, agent: "codex", model: "gpt-6.2-sol", status: running ? "running" : "done", images: [], tools: [] },
+  ] };
+}
 vi.mock("$lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
   return {
@@ -51,21 +64,19 @@ vi.mock("$lib/api", async () => {
     onConversationDeleted: listen("deleted"),
     sendPrompt: (...a: unknown[]) => { fake.sendPrompt(...a); const d = deferred<number>(); fake.sends.push(d); return d.promise; },
     cancelPrompt: (...a: unknown[]) => { fake.cancelPrompt(...a); return Promise.resolve(); },
-    listConversations: (...a: unknown[]) => { fake.listConversations(...a); return Promise.resolve(fake.list); },
+    listConversations: (q: string, offset: number, limit: number) => { fake.listConversations(q, offset, limit); return Promise.resolve(fake.list.slice(offset, offset + limit)); },
     loadConversation: (id: string) => {
       fake.loadConversation(id);
       fake.loads++;
-      return Promise.resolve({ id, folder: "/w", running: fake.oldRunning, choice: { agent: "codex", model: null, effort: null }, messages: [
-        { seq: 1, role: "user", text: "old question", agent: null, model: null, status: "done", images: [], tools: [] },
-        { seq: 2, role: "assistant", text: fake.oldRunning ? "snapshot v" + fake.loads : "old answer", agent: "codex", model: "gpt-6.2-sol", status: fake.oldRunning ? "running" : "done", images: [], tools: [] },
-      ] });
+      if (fake.loadGate) { const d = deferred<unknown>(); fake.loadGate.push(d); return d.promise; }
+      return Promise.resolve(stored(id, fake.oldRunning, fake.oldRunning ? "snapshot v" + fake.loads : "old answer"));
     },
     openConversation: (...a: unknown[]) => { fake.openConversation(...a); return Promise.resolve(); },
-    switchAgent: (...a: unknown[]) => { fake.switchAgent(...a); return fake.switchFail ? Promise.reject("busy") : Promise.resolve(); },
+    switchAgent: (...a: unknown[]) => { fake.switchAgent(...a); if (fake.switchGate) return fake.switchGate.promise; return fake.switchFail ? Promise.reject("busy") : Promise.resolve(); },
     setChoice: () => Promise.resolve(),
-    deleteConversation: (...a: unknown[]) => { fake.deleteConversation(...a); return Promise.resolve(); },
-    deleteAllConversations: (...a: unknown[]) => { fake.deleteAllConversations(...a); return Promise.resolve(); },
-    imageData: () => Promise.resolve("data:x"),
+    deleteConversation: (...a: unknown[]) => { fake.deleteConversation(...a); return fake.deleteFail ? Promise.reject("busy") : Promise.resolve(); },
+    deleteAllConversations: (...a: unknown[]) => { fake.deleteAllConversations(...a); return fake.deleteFail ? Promise.reject("delete_partial") : Promise.resolve(); },
+    imageData: (p: string) => (p.includes("missing") ? Promise.reject("gone") : Promise.resolve("data:" + p)),
     searchFiles: () => new Promise(() => {}),
   };
 });
@@ -97,6 +108,11 @@ beforeEach(() => {
   fake.switchFail = false;
   fake.loads = 0;
   fake.oldRunning = false;
+  fake.loadGate = null;
+  fake.convFolder = "/w";
+  fake.userImages = [];
+  fake.deleteFail = false;
+  fake.switchGate = null;
   fake.agentCatalog.mockClear();
   for (const f of [fake.sendPrompt, fake.listConversations, fake.loadConversation, fake.openConversation, fake.switchAgent, fake.deleteConversation, fake.deleteAllConversations, fake.cancelPrompt]) f.mockClear();
 });
@@ -154,6 +170,7 @@ describe("history panel", () => {
     (rows()[0].querySelector(".del.confirm") as HTMLElement).click();
     await settle();
     expect(fake.deleteConversation).toHaveBeenCalledWith("c-old");
+    fake.list = []; // gone from Rust before the event
     handlers.deleted("c-old");
     await settle();
     expect(rows().length).toBe(0);
@@ -311,5 +328,216 @@ describe("review fixes", () => {
     expect(document.body.textContent).toContain("Codex · GPT-6.2-Sol");
     expect(fake.agentCatalog.mock.calls.every((c) => c[2] === true)).toBe(true);
     expect(fake.agentCatalog).toHaveBeenCalled();
+  });
+});
+
+const TWO = { id: "c-two", title: "second chat", updated_at: Date.now() - 120_000, agent: "codex", running: false, unread: false };
+async function search(q: string) {
+  const s = document.querySelector(".hist input") as HTMLInputElement;
+  s.value = q;
+  s.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(200);
+  await settle();
+}
+async function finishFirstTurn() {
+  type("hi");
+  enter();
+  fake.sends[0].resolve(1);
+  await settle();
+  handlers.agent({ type: "turn_end", conv_id: fake.sendPrompt.mock.calls[0][0], stop_reason: "end_turn" });
+  await wait(50);
+  await settle();
+}
+function pickClaude() {
+  (document.querySelector(".crow .chipbtn") as HTMLButtonElement).click();
+  flushSync();
+  ([...document.querySelectorAll(".agents .ag")].find((b) => b.textContent?.includes("Claude")) as HTMLButtonElement).click();
+}
+
+describe("second review fixes", () => {
+  it("a send tells Rust which chat is on screen before it goes", async () => {
+    await launch();
+    type("hi");
+    enter();
+    await settle();
+    const conv = fake.sendPrompt.mock.calls[0][0];
+    const opens = fake.openConversation.mock.calls.map((c, i) => [c[0], fake.openConversation.mock.invocationCallOrder[i]]);
+    const sentAt = fake.sendPrompt.mock.invocationCallOrder[0];
+    expect(opens.filter(([id, at]) => id === conv && (at as number) < sentAt).length).toBe(1);
+  });
+
+  it("a delta queued before the end is not added again after the final reload", async () => {
+    fake.oldRunning = true;
+    fake.list = [{ ...OLD, running: true }];
+    await launch();
+    await openRow();
+    handlers.agent({ type: "text_delta", conv_id: "c-old", text: "QUEUED-DUP" });
+    fake.oldRunning = false;
+    handlers.updated({ ...OLD, running: false, updated_at: Date.now() });
+    await wait(60);
+    await settle();
+    expect(document.body.textContent).toContain("old answer");
+    expect(document.body.textContent).not.toContain("QUEUED-DUP");
+  });
+
+  it("a poll answered after the end does not bring Stop back", async () => {
+    fake.oldRunning = true;
+    fake.list = [{ ...OLD, running: true }];
+    await launch();
+    await openRow();
+    fake.loadGate = [];
+    await wait(760); // one poll is now waiting
+    expect(fake.loadGate.length).toBe(1);
+    handlers.updated({ ...OLD, running: false, updated_at: Date.now() });
+    await settle();
+    const final = fake.loadGate[fake.loadGate.length - 1];
+    final.resolve(stored("c-old", false, "old answer"));
+    await settle();
+    fake.loadGate[0].resolve(stored("c-old", true, "stale snapshot"));
+    await settle();
+    expect(document.body.textContent).toContain("old answer");
+    expect(document.body.textContent).not.toContain("stale snapshot");
+    expect(btn("Stop")).toBeNull();
+  });
+
+  it("leaving the dock stops following", async () => {
+    fake.oldRunning = true;
+    fake.list = [{ ...OLD, running: true }];
+    await launch();
+    await openRow();
+    unmount(dock!);
+    dock = null;
+    const n = fake.loads;
+    await wait(800);
+    expect(fake.loads).toBe(n);
+  });
+
+  it("a first send refused on screen comes back with New chat after visiting history", async () => {
+    await launch();
+    type("first words");
+    enter();
+    fake.sends[0].reject("limit");
+    await settle();
+    expect(box().value).toBe("first words");
+    await openRow();
+    btn("New chat").click();
+    await settle();
+    expect(box().value).toBe("first words");
+  });
+
+  it("a saved chat filtered out of the list is never reopened as a new one", async () => {
+    fake.list = [OLD, TWO];
+    await launch();
+    await openRow(0);
+    type("to old");
+    enter();
+    await settle();
+    await openHistory();
+    fake.list = [TWO];
+    await search("second");
+    (rows()[0].querySelector(".open") as HTMLElement).click();
+    await settle();
+    fake.sends[0].reject("limit");
+    await settle();
+    btn("New chat").click();
+    await settle();
+    type("fresh");
+    enter();
+    await settle();
+    expect(fake.sendPrompt.mock.calls[1][0]).not.toBe("c-old");
+  });
+
+  it("text typed while a chat opens stays with the chat it was typed in", async () => {
+    await launch();
+    fake.loadGate = [];
+    await openHistory();
+    (rows()[0].querySelector(".open") as HTMLElement).click();
+    await settle();
+    type("late words");
+    fake.loadGate[0].resolve(stored("c-old", false, "old answer"));
+    await settle();
+    btn("New chat").click();
+    await settle();
+    expect(box().value).toBe("late words");
+  });
+
+  it("New chat from an empty chat cancels an open still loading", async () => {
+    await launch();
+    fake.loadGate = [];
+    await openHistory();
+    (rows()[0].querySelector(".open") as HTMLElement).click();
+    await settle();
+    btn("New chat").click();
+    await settle();
+    fake.loadGate[0].resolve(stored("c-old", false, "old answer"));
+    await settle();
+    expect(document.body.textContent).not.toContain("old answer");
+  });
+
+  it("a skill send waits for the catalog of the chat's own folder", async () => {
+    fake.convFolder = "/p";
+    await launch();
+    await openRow();
+    fake.agentCatalog.mockClear();
+    type("$review please");
+    enter();
+    await settle();
+    expect(fake.sendPrompt).not.toHaveBeenCalled();
+    expect(fake.agentCatalog).toHaveBeenCalledWith("codex", "/p", false);
+    expect(box().value).toBe("$review please");
+  });
+
+  it("deleting a row does not skip the next page", async () => {
+    fake.list = Array.from({ length: 60 }, (_, i) => ({ ...OLD, id: "r" + i, title: "row " + i, updated_at: Date.now() - i * 1000 }));
+    await launch();
+    await openHistory();
+    expect(rows().length).toBe(50);
+    fake.list = fake.list.slice(1);
+    handlers.deleted("r0");
+    await settle();
+    (document.querySelector(".hist .rows") as HTMLElement).dispatchEvent(new Event("scroll"));
+    await settle();
+    expect(rows().map((r) => r.querySelector(".title")?.textContent)).toContain("row 50");
+    expect(rows().length).toBe(59);
+  });
+
+  it("61 images all show and only the missing one says so", async () => {
+    fake.userImages = [...Array.from({ length: 61 }, (_, i) => "/d/attachments/i" + i + ".png"), "/d/attachments/missing.png"];
+    await launch();
+    await openRow();
+    await wait(50);
+    await settle();
+    expect(document.querySelectorAll(".msg.me .imgs img").length).toBe(61);
+    expect(document.querySelectorAll(".msg.me .imgmissing").length).toBe(1);
+  });
+
+  it("a failed delete says so", async () => {
+    fake.deleteFail = true;
+    await launch();
+    await openHistory();
+    (rows()[0].querySelector(".del") as HTMLElement).click();
+    await settle();
+    (rows()[0].querySelector(".del.confirm") as HTMLElement).click();
+    await settle();
+    expect(document.body.textContent).toContain("could not be deleted");
+    expect(rows().length).toBe(1);
+  });
+
+  it("nothing is sent while an agent switch is pending", async () => {
+    await launch();
+    await finishFirstTurn();
+    fake.switchGate = deferred<void>();
+    pickClaude();
+    await settle();
+    type("during switch");
+    enter();
+    await settle();
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(box().value).toBe("during switch");
+    fake.switchGate.resolve();
+    await settle();
+    enter();
+    await settle();
+    expect(fake.sendPrompt.mock.calls[1][1]).toBe("claude");
   });
 });
