@@ -65,6 +65,7 @@ rl.on("line", (line) => {
     pendingPrompt = m.id;
     log("blocks:" + JSON.stringify(m.params.prompt.map((b) => b.type === "image" ? b.type + ":" + b.mimeType + ":" + Buffer.from(b.data, "base64").length : b.type)));
     log("prompt");
+    log("text:" + (m.params.prompt.find((b) => b.type === "text")?.text ?? ""));
     if (env.FAKE_SESSION_GONE_ONCE && !existsSync(env.FAKE_SESSION_GONE_ONCE)) {
       writeFileSync(env.FAKE_SESSION_GONE_ONCE, "x");
       return send({ id: m.id, error: { code: -32002, message: "Session not found", data: { sessionId: "s1" } } });

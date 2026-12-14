@@ -1,6 +1,6 @@
-//! One agent backend per conversation; spawned on first message, reaped when idle.
-//! A conversation has at most one turn at a time; the turn slot is reserved before the
-//! command returns so Stop can always reach it.
+//! Agent backends per (conversation, agent); spawned on a message, reaped when idle, at most
+//! `max_live` at once. A conversation has at most one turn at a time; the turn slot is reserved
+//! before the command returns so Stop can always reach it.
 use super::acp::{AcpBackend, SpawnOpts, StartError};
 use super::claude::ClaudeBackend;
 use super::codex::CodexBackend;
@@ -30,6 +30,11 @@ pub trait AgentBackend: Send + Sync {
 
 pub type CommandFor = Arc<dyn Fn(AgentKind) -> LaunchSpec + Send + Sync>;
 
+/// Live agent processes at most (all conversations and agents together).
+pub const MAX_LIVE: usize = 4;
+
+type Key = (String, AgentKind);
+
 struct Entry {
     backend: Arc<dyn AgentBackend>,
     last_used: Instant,
@@ -45,13 +50,33 @@ struct Turn {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Busy;
 
+/// Why a send was refused before anything ran.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Reject {
+    /// The conversation already has a turn.
+    Busy,
+    /// A new process is needed and every live one is in the middle of a reply.
+    Limit,
+}
+
+/// How a turn starts its agent when no process is live: resume this native session, and if the
+/// agent no longer knows it, start fresh with `fallback` (the question plus the whole history).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Start {
+    pub resume: Option<String>,
+    pub fallback: Option<Prompt>,
+}
+
 pub struct SessionManager {
     command_for: CommandFor,
     opts: SpawnOpts,
-    sessions: Mutex<HashMap<String, Entry>>,
+    max_live: usize,
+    sessions: Mutex<HashMap<Key, Entry>>,
+    /// The keys of `sessions`, readable without awaiting (for the limit check in `reserve_for`).
+    procs: std::sync::Mutex<HashSet<Key>>,
     turns: std::sync::Mutex<HashMap<String, Turn>>,
-    /// Conversations whose agent session was lost; the next message gets a context_lost notice.
-    reset: std::sync::Mutex<HashSet<String>>,
+    /// Agent sessions lost without a way back; a fresh start without `resume` gets a context_lost notice.
+    reset: std::sync::Mutex<HashSet<Key>>,
     closing: AtomicBool,
     next_turn: AtomicU64,
     /// Turns in flight plus backends being shut down; Quit waits for both to reach zero.
@@ -59,12 +84,12 @@ pub struct SessionManager {
     idle: Notify,
 }
 
-/// Start the backend that speaks `spec.kind`'s protocol.
-async fn backend_for(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, first: &Prompt) -> Result<Arc<dyn AgentBackend>, StartError> {
+/// Start the backend that speaks `spec.kind`'s protocol, resuming `resume` if given.
+async fn backend_for(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, first: &Prompt, resume: Option<String>) -> Result<Arc<dyn AgentBackend>, StartError> {
     match spec.kind {
-        AgentKind::Agy => Ok(Arc::new(AcpBackend::spawn(spec, conv_id, cwd, opts, cancel).await?)),
-        AgentKind::Codex => Ok(Arc::new(CodexBackend::spawn(spec, conv_id, cwd, opts, cancel).await?)),
-        AgentKind::Claude => Ok(Arc::new(ClaudeBackend::spawn(spec, conv_id, cwd, opts, cancel, first).await?)),
+        AgentKind::Agy => Ok(Arc::new(AcpBackend::spawn_with(spec, conv_id, cwd, opts, cancel, resume).await?)),
+        AgentKind::Codex => Ok(Arc::new(CodexBackend::spawn_with(spec, conv_id, cwd, opts, cancel, resume).await?)),
+        AgentKind::Claude => Ok(Arc::new(ClaudeBackend::spawn_with(spec, conv_id, cwd, opts, cancel, first, resume).await?)),
     }
 }
 
@@ -83,7 +108,9 @@ impl SessionManager {
         Self {
             command_for: Arc::new(command_for),
             opts: SpawnOpts::default(),
+            max_live: MAX_LIVE,
             sessions: Mutex::new(HashMap::new()),
+            procs: std::sync::Mutex::new(HashSet::new()),
             turns: std::sync::Mutex::new(HashMap::new()),
             reset: std::sync::Mutex::new(HashSet::new()),
             closing: AtomicBool::new(false),
@@ -100,6 +127,11 @@ impl SessionManager {
 
     pub fn with_start_timeout(mut self, d: Duration) -> Self {
         self.opts.start_timeout = d;
+        self
+    }
+
+    pub fn with_max_live(mut self, n: usize) -> Self {
+        self.max_live = n.max(1);
         self
     }
 
@@ -122,12 +154,42 @@ impl SessionManager {
         }
     }
 
+    /// Remove sessions (sessions lock held by the caller) and keep `procs` in step.
+    fn take(&self, s: &mut HashMap<Key, Entry>, keys: &[Key]) -> Vec<Arc<dyn AgentBackend>> {
+        let mut procs = self.procs.lock().unwrap();
+        keys.iter()
+            .filter_map(|k| {
+                procs.remove(k);
+                s.remove(k).map(|e| e.backend)
+            })
+            .collect()
+    }
+
     /// Reserve the conversation's turn slot (sync, before the command returns).
     /// Returns the turn's id, which a Stop must quote to reach this turn and no other.
     pub fn reserve(&self, conv_id: &str) -> Result<u64, Busy> {
         let mut t = self.turns.lock().unwrap();
         if t.contains_key(conv_id) {
             return Err(Busy);
+        }
+        let id = self.next_turn.fetch_add(1, SeqCst);
+        t.insert(conv_id.to_string(), Turn { id, ..Turn::default() });
+        Ok(id)
+    }
+
+    /// Like `reserve`, also refusing when `agent` would need a new process and every live process
+    /// is busy with a reply (nothing could make room).
+    pub fn reserve_for(&self, conv_id: &str, agent: AgentKind) -> Result<u64, Reject> {
+        let mut t = self.turns.lock().unwrap();
+        if t.contains_key(conv_id) {
+            return Err(Reject::Busy);
+        }
+        {
+            let procs = self.procs.lock().unwrap();
+            let key = (conv_id.to_string(), agent);
+            if !procs.contains(&key) && procs.len() >= self.max_live && procs.iter().all(|(c, _)| t.contains_key(c)) {
+                return Err(Reject::Limit);
+            }
         }
         let id = self.next_turn.fetch_add(1, SeqCst);
         t.insert(conv_id.to_string(), Turn { id, ..Turn::default() });
@@ -151,15 +213,20 @@ impl SessionManager {
         let _ = tx.send(AgentEvent::TurnEnd { conv_id: conv_id.into(), stop_reason: "cancelled".into() });
     }
 
-    /// Run a turn whose slot was reserved with `reserve`. The turn's terminal event (TurnEnd or
-    /// Error) is sent only after the slot is free, so a follow-up sent on it is accepted.
+    /// Run a reserved turn, starting a fresh agent session if none is live.
     pub async fn run_reserved(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, prompt: Prompt, tx: EventTx) {
+        self.run_with(conv_id, agent, cwd, prompt, Start::default(), tx).await;
+    }
+
+    /// Run a turn whose slot was reserved. The turn's terminal event (TurnEnd or Error) is sent
+    /// only after the slot is free, so a follow-up sent on it is accepted.
+    pub async fn run_with(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, prompt: Prompt, start: Start, tx: EventTx) {
         self.active.fetch_add(1, SeqCst);
         let held = Arc::new(std::sync::Mutex::new(None::<AgentEvent>));
         {
             let _guard = ActiveGuard(self, conv_id.to_string());
             let (hold_tx, fwd) = Self::holding(tx.clone(), held.clone());
-            self.run_inner(conv_id, agent, cwd, prompt, hold_tx).await;
+            self.run_inner(conv_id, agent, cwd, prompt, start, hold_tx).await;
             let _ = fwd.await; // every event of the turn has been forwarded or held
         }
         if let Some(ev) = held.lock().unwrap().take() {
@@ -184,19 +251,52 @@ impl SessionManager {
         (h_tx, fwd)
     }
 
-    async fn run_inner(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, prompt: Prompt, tx: EventTx) {
+    /// Before a new process starts: if `max_live` are live, stop the one idle the longest.
+    async fn make_room(&self, key: &Key) {
+        let victim = {
+            let mut s = self.sessions.lock().await;
+            if s.len() < self.max_live || s.contains_key(key) {
+                return;
+            }
+            let busy: HashSet<String> = self.turns.lock().unwrap().keys().cloned().collect();
+            let Some(k) = s.iter().filter(|(k, _)| !busy.contains(&k.0)).min_by_key(|(_, e)| e.last_used).map(|(k, _)| k.clone()) else { return };
+            self.reset.lock().unwrap().insert(k.clone());
+            let b = self.take(&mut s, std::slice::from_ref(&k));
+            self.active.fetch_add(b.len(), SeqCst);
+            b
+        };
+        self.retire_counted(victim).await;
+    }
+
+    /// Spawn for this turn (its Stop can abort the start).
+    async fn spawn(&self, conv_id: &str, agent: AgentKind, cwd: &std::path::Path, prompt: &Prompt, resume: Option<String>) -> Result<Arc<dyn AgentBackend>, StartError> {
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        if let Some(t) = self.turns.lock().unwrap().get_mut(conv_id) {
+            t.start_cancel = Some(cancel_tx);
+        }
+        if self.cancelled(conv_id) || self.closing.load(SeqCst) {
+            return Err(StartError::Cancelled);
+        }
+        backend_for((self.command_for)(agent), conv_id.to_string(), cwd.to_path_buf(), self.opts, cancel_rx, prompt, resume).await
+    }
+
+    async fn run_inner(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, mut prompt: Prompt, start: Start, tx: EventTx) {
         if self.closing.load(SeqCst) || self.cancelled(conv_id) {
             return Self::end_cancelled(conv_id, &tx);
         }
+        let key: Key = (conv_id.to_string(), agent);
 
-        // Reuse a live backend; a dead one is dropped and counts as a lost session.
-        let existing = self.sessions.lock().await.get(conv_id).map(|e| e.backend.clone());
+        // Reuse a live backend; a dead one is dropped (the next start resumes or loses context).
+        let existing = self.sessions.lock().await.get(&key).map(|e| e.backend.clone());
         let existing = match existing {
             Some(b) if b.is_alive() => Some(b),
             Some(b) => {
-                self.sessions.lock().await.remove(conv_id);
+                {
+                    let mut s = self.sessions.lock().await;
+                    self.take(&mut s, std::slice::from_ref(&key));
+                }
                 self.retire(b).await;
-                self.reset.lock().unwrap().insert(conv_id.to_string());
+                self.reset.lock().unwrap().insert(key.clone());
                 None
             }
             None => None,
@@ -204,23 +304,30 @@ impl SessionManager {
         let backend = match existing {
             Some(b) => b,
             None => {
-                if self.reset.lock().unwrap().remove(conv_id) {
+                let lost = self.reset.lock().unwrap().remove(&key);
+                if lost && start.resume.is_none() {
                     let _ = tx.send(AgentEvent::Notice { conv_id: conv_id.into(), code: "context_lost".into() });
                 }
-                let (cancel_tx, cancel_rx) = oneshot::channel();
-                if let Some(t) = self.turns.lock().unwrap().get_mut(conv_id) {
-                    t.start_cancel = Some(cancel_tx);
+                self.make_room(&key).await;
+                let mut r = self.spawn(conv_id, agent, &cwd, &prompt, start.resume.clone()).await;
+                if r.as_ref().err() == Some(&StartError::ResumeFailed) {
+                    // The agent forgot the session before it got the question: start fresh and send
+                    // the question with the whole history instead.
+                    let _ = tx.send(AgentEvent::Notice { conv_id: conv_id.into(), code: "context_moved".into() });
+                    if let Some(f) = start.fallback.clone() {
+                        prompt = f;
+                    }
+                    r = self.spawn(conv_id, agent, &cwd, &prompt, None).await;
                 }
-                if self.cancelled(conv_id) || self.closing.load(SeqCst) {
-                    return Self::end_cancelled(conv_id, &tx);
-                }
-                match backend_for((self.command_for)(agent), conv_id.to_string(), cwd, self.opts, cancel_rx, &prompt).await {
+                match r {
                     Ok(b) => {
                         if self.closing.load(SeqCst) || self.cancelled(conv_id) {
                             self.retire(b).await;
                             return Self::end_cancelled(conv_id, &tx);
                         }
-                        self.sessions.lock().await.insert(conv_id.to_string(), Entry { backend: b.clone(), last_used: Instant::now() });
+                        let mut s = self.sessions.lock().await;
+                        s.insert(key.clone(), Entry { backend: b.clone(), last_used: Instant::now() });
+                        self.procs.lock().unwrap().insert(key.clone());
                         b
                     }
                     Err(StartError::Cancelled) => return Self::end_cancelled(conv_id, &tx),
@@ -232,7 +339,6 @@ impl SessionManager {
                         let _ = tx.send(error_event(conv_id, agent, ErrorCode::StartTimeout));
                         return;
                     }
-                    // Until the manager resumes sessions (it never asks to yet).
                     Err(StartError::ResumeFailed) => {
                         let _ = tx.send(error_event(conv_id, agent, ErrorCode::StartFailed));
                         return;
@@ -249,6 +355,11 @@ impl SessionManager {
             Some(t) => t.cancelled.clone(),
             None => return Self::end_cancelled(conv_id, &tx),
         };
+        let session = |id: String| AgentEvent::Session { conv_id: conv_id.into(), agent, native_id: id };
+        let before = backend.native_id();
+        if let Some(id) = before.clone() {
+            let _ = tx.send(session(id));
+        }
         // Fixed hints for error codes raised during the turn.
         let (inner_tx, mut inner_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
         let out = tx.clone();
@@ -263,13 +374,22 @@ impl SessionManager {
         });
         backend.prompt(prompt, inner_tx, turn_flag).await;
         let _ = fwd.await;
-        if let Some(e) = self.sessions.lock().await.get_mut(conv_id) {
+        let after = backend.native_id();
+        if after != before {
+            if let Some(id) = after {
+                let _ = tx.send(session(id));
+            }
+        }
+        if let Some(e) = self.sessions.lock().await.get_mut(&key) {
             e.last_used = Instant::now();
         }
         if !backend.is_alive() {
-            self.sessions.lock().await.remove(conv_id);
+            {
+                let mut s = self.sessions.lock().await;
+                self.take(&mut s, std::slice::from_ref(&key));
+            }
             self.retire(backend).await;
-            self.reset.lock().unwrap().insert(conv_id.to_string());
+            self.reset.lock().unwrap().insert(key);
         }
     }
 
@@ -297,33 +417,49 @@ impl SessionManager {
         if let Some(c) = start_cancel {
             let _ = c.send(());
         }
-        let b = self.sessions.lock().await.get(conv_id).map(|e| e.backend.clone());
-        if let Some(b) = b {
-            // The backend compares the flag, so this Stop can only ever end this turn.
-            b.cancel(flag).await;
+        // Every backend of the conversation compares the flag, so only the one running this turn acts.
+        let bs: Vec<_> = self.sessions.lock().await.iter().filter(|(k, _)| k.0 == conv_id).map(|(_, e)| e.backend.clone()).collect();
+        for b in bs {
+            b.cancel(flag.clone()).await;
         }
         true
     }
 
-    /// The user discarded this chat: stop its agent now instead of waiting for the reaper.
+    fn keys_of(s: &HashMap<Key, Entry>, conv_id: &str) -> Vec<Key> {
+        s.keys().filter(|k| k.0 == conv_id).cloned().collect()
+    }
+
+    /// The user discarded this chat: stop its agents now instead of waiting for the reaper.
     /// Refused (false) while the chat has a turn.
     pub async fn forget(&self, conv_id: &str) -> bool {
-        let b = {
+        let bs = {
             let mut s = self.sessions.lock().await;
             if self.closing.load(SeqCst) || self.turns.lock().unwrap().contains_key(conv_id) {
                 return false;
             }
-            self.reset.lock().unwrap().remove(conv_id);
-            let b = s.remove(conv_id).map(|e| e.backend);
-            if b.is_some() {
-                self.active.fetch_add(1, SeqCst); // counted before the lock is released, so Quit waits
+            let keys = Self::keys_of(&s, conv_id);
+            {
+                let mut reset = self.reset.lock().unwrap();
+                for k in &keys {
+                    reset.remove(k);
+                }
             }
-            b
+            let bs = self.take(&mut s, &keys);
+            self.active.fetch_add(bs.len(), SeqCst); // counted before the lock is released, so Quit waits
+            bs
         };
-        if let Some(b) = b {
-            self.retire_counted(vec![b]).await;
-        }
+        self.retire_counted(bs).await;
         true
+    }
+
+    /// The conversation is deleted: stop its turn (if any), then every agent it has.
+    pub async fn discard(&self, conv_id: &str) {
+        self.cancel(conv_id).await;
+        let deadline = tokio::time::Instant::now() + self.opts.cancel_grace + Duration::from_secs(8);
+        while self.turns.lock().unwrap().contains_key(conv_id) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        self.forget(conv_id).await;
     }
 
     /// Stop agents with no turn whose last turn ended more than `idle` ago.
@@ -339,9 +475,9 @@ impl SessionManager {
                 return;
             }
             let busy: HashSet<String> = self.turns.lock().unwrap().keys().cloned().collect();
-            let ids: Vec<String> = s.iter().filter(|(k, e)| !busy.contains(*k) && e.last_used.elapsed() >= idle).map(|(k, _)| k.clone()).collect();
-            let mut reset = self.reset.lock().unwrap();
-            let batch: Vec<_> = ids.into_iter().filter_map(|k| s.remove(&k).map(|e| { reset.insert(k); e.backend })).collect();
+            let keys: Vec<Key> = s.iter().filter(|(k, e)| !busy.contains(&k.0) && e.last_used.elapsed() >= idle).map(|(k, _)| k.clone()).collect();
+            self.reset.lock().unwrap().extend(keys.iter().cloned());
+            let batch = self.take(&mut s, &keys);
             // Count the whole batch before the lock is released, so Quit sees it.
             self.active.fetch_add(batch.len(), SeqCst);
             batch
@@ -367,6 +503,7 @@ impl SessionManager {
         }
         let all: Vec<_> = {
             let mut s = self.sessions.lock().await;
+            self.procs.lock().unwrap().clear();
             let all: Vec<_> = s.drain().map(|(_, e)| e.backend).collect();
             self.active.fetch_add(all.len(), SeqCst);
             all
@@ -385,7 +522,6 @@ impl SessionManager {
         self.sessions.lock().await.len()
     }
 }
-
 
 #[cfg(test)]
 mod tests {

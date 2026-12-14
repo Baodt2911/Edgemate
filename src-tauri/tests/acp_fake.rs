@@ -628,3 +628,138 @@ async fn unknown_session_is_resume_failed() {
 async fn no_load_capability_is_resume_failed() {
     assert_eq!(resume(&[("FAKE_NO_LOAD", "1".into())], "s-old").await.err(), Some(StartError::ResumeFailed));
 }
+
+// ---- plan 3: processes per (conversation, agent), cap, resume fallback
+
+use edgemate_lib::agent::manager::{Reject, Start};
+
+fn pids(log: &Path) -> Vec<u32> {
+    std::fs::read_to_string(log).unwrap_or_default().lines().filter_map(|l| l.strip_prefix("pid:")).map(|p| p.trim().parse().unwrap()).collect()
+}
+
+async fn turn(m: &SessionManager, conv: &str, agent: AgentKind) -> Vec<AgentEvent> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    m.send(conv, agent, std::env::temp_dir(), "hi".into(), tx).await;
+    drain(&mut rx)
+}
+
+#[tokio::test]
+async fn processes_are_per_conversation_and_agent() {
+    let log = tmp();
+    let m = SessionManager::new(factory(vec![("FAKE_LOG", log.path().display().to_string())]));
+    turn(&m, "c1", AgentKind::Agy).await;
+    turn(&m, "c1", AgentKind::Codex).await;
+    assert_eq!(m.live().await, 2);
+    turn(&m, "c1", AgentKind::Agy).await;
+    assert_eq!(m.live().await, 2);
+    assert_eq!(pids(log.path()).len(), 2, "the first agent's process was reused");
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn fifth_process_replaces_oldest_idle() {
+    let log = tmp();
+    let m = SessionManager::new(factory(vec![("FAKE_LOG", log.path().display().to_string())])).with_max_live(2);
+    turn(&m, "c1", AgentKind::Agy).await;
+    turn(&m, "c2", AgentKind::Agy).await;
+    turn(&m, "c3", AgentKind::Agy).await;
+    assert_eq!(m.live().await, 2);
+    let p = pids(log.path());
+    assert!(!alive(p[0]), "the longest idle process (c1) was stopped");
+    assert!(running(p[1]) && running(p[2]));
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn all_running_is_limit() {
+    let log = tmp();
+    let m = Arc::new(SessionManager::new(factory(vec![("FAKE_HANG_PROMPT", "1".into()), ("FAKE_LOG", log.path().display().to_string())])).with_max_live(2).with_cancel_grace(Duration::from_millis(300)));
+    for c in ["c1", "c2"] {
+        m.reserve_for(c, AgentKind::Agy).unwrap();
+        let (m2, c) = (m.clone(), c.to_string());
+        tokio::spawn(async move {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            m2.run_reserved(&c, AgentKind::Agy, std::env::temp_dir(), Prompt::text("hi"), tx).await;
+        });
+    }
+    for _ in 0..100 {
+        if std::fs::read_to_string(log.path()).unwrap_or_default().matches("\nprompt").count() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(m.reserve_for("c3", AgentKind::Agy), Err(Reject::Limit));
+    assert_eq!(m.reserve_for("c1", AgentKind::Codex), Err(Reject::Busy));
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn failed_resume_starts_fresh_with_fallback() {
+    let log = tmp();
+    let m = SessionManager::new(factory(vec![("FAKE_RESUME_FAIL", "1".into()), ("FAKE_LOG", log.path().display().to_string())]));
+    m.reserve_for("c1", AgentKind::Agy).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let start = Start { resume: Some("s-old".into()), fallback: Some(Prompt::text("HISTORY + Q")) };
+    m.run_with("c1", AgentKind::Agy, std::env::temp_dir(), Prompt::text("Q"), start, tx).await;
+    let evs = drain(&mut rx);
+    assert!(matches!(evs.first(), Some(AgentEvent::Notice { code, .. }) if code == "context_moved"), "{evs:?}");
+    assert!(evs.contains(&AgentEvent::Session { conv_id: "c1".into(), agent: AgentKind::Agy, native_id: "s1".into() }), "{evs:?}");
+    assert!(matches!(evs.last(), Some(AgentEvent::TurnEnd { .. })), "{evs:?}");
+    let l = std::fs::read_to_string(log.path()).unwrap();
+    assert!(l.contains("load:s-old"), "{l}");
+    assert!(l.contains("text:HISTORY + Q") && !l.contains("text:Q\n"), "{l}");
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn resumed_session_is_reported_without_notice() {
+    let m = SessionManager::new(factory(vec![]));
+    m.reserve_for("c1", AgentKind::Agy).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    m.run_with("c1", AgentKind::Agy, std::env::temp_dir(), Prompt::text("Q"), Start { resume: Some("s-old".into()), fallback: None }, tx).await;
+    let evs = drain(&mut rx);
+    assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Notice { .. })), "{evs:?}");
+    assert!(evs.contains(&AgentEvent::Session { conv_id: "c1".into(), agent: AgentKind::Agy, native_id: "s-old".into() }), "{evs:?}");
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn no_resend_after_prompt_taken() {
+    let log = tmp();
+    let m = SessionManager::new(factory(vec![("FAKE_CRASH", "1".into()), ("FAKE_LOG", log.path().display().to_string())]));
+    m.reserve_for("c1", AgentKind::Agy).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    m.run_with("c1", AgentKind::Agy, std::env::temp_dir(), Prompt::text("Q"), Start { resume: Some("s-old".into()), fallback: Some(Prompt::text("H+Q")) }, tx).await;
+    let evs = drain(&mut rx);
+    assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::Crashed, .. })), "{evs:?}");
+    assert_eq!(std::fs::read_to_string(log.path()).unwrap().matches("\nprompt\n").count(), 1, "sent once");
+}
+
+#[tokio::test]
+async fn discard_stops_all_agents_of_a_conversation() {
+    let log = tmp();
+    let m = Arc::new(SessionManager::new(factory(vec![("FAKE_LOG", log.path().display().to_string())])).with_cancel_grace(Duration::from_millis(300)));
+    turn(&m, "c1", AgentKind::Agy).await;
+    turn(&m, "c1", AgentKind::Codex).await;
+    turn(&m, "c2", AgentKind::Agy).await;
+    m.discard("c1").await;
+    assert_eq!(m.live().await, 1);
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn discard_stops_a_running_turn() {
+    let log = tmp();
+    let m = Arc::new(SessionManager::new(factory(vec![("FAKE_HANG_PROMPT", "1".into()), ("FAKE_IGNORE_EOF", "1".into()), ("FAKE_LOG", log.path().display().to_string())])).with_cancel_grace(Duration::from_millis(300)));
+    m.reserve_for("c1", AgentKind::Agy).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let m2 = m.clone();
+    let t = tokio::spawn(async move { m2.run_reserved("c1", AgentKind::Agy, std::env::temp_dir(), Prompt::text("hi"), tx).await });
+    wait_for(log.path(), "prompt").await;
+    let pid = pid_from(log.path()).await;
+    m.discard("c1").await;
+    t.await.unwrap();
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
+    assert_eq!(m.live().await, 0);
+    assert!(!alive(pid));
+}
