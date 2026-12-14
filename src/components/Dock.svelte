@@ -312,10 +312,13 @@
       else if (matchesEvent(cfg.hotkey_model, e)) { e.preventDefault(); openPicker(); }
     };
     window.addEventListener("keydown", hot);
+    // A switch-agent menu opening closes the dock's own popovers (the event names its element; the Esc chain sends none).
+    const otherMenuOpened = (e: Event) => { if ((e as CustomEvent).detail instanceof HTMLElement) closePopovers(null, false); };
+    window.addEventListener("edgemate:close-menus", otherMenuOpened);
     // Clicking into the dock must give it the keyboard (the WM will not do it for a dock window).
     const grabFocus = () => { if (!document.hasFocus()) api.focusDock().catch(() => {}); };
     window.addEventListener("pointerdown", grabFocus, true);
-    return () => { ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); un.forEach((p) => p.then((f) => f())); };
+    return () => { ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); window.removeEventListener("edgemate:close-menus", otherMenuOpened); un.forEach((p) => p.then((f) => f())); };
   });
 
   /** What Esc closes, in order: the first open one only; none open hides the dock.
@@ -480,9 +483,17 @@
     clearTimeout(histTimer);
     histTimer = setTimeout(() => refreshList(), 150);
   }
+  /** One popover at a time: every one but `keep` closes (`tell`: also the switch-agent menus, which hear it by event). */
+  function closePopovers(keep: "ring" | "picker" | "history" | "menu" | null, tell = true) {
+    if (keep !== "menu") menuOpen = false;
+    if (keep !== "ring") ringOpen = null;
+    if (keep !== "picker") pickerOpen = false;
+    if (keep !== "history") historyOpen = false;
+    if (tell) window.dispatchEvent(new Event("edgemate:close-menus"));
+  }
   function toggleHistory() {
     historyOpen = !historyOpen;
-    if (historyOpen) { menuOpen = false; pickerOpen = false; refreshList(); }
+    if (historyOpen) { closePopovers("history"); refreshList(); }
   }
   /** Show a saved conversation (a running one keeps streaming into it). */
   async function openConv(id: string) {
@@ -757,7 +768,7 @@
   /** The picker only opens between turns (agent, model and effort are fixed while answering). */
   function openPicker() {
     if (chat.running) return;
-    menuOpen = false;
+    closePopovers("picker");
     pickerOpen = true;
     for (const a of ["agy", "codex", "claude"] as const) loadCatalog(a); // a CLI may have been installed or signed in since
   }
@@ -782,8 +793,7 @@
   }
   /** The panel replaces every popover (also when the tray asks for it). */
   function openSettings() {
-    menuOpen = false; ringOpen = null; pickerOpen = false; historyOpen = false;
-    window.dispatchEvent(new Event("edgemate:close-menus"));
+    closePopovers(null);
     settingsOpen = true;
   }
   async function copyHint(h: string) {
@@ -804,7 +814,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
     </button>
     <div class="menuwrap">
-      <button class="ib" type="button" title={t("menu", lang)} aria-label={t("menu", lang)} aria-expanded={menuOpen} onclick={() => (menuOpen = !menuOpen)}>
+      <button class="ib" type="button" title={t("menu", lang)} aria-label={t("menu", lang)} aria-expanded={menuOpen} onclick={() => { menuOpen = !menuOpen; if (menuOpen) closePopovers("menu"); }}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
       </button>
       {#if menuOpen}
@@ -861,8 +871,8 @@
   </div>
   <QuotaBanner {lang} {agent} {quotas} now={nowSec} {providers} catalogs={folderCatalogs} show={cfg?.show_quota ?? true} running={chat.running} dismissed={dismissedBand} ondismiss={(k) => (dismissedBand = k)} onswitch={useOtherAgent} />
   {#snippet rings()}
-    <ContextRing {lang} state={ctxState} open={ringOpen === "ctx"} ontoggle={(o) => (ringOpen = o ? "ctx" : null)} onnew={newChat} />
-    <QuotaRing {lang} {agent} {quotas} {providers} now={nowSec} show={cfg?.show_quota ?? true} open={ringOpen === "quota"} ontoggle={(o) => (ringOpen = o ? "quota" : null)} onrefresh={askQuota} />
+    <ContextRing {lang} state={ctxState} open={ringOpen === "ctx"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "ctx" : null; }} onnew={newChat} />
+    <QuotaRing {lang} {agent} {quotas} {providers} now={nowSec} show={cfg?.show_quota ?? true} open={ringOpen === "quota"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "quota" : null; }} onrefresh={askQuota} />
   {/snippet}
   <Composer bind:this={composer} {rings} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? (pickerOpen = false) : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onorphan={orphan} onneed={() => { if (catalog?.status !== "ready") loadCatalog(agent); }} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
   {#if ringOpen}

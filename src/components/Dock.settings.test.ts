@@ -151,13 +151,36 @@ describe("settings panel in the dock", () => {
     esc();
     expect(fake.hideDock).toHaveBeenCalledTimes(1);
   });
+  it("opening_a_popover_closes_the_others", async () => {
+    await launch();
+    const ring = () => document.querySelector(".ring") as HTMLButtonElement;
+    const menu = () => document.querySelector('button[aria-label="Menu"]') as HTMLButtonElement;
+    const hist = () => document.querySelector('button[aria-label="Chat history"]') as HTMLButtonElement;
+    ring().click(); flushSync();
+    expect(document.querySelector(".rpop")).not.toBeNull();
+    menu().click(); flushSync();
+    expect(document.querySelector(".menu")).not.toBeNull();
+    expect(document.querySelector(".rpop"), "the ring popover stays open under the menu").toBeNull();
+    ring().click(); flushSync();
+    expect(document.querySelector(".rpop")).not.toBeNull();
+    expect(document.querySelector(".menu"), "the menu stays open under the ring popover").toBeNull();
+    hist().click(); flushSync();
+    expect(document.querySelector(".rpop"), "the ring popover stays open under the history").toBeNull();
+    menu().click(); flushSync();
+    expect(document.querySelector(".menu")).not.toBeNull();
+    expect(document.querySelectorAll(".pickback").length, "history closed when the menu opened").toBe(0);
+    // The model picker closes the others too.
+    (document.querySelector(".chipbtn") as HTMLButtonElement).click(); flushSync();
+    expect(document.querySelector(".menu")).toBeNull();
+    ring().click(); flushSync();
+    expect(document.querySelector(".rpop")).not.toBeNull();
+    expect(document.querySelector(".picker"), "the picker stays open under the ring popover").toBeNull();
+  });
   it("tray_open_settings_closes_popovers_and_opens_panel", async () => {
     await launch();
     (document.querySelector(".ring") as HTMLButtonElement).click();
-    (document.querySelector('button[aria-label="Menu"]') as HTMLButtonElement).click();
     flushSync();
     expect(document.querySelector(".rpop")).not.toBeNull();
-    expect(document.querySelector(".menu")).not.toBeNull();
     handlers.settings(undefined);
     await settle();
     expect(document.querySelector(".rpop")).toBeNull();

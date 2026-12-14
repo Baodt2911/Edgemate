@@ -14,16 +14,22 @@
   const items = $derived(otherAgents(agent, quotas, providers, catalogs, lang, now));
   // The dock's Esc chain closes this menu through an event (it does not know who holds one).
   $effect(() => {
-    const close = () => (open = false);
+    // An event from another menu (its element is the detail) closes this one too; none of its own.
+    const close = (e: Event) => { if ((e as CustomEvent).detail !== wrap) open = false; };
     window.addEventListener("edgemate:close-menus", close);
     return () => window.removeEventListener("edgemate:close-menus", close);
   });
+  /** One popover at a time: opening this menu closes the others (the dock's and any other switch menu). */
+  function toggle() {
+    if (!open) window.dispatchEvent(new CustomEvent("edgemate:close-menus", { detail: wrap }));
+    open = !open;
+  }
   const away = (e: PointerEvent) => { if (open && wrap && !wrap.contains(e.target as Node)) open = false; };
 </script>
 
 <svelte:window onpointerdown={away} />
 <span class="qsw" bind:this={wrap}>
-  <button type="button" class="qswitch" disabled={running} title={running ? t("stopBeforeSwitch", lang) : ""} aria-expanded={open} onclick={() => (open = !open)}>{t("useOtherAgent", lang)}</button>
+  <button type="button" class="qswitch" disabled={running} title={running ? t("stopBeforeSwitch", lang) : ""} aria-expanded={open} onclick={toggle}>{t("useOtherAgent", lang)}</button>
   {#if open && !running}
     <div class="qmenu" role="menu">
       {#each items as it (it.agent)}
