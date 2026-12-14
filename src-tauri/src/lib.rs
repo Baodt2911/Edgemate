@@ -1,0 +1,45 @@
+pub mod config;
+
+use config::AppConfig;
+use std::sync::Mutex;
+use tauri::{Manager, State};
+
+pub struct AppState {
+    pub config: Mutex<AppConfig>,
+}
+
+fn config_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
+    app.path().app_config_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+}
+
+fn primary_monitor_width(app: &tauri::AppHandle) -> u32 {
+    app.primary_monitor().ok().flatten().map(|m| m.size().width).unwrap_or(1920)
+}
+
+#[tauri::command]
+fn get_config(state: State<AppState>) -> AppConfig {
+    state.config.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn set_config(app: tauri::AppHandle, state: State<AppState>, mut cfg: AppConfig) -> Result<AppConfig, String> {
+    cfg.dock_width = config::clamp_width(cfg.dock_width, primary_monitor_width(&app));
+    config::save(&config_dir(&app), &cfg).map_err(|e| e.to_string())?;
+    *state.config.lock().unwrap() = cfg.clone();
+    Ok(cfg)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let cfg = config::load(&config_dir(app.handle()));
+            let _ = std::fs::create_dir_all(&cfg.default_cwd);
+            app.manage(AppState { config: Mutex::new(cfg) });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![get_config, set_config])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
