@@ -24,6 +24,10 @@ Mã nguồn mở (MIT), cài được trên Linux, Windows, macOS; mỗi ngườ
 - Icon ở tray / menu bar; menu: Hiện/Ẩn, Cài đặt, Thoát. Cài đặt là popup nhỏ.
 - Agent: Claude Code, Codex, Antigravity (agy); người dùng thêm được agent ACP khác bằng cấu hình (lệnh + tham số).
 - Hiển thị markdown + code block có nút copy; streaming câu trả lời; nút dừng.
+- **Chọn model và mức suy nghĩ** ở ô nhập: chip "model · mức" mở popover gồm tab agent, danh sách model (đọc lúc chạy từ CLI: `claude --model` alias, `codex app-server` model list, `agy models`), và thanh chọn mức suy nghĩ theo những mức CLI đó hỗ trợ.
+- **Quota trực quan** ngay dưới ô nhập: thanh % đã dùng của agent đang chọn (ví dụ 5 giờ / tuần), đổi màu vàng ≥70%, đỏ ≥85%; bấm vào để xem quota cả ba agent và giờ đặt lại. Nguồn chỉ từ CLI chính chủ: Claude `rate_limit_event` trong stream-json, Codex `account/rateLimits/read` + `account/rateLimits/updated`, agy nếu ACP có báo (không có thì ẩn). Tắt được trong Cài đặt.
+- **Đổi phím tắt** trong Cài đặt: bấm vào ô phím rồi nhấn tổ hợp mới (mở/ẩn khung chat, hội thoại mới, đổi model).
+- Giao diện kính mờ (frosted glass) trên nền desktop; độ trong suốt chỉnh được trong Cài đặt.
 - Thư mục làm việc **tuỳ chọn**: mặc định là một thư mục riêng của Edgemate; người dùng có thể chọn thư mục khác cho từng hội thoại.
 - **Không giới hạn quyền**: agent được đọc/sửa file, chạy lệnh, tra web mà không hỏi duyệt
   (chế độ bỏ qua duyệt quyền chính thức của từng CLI). Trong dock chỉ hiển thị gọn một dòng
@@ -106,7 +110,7 @@ Hiện dock → focus thẳng vào ô nhập. Ẩn → gỡ phần giữ chỗ. 
 Enter gửi, Shift+Enter xuống dòng, Esc ẩn.
 
 ### 7.5 Cài đặt (popup nhỏ từ tray)
-Phím tắt · độ rộng dock · agent nào bật + mặc định · thư mục mặc định · tự khởi động cùng máy · đường dẫn tuỳ chỉnh tới CLI · agent ACP tuỳ thêm.
+Các phím tắt (đổi được) · hiện quota · độ trong suốt kính · độ rộng dock · agent nào bật + model mặc định · thư mục mặc định · tự khởi động cùng máy · đường dẫn tuỳ chỉnh tới CLI · agent ACP tuỳ thêm.
 
 ## 8. Để người làm tự quyết
 Framework UI, thư viện markdown, cấu trúc thư mục, cách test, định dạng file cấu hình, icon, auto-update (có thể bỏ ở bản đầu), mục tiêu RAM khi rảnh (~150 MB là hợp lý).
