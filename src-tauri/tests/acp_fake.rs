@@ -248,7 +248,9 @@ async fn sends_after_quit_are_refused() {
     m.shutdown_all().await;
     let (tx, mut rx) = mpsc::unbounded_channel();
     m.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await;
-    assert!(matches!(drain(&mut rx).as_slice(), [AgentEvent::TurnEnd { stop_reason, .. }] if stop_reason == "cancelled"));
+    // Refused before anything runs: no reservation is possible once Quit started.
+    assert!(matches!(drain(&mut rx).as_slice(), [AgentEvent::Error { code: ErrorCode::Busy, .. }]));
+    assert_eq!(m.live().await, 0);
 }
 
 #[tokio::test]
@@ -632,7 +634,7 @@ async fn no_load_capability_is_resume_failed() {
 
 // ---- plan 3: processes per (conversation, agent), cap, resume fallback
 
-use edgemate_lib::agent::manager::{Reject, Start};
+use edgemate_lib::agent::manager::{Fallback, Reject, Start};
 
 fn pids(log: &Path) -> Vec<u32> {
     std::fs::read_to_string(log).unwrap_or_default().lines().filter_map(|l| l.strip_prefix("pid:")).map(|p| p.trim().parse().unwrap()).collect()
@@ -700,7 +702,7 @@ async fn failed_resume_starts_fresh_with_fallback() {
     let m = SessionManager::new(factory(vec![("FAKE_RESUME_FAIL", "1".into()), ("FAKE_LOG", log.path().display().to_string())]));
     m.reserve_for("c1", AgentKind::Agy).unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let start = Start { resume: Some("s-old".into()), fallback: Some(Prompt::text("HISTORY + Q")) };
+    let start = Start { resume: Some("s-old".into()), fallback: Some(Fallback::of(Prompt::text("HISTORY + Q"))) };
     m.run_with("c1", AgentKind::Agy, std::env::temp_dir(), Prompt::text("Q"), start, tx).await;
     let evs = drain(&mut rx);
     assert!(matches!(evs.first(), Some(AgentEvent::Notice { code, .. }) if code == "context_moved"), "{evs:?}");
@@ -730,7 +732,7 @@ async fn no_resend_after_prompt_taken() {
     let m = SessionManager::new(factory(vec![("FAKE_CRASH", "1".into()), ("FAKE_LOG", log.path().display().to_string())]));
     m.reserve_for("c1", AgentKind::Agy).unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    m.run_with("c1", AgentKind::Agy, std::env::temp_dir(), Prompt::text("Q"), Start { resume: Some("s-old".into()), fallback: Some(Prompt::text("H+Q")) }, tx).await;
+    m.run_with("c1", AgentKind::Agy, std::env::temp_dir(), Prompt::text("Q"), Start { resume: Some("s-old".into()), fallback: Some(Fallback::of(Prompt::text("H+Q"))) }, tx).await;
     let evs = drain(&mut rx);
     assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::Crashed, .. })), "{evs:?}");
     assert_eq!(std::fs::read_to_string(log.path()).unwrap().matches("\nprompt\n").count(), 1, "sent once");
@@ -774,4 +776,83 @@ async fn tool_output_is_merged_across_updates() {
     b.shutdown().await;
     let done: Vec<(String, String)> = drain(&mut rx).into_iter().filter_map(|e| if let AgentEvent::ToolDone { call_id, output, .. } = e { Some((call_id, output)) } else { None }).collect();
     assert_eq!(done, vec![("t1".into(), "SPLIT-OUT".into()), ("t2".into(), "RAW-OUT".into()), ("t3".into(), String::new())]);
+}
+
+// ---- review fixes: slots, blocking, observer
+
+#[tokio::test]
+async fn switch_at_capacity_evicts_the_idle_sibling() {
+    let log = tmp();
+    // c1 answers forever (FAKE_HANG_PROMPT only for c1's agent kind: Claude), c2 is idle on agy.
+    let m = Arc::new(
+        SessionManager::new(move |k: AgentKind| {
+            let mut envs = vec![("FAKE_LOG".to_string(), log.path().display().to_string())];
+            if k == AgentKind::Claude {
+                envs.push(("FAKE_HANG_PROMPT".into(), "1".into()));
+            }
+            LaunchSpec { kind: AgentKind::Agy, program: "node".into(), args: vec![fixture()], envs }
+        })
+        .with_max_live(2)
+        .with_cancel_grace(Duration::from_millis(300)),
+    );
+    m.reserve_for("c1", AgentKind::Claude).unwrap();
+    let m1 = m.clone();
+    tokio::spawn(async move {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        m1.run_reserved("c1", AgentKind::Claude, std::env::temp_dir(), Prompt::text("hang"), tx).await;
+    });
+    turn(&m, "c2", AgentKind::Agy).await;
+    // c2 switches to Codex at capacity: its idle agy process makes room.
+    let evs = {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        m.reserve_for("c2", AgentKind::Codex).expect("an idle process can make room");
+        m.run_reserved("c2", AgentKind::Codex, std::env::temp_dir(), Prompt::text("hi"), tx).await;
+        drain(&mut rx)
+    };
+    assert!(matches!(evs.last(), Some(AgentEvent::TurnEnd { .. })), "{evs:?}");
+    assert_eq!(m.live().await, 2, "never more than the cap");
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn starting_processes_count_toward_the_cap() {
+    let m = SessionManager::new(factory(vec![])).with_max_live(1);
+    m.reserve_for("c1", AgentKind::Agy).unwrap();
+    assert_eq!(m.reserve_for("c2", AgentKind::Agy), Err(Reject::Limit), "c1's process is starting");
+    m.release("c1", 1);
+}
+
+#[tokio::test]
+async fn blocked_and_closing_refuse_reservations() {
+    let m = SessionManager::new(factory(vec![]));
+    m.block("c1");
+    assert_eq!(m.reserve_for("c1", AgentKind::Agy), Err(Reject::Busy));
+    assert!(m.reserve_for("c2", AgentKind::Agy).is_ok());
+    m.unblock("c1");
+    assert!(m.reserve_for("c1", AgentKind::Agy).is_ok());
+    m.block_all(true);
+    assert_eq!(m.reserve_for("c3", AgentKind::Agy), Err(Reject::Busy));
+    m.block_all(false);
+    m.shutdown_all().await;
+    assert_eq!(m.reserve_for("c4", AgentKind::Agy), Err(Reject::Busy), "closing");
+}
+
+#[tokio::test]
+async fn observer_sees_the_end_before_the_slot_is_free() {
+    use std::sync::{Mutex as M, OnceLock, Weak};
+    let me: Arc<OnceLock<Weak<SessionManager>>> = Arc::new(OnceLock::new());
+    let seen: Arc<M<Vec<(String, bool)>>> = Arc::new(M::new(vec![]));
+    let (me2, seen2) = (me.clone(), seen.clone());
+    let m = Arc::new(SessionManager::new(factory(vec![])).with_observer(Arc::new(move |ev: &AgentEvent| {
+        let running = me2.get().and_then(|w| w.upgrade()).is_some_and(|m| m.running("c1"));
+        let name = format!("{ev:?}").split([' ', '{']).next().unwrap_or("").to_string();
+        seen2.lock().unwrap().push((name, running));
+    })));
+    me.set(Arc::downgrade(&m)).ok();
+    turn(&m, "c1", AgentKind::Agy).await;
+    let s = seen.lock().unwrap().clone();
+    assert!(s.iter().any(|(n, _)| n == "TextDelta"), "{s:?}");
+    let end = s.iter().find(|(n, _)| n == "TurnEnd").expect("terminal observed");
+    assert!(end.1, "observed while the turn still held its slot: {s:?}");
+    m.shutdown_all().await;
 }

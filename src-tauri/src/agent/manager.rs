@@ -35,6 +35,24 @@ pub const MAX_LIVE: usize = 4;
 
 type Key = (String, AgentKind);
 
+/// Called for every event of a turn, in order, before it is forwarded; the turn's terminal event
+/// is observed while the turn still holds its slot (the history is complete when a follow-up starts).
+pub type Observer = Arc<dyn Fn(&AgentEvent) + Send + Sync>;
+
+/// Process capacity: live processes (with their last use), ones starting, ones being stopped.
+#[derive(Default)]
+struct Slots {
+    live: HashMap<Key, Instant>,
+    starting: HashSet<Key>,
+    retiring: usize,
+}
+
+impl Slots {
+    fn used(&self) -> usize {
+        self.live.len() + self.starting.len() + self.retiring
+    }
+}
+
 struct Entry {
     backend: Arc<dyn AgentBackend>,
     last_used: Instant,
@@ -45,6 +63,11 @@ struct Turn {
     id: u64,
     cancelled: Arc<AtomicBool>,
     start_cancel: Option<oneshot::Sender<()>>,
+    /// The agent this turn runs on (None until known for turns reserved without one).
+    agent: Option<AgentKind>,
+    /// The slot this turn claimed for a new process, and the idle process it displaces.
+    claimed: bool,
+    evict: Option<Key>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -59,12 +82,34 @@ pub enum Reject {
     Limit,
 }
 
+/// The prompt to send instead when resuming fails, built only if that happens.
+#[derive(Clone)]
+pub struct Fallback(pub Arc<dyn Fn() -> Prompt + Send + Sync>);
+
+impl Fallback {
+    pub fn of(p: Prompt) -> Self {
+        Fallback(Arc::new(move || p.clone()))
+    }
+}
+
+impl std::fmt::Debug for Fallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Fallback(..)")
+    }
+}
+
+impl PartialEq for Fallback {
+    fn eq(&self, o: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &o.0)
+    }
+}
+
 /// How a turn starts its agent when no process is live: resume this native session, and if the
 /// agent no longer knows it, start fresh with `fallback` (the question plus the whole history).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Start {
     pub resume: Option<String>,
-    pub fallback: Option<Prompt>,
+    pub fallback: Option<Fallback>,
 }
 
 pub struct SessionManager {
@@ -72,8 +117,12 @@ pub struct SessionManager {
     opts: SpawnOpts,
     max_live: usize,
     sessions: Mutex<HashMap<Key, Entry>>,
-    /// The keys of `sessions`, readable without awaiting (for the limit check in `reserve_for`).
-    procs: std::sync::Mutex<HashSet<Key>>,
+    /// Capacity accounting, readable without awaiting (`reserve_for` decides with it).
+    slots: std::sync::Mutex<Slots>,
+    /// Conversations being deleted (and "all", for delete-all): no new turn may start there.
+    blocked: std::sync::Mutex<HashSet<String>>,
+    block_all: AtomicBool,
+    observer: Option<Observer>,
     turns: std::sync::Mutex<HashMap<String, Turn>>,
     /// Agent sessions lost without a way back; a fresh start without `resume` gets a context_lost notice.
     reset: std::sync::Mutex<HashSet<Key>>,
@@ -110,7 +159,10 @@ impl SessionManager {
             opts: SpawnOpts::default(),
             max_live: MAX_LIVE,
             sessions: Mutex::new(HashMap::new()),
-            procs: std::sync::Mutex::new(HashSet::new()),
+            slots: std::sync::Mutex::new(Slots::default()),
+            blocked: std::sync::Mutex::new(HashSet::new()),
+            block_all: AtomicBool::new(false),
+            observer: None,
             turns: std::sync::Mutex::new(HashMap::new()),
             reset: std::sync::Mutex::new(HashSet::new()),
             closing: AtomicBool::new(false),
@@ -135,20 +187,49 @@ impl SessionManager {
         self
     }
 
+    pub fn with_observer(mut self, o: Observer) -> Self {
+        self.observer = Some(o);
+        self
+    }
+
+    /// No new turn for this conversation until `unblock` (it is being deleted).
+    pub fn block(&self, conv_id: &str) {
+        self.blocked.lock().unwrap().insert(conv_id.to_string());
+    }
+
+    pub fn unblock(&self, conv_id: &str) {
+        self.blocked.lock().unwrap().remove(conv_id);
+    }
+
+    /// No new turn anywhere while every conversation is being deleted.
+    pub fn block_all(&self, on: bool) {
+        self.block_all.store(on, SeqCst);
+    }
+
+    /// Whether every process slot is in use by a running turn (probes then wait).
+    pub fn at_capacity(&self) -> bool {
+        let t = self.turns.lock().unwrap();
+        let s = self.slots.lock().unwrap();
+        s.used() >= self.max_live && s.live.keys().all(|(c, _)| t.contains_key(c))
+    }
+
     /// Shut a backend down, counted as active work so Quit waits for the process to be gone.
     async fn retire(&self, b: Arc<dyn AgentBackend>) {
         self.active.fetch_add(1, SeqCst);
         self.retire_counted(vec![b]).await;
     }
 
-    /// Shut down backends already counted in `active` (one count each), all at once.
+    /// Shut down backends already counted in `active` (one count each), all at once. They hold
+    /// their process slots (as retiring) until they are gone.
     async fn retire_counted(&self, batch: Vec<Arc<dyn AgentBackend>>) {
         let n = batch.len();
+        self.slots.lock().unwrap().retiring += n;
         let mut set = tokio::task::JoinSet::new();
         for b in batch {
             set.spawn(async move { b.shutdown().await });
         }
         while set.join_next().await.is_some() {}
+        self.slots.lock().unwrap().retiring -= n;
         if n > 0 && self.active.fetch_sub(n, SeqCst) == n {
             self.idle.notify_waiters();
         }
@@ -156,18 +237,44 @@ impl SessionManager {
 
     /// Remove sessions (sessions lock held by the caller) and keep `procs` in step.
     fn take(&self, s: &mut HashMap<Key, Entry>, keys: &[Key]) -> Vec<Arc<dyn AgentBackend>> {
-        let mut procs = self.procs.lock().unwrap();
+        let mut slots = self.slots.lock().unwrap();
         keys.iter()
             .filter_map(|k| {
-                procs.remove(k);
+                slots.live.remove(k);
                 s.remove(k).map(|e| e.backend)
             })
             .collect()
     }
 
+    /// Keys whose agent is busy with a turn (a turn whose agent is not known yet busies its whole conversation).
+    fn busy(t: &HashMap<String, Turn>, k: &Key) -> bool {
+        t.get(&k.0).is_some_and(|turn| turn.agent.is_none_or(|a| a == k.1))
+    }
+
+    /// Claim a process slot for `key`: free capacity, else the oldest idle process (displaced).
+    /// None when every slot is busy.
+    fn claim(&self, t: &HashMap<String, Turn>, key: &Key) -> Option<Option<Key>> {
+        let mut s = self.slots.lock().unwrap();
+        if s.live.contains_key(key) || s.starting.contains(key) {
+            return Some(None);
+        }
+        if s.used() < self.max_live {
+            s.starting.insert(key.clone());
+            return Some(None);
+        }
+        let victim = s.live.iter().filter(|(k, _)| !Self::busy(t, k)).min_by_key(|(_, at)| **at).map(|(k, _)| k.clone())?;
+        s.live.remove(&victim);
+        s.retiring += 1; // until the displaced process is gone (released in run_inner)
+        s.starting.insert(key.clone());
+        Some(Some(victim))
+    }
+
     /// Reserve the conversation's turn slot (sync, before the command returns).
     /// Returns the turn's id, which a Stop must quote to reach this turn and no other.
     pub fn reserve(&self, conv_id: &str) -> Result<u64, Busy> {
+        if self.refused(conv_id) {
+            return Err(Busy);
+        }
         let mut t = self.turns.lock().unwrap();
         if t.contains_key(conv_id) {
             return Err(Busy);
@@ -180,20 +287,23 @@ impl SessionManager {
     /// Like `reserve`, also refusing when `agent` would need a new process and every live process
     /// is busy with a reply (nothing could make room).
     pub fn reserve_for(&self, conv_id: &str, agent: AgentKind) -> Result<u64, Reject> {
+        if self.refused(conv_id) {
+            return Err(Reject::Busy);
+        }
         let mut t = self.turns.lock().unwrap();
         if t.contains_key(conv_id) {
             return Err(Reject::Busy);
         }
-        {
-            let procs = self.procs.lock().unwrap();
-            let key = (conv_id.to_string(), agent);
-            if !procs.contains(&key) && procs.len() >= self.max_live && procs.iter().all(|(c, _)| t.contains_key(c)) {
-                return Err(Reject::Limit);
-            }
-        }
+        let key = (conv_id.to_string(), agent);
+        let Some(evict) = self.claim(&t, &key) else { return Err(Reject::Limit) };
+        let claimed = !self.slots.lock().unwrap().live.contains_key(&key);
         let id = self.next_turn.fetch_add(1, SeqCst);
-        t.insert(conv_id.to_string(), Turn { id, ..Turn::default() });
+        t.insert(conv_id.to_string(), Turn { id, agent: Some(agent), claimed, evict, ..Turn::default() });
         Ok(id)
+    }
+
+    fn refused(&self, conv_id: &str) -> bool {
+        self.closing.load(SeqCst) || self.block_all.load(SeqCst) || self.blocked.lock().unwrap().contains(conv_id)
     }
 
     /// Whether the conversation has a turn (reserved, starting or running).
@@ -204,8 +314,18 @@ impl SessionManager {
     /// Give back a slot reserved as `turn` that will not run (the send failed before starting).
     pub fn release(&self, conv_id: &str, turn: u64) {
         let mut t = self.turns.lock().unwrap();
-        if t.get(conv_id).is_some_and(|x| x.id == turn) {
-            t.remove(conv_id);
+        if !t.get(conv_id).is_some_and(|x| x.id == turn) {
+            return;
+        }
+        if let Some(x) = t.remove(conv_id) {
+            let mut s = self.slots.lock().unwrap();
+            if let (true, Some(a)) = (x.claimed, x.agent) {
+                s.starting.remove(&(conv_id.to_string(), a));
+            }
+            if let Some(v) = x.evict {
+                s.retiring -= 1;
+                s.live.insert(v, Instant::now());
+            }
         }
     }
 
@@ -236,19 +356,24 @@ impl SessionManager {
     pub async fn run_with(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, prompt: Prompt, start: Start, tx: EventTx) {
         self.active.fetch_add(1, SeqCst);
         let held = Arc::new(std::sync::Mutex::new(None::<AgentEvent>));
-        {
+        let ended = {
             let _guard = ActiveGuard(self, conv_id.to_string());
-            let (hold_tx, fwd) = Self::holding(tx.clone(), held.clone());
+            let (hold_tx, fwd) = Self::holding(tx.clone(), held.clone(), self.observer.clone());
             self.run_inner(conv_id, agent, cwd, prompt, start, hold_tx).await;
-            let _ = fwd.await; // every event of the turn has been forwarded or held
-        }
-        if let Some(ev) = held.lock().unwrap().take() {
+            let _ = fwd.await; // every event of the turn has been observed and forwarded or held
+            let ended = held.lock().unwrap().take();
+            if let (Some(o), Some(ev)) = (&self.observer, &ended) {
+                o(ev); // recorded before the slot is free
+            }
+            ended
+        };
+        if let Some(ev) = ended {
             let _ = tx.send(ev);
         }
     }
 
     /// A sender that forwards events but keeps the last terminal one for later.
-    fn holding(tx: EventTx, held: Arc<std::sync::Mutex<Option<AgentEvent>>>) -> (EventTx, tokio::task::JoinHandle<()>) {
+    fn holding(tx: EventTx, held: Arc<std::sync::Mutex<Option<AgentEvent>>>, observer: Option<Observer>) -> (EventTx, tokio::task::JoinHandle<()>) {
         let (h_tx, mut h_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
         let (fwd_tx, held2) = (tx, held);
         let fwd = tokio::spawn(async move {
@@ -256,6 +381,9 @@ impl SessionManager {
                 match ev {
                     AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. } => *held2.lock().unwrap() = Some(ev),
                     other => {
+                        if let Some(o) = &observer {
+                            o(&other);
+                        }
                         let _ = fwd_tx.send(other);
                     }
                 }
@@ -264,21 +392,51 @@ impl SessionManager {
         (h_tx, fwd)
     }
 
-    /// Before a new process starts: if `max_live` are live, stop the one idle the longest.
-    async fn make_room(&self, key: &Key) {
-        let victim = {
-            let mut s = self.sessions.lock().await;
-            if s.len() < self.max_live || s.contains_key(key) {
-                return;
+    /// The slot this turn uses for a new process: the one claimed at reservation, else claimed now
+    /// (turns reserved without an agent; over the cap only if nothing is idle). Displaced idle
+    /// processes are stopped first.
+    async fn take_slot(&self, conv_id: &str, key: &Key) {
+        let (evict, claimed) = {
+            let mut t = self.turns.lock().unwrap();
+            let Some(turn) = t.get_mut(conv_id) else { return };
+            turn.agent = Some(key.1);
+            if turn.claimed || turn.evict.is_some() {
+                (turn.evict.take(), true)
+            } else {
+                drop(t);
+                let t = self.turns.lock().unwrap();
+                let r = self.claim(&t, key);
+                drop(t);
+                match r {
+                    Some(v) => (v, true),
+                    None => {
+                        self.slots.lock().unwrap().starting.insert(key.clone());
+                        (None, true)
+                    }
+                }
             }
-            let busy: HashSet<String> = self.turns.lock().unwrap().keys().cloned().collect();
-            let Some(k) = s.iter().filter(|(k, _)| !busy.contains(&k.0)).min_by_key(|(_, e)| e.last_used).map(|(k, _)| k.clone()) else { return };
-            self.reset.lock().unwrap().insert(k.clone());
-            let b = self.take(&mut s, std::slice::from_ref(&k));
-            self.active.fetch_add(b.len(), SeqCst);
-            b
         };
-        self.retire_counted(victim).await;
+        let _ = claimed;
+        if let Some(v) = evict {
+            let b = {
+                let mut s = self.sessions.lock().await;
+                self.reset.lock().unwrap().insert(v.clone());
+                s.remove(&v).map(|e| e.backend)
+            };
+            if let Some(b) = b {
+                self.active.fetch_add(1, SeqCst);
+                self.retire_counted(vec![b]).await;
+            }
+            self.slots.lock().unwrap().retiring -= 1; // the claim's own count
+        }
+    }
+
+    fn started(&self, key: &Key, ok: bool) {
+        let mut s = self.slots.lock().unwrap();
+        s.starting.remove(key);
+        if ok {
+            s.live.insert(key.clone(), Instant::now());
+        }
     }
 
     /// Spawn for this turn (its Stop can abort the start).
@@ -315,23 +473,38 @@ impl SessionManager {
             None => None,
         };
         let backend = match existing {
-            Some(b) => b,
+            Some(b) => {
+                // A slot claimed for a process that turned out to be live is given back.
+                let claimed = self.turns.lock().unwrap().get_mut(conv_id).map(|t| (std::mem::take(&mut t.claimed), t.evict.take()));
+                if let Some((c, ev)) = claimed {
+                    let mut s = self.slots.lock().unwrap();
+                    if c {
+                        s.starting.remove(&key);
+                    }
+                    if let Some(v) = ev {
+                        s.retiring -= 1;
+                        s.live.insert(v, Instant::now());
+                    }
+                }
+                b
+            }
             None => {
                 let lost = self.reset.lock().unwrap().remove(&key);
                 if lost && start.resume.is_none() {
                     let _ = tx.send(AgentEvent::Notice { conv_id: conv_id.into(), code: "context_lost".into() });
                 }
-                self.make_room(&key).await;
+                self.take_slot(conv_id, &key).await;
                 let mut r = self.spawn(conv_id, agent, &cwd, &prompt, start.resume.clone()).await;
                 if r.as_ref().err() == Some(&StartError::ResumeFailed) {
                     // The agent forgot the session before it got the question: start fresh and send
                     // the question with the whole history instead.
                     let _ = tx.send(AgentEvent::Notice { conv_id: conv_id.into(), code: "context_moved".into() });
-                    if let Some(f) = start.fallback.clone() {
-                        prompt = f;
+                    if let Some(f) = &start.fallback {
+                        prompt = (f.0)();
                     }
                     r = self.spawn(conv_id, agent, &cwd, &prompt, None).await;
                 }
+                self.started(&key, matches!(r, Ok(_)) && !self.closing.load(SeqCst) && !self.cancelled(conv_id));
                 match r {
                     Ok(b) => {
                         if self.closing.load(SeqCst) || self.cancelled(conv_id) {
@@ -340,7 +513,6 @@ impl SessionManager {
                         }
                         let mut s = self.sessions.lock().await;
                         s.insert(key.clone(), Entry { backend: b.clone(), last_used: Instant::now() });
-                        self.procs.lock().unwrap().insert(key.clone());
                         b
                     }
                     Err(StartError::Cancelled) => return Self::end_cancelled(conv_id, &tx),
@@ -395,6 +567,9 @@ impl SessionManager {
         }
         if let Some(e) = self.sessions.lock().await.get_mut(&key) {
             e.last_used = Instant::now();
+        }
+        if let Some(at) = self.slots.lock().unwrap().live.get_mut(&key) {
+            *at = Instant::now();
         }
         if !backend.is_alive() {
             {
@@ -466,13 +641,14 @@ impl SessionManager {
     }
 
     /// The conversation is deleted: stop its turn (if any), then every agent it has.
-    pub async fn discard(&self, conv_id: &str) {
+    /// False when the turn did not end in time (its agents may still run).
+    pub async fn discard(&self, conv_id: &str) -> bool {
         self.cancel(conv_id).await;
         let deadline = tokio::time::Instant::now() + self.opts.cancel_grace + Duration::from_secs(8);
         while self.turns.lock().unwrap().contains_key(conv_id) && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        self.forget(conv_id).await;
+        self.forget(conv_id).await
     }
 
     /// Stop agents with no turn whose last turn ended more than `idle` ago.
@@ -487,8 +663,10 @@ impl SessionManager {
             if self.closing.load(SeqCst) {
                 return;
             }
-            let busy: HashSet<String> = self.turns.lock().unwrap().keys().cloned().collect();
-            let keys: Vec<Key> = s.iter().filter(|(k, e)| !busy.contains(&k.0) && e.last_used.elapsed() >= idle).map(|(k, _)| k.clone()).collect();
+            let keys: Vec<Key> = {
+                let t = self.turns.lock().unwrap();
+                s.iter().filter(|(k, e)| !Self::busy(&t, k) && e.last_used.elapsed() >= idle).map(|(k, _)| k.clone()).collect()
+            };
             self.reset.lock().unwrap().extend(keys.iter().cloned());
             let batch = self.take(&mut s, &keys);
             // Count the whole batch before the lock is released, so Quit sees it.
@@ -516,7 +694,7 @@ impl SessionManager {
         }
         let all: Vec<_> = {
             let mut s = self.sessions.lock().await;
-            self.procs.lock().unwrap().clear();
+            self.slots.lock().unwrap().live.clear();
             let all: Vec<_> = s.drain().map(|(_, e)| e.backend).collect();
             self.active.fetch_add(all.len(), SeqCst);
             all

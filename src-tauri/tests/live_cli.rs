@@ -107,7 +107,7 @@ async fn live_catalogs() {
 
 // ---- plan 3: resume and handoff against the real CLIs (uses quota; owner approved)
 
-use edgemate_lib::agent::manager::Start;
+use edgemate_lib::agent::manager::{Fallback, Start};
 use edgemate_lib::history::{ConvChoice, History};
 use edgemate_lib::recorder::{plan_send, Recorder};
 
@@ -160,7 +160,7 @@ async fn live_unknown_session_falls_back() {
             AgentKind::Codex => "00000000-0000-7000-8000-000000000000",
             _ => "00000000-0000-4000-8000-000000000000",
         };
-        let start = Start { resume: Some(bogus.into()), fallback: Some(cheap_prompt(kind, "Reply with just: fallback-ok")) };
+        let start = Start { resume: Some(bogus.into()), fallback: Some(Fallback::of(cheap_prompt(kind, "Reply with just: fallback-ok"))) };
         let evs = run_with(&m, &format!("bogus-{kind:?}"), kind, cheap_prompt(kind, "Reply with just: resumed"), start).await;
         println!("{kind:?}: {:?} last={:?}", text(&evs), evs.last());
         assert!(matches!(evs.first(), Some(AgentEvent::Notice { code, .. }) if code == "context_moved"), "{kind:?} {evs:?}");

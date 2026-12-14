@@ -1,6 +1,6 @@
 //! Writes agent events into the history (so chats running in the background are kept), and plans
 //! what a send gives the agent: the question, with the handoff of what it has not seen.
-use crate::agent::manager::Start;
+use crate::agent::manager::{Fallback, Start};
 use crate::agent::{AgentEvent, Prompt};
 use crate::config::AgentKind;
 use crate::handoff::{build, with_question, Mode, DEFAULT_BUDGET};
@@ -154,7 +154,7 @@ pub fn plan_send(h: &History, conv: &str, agent: AgentKind, text: &str, raw: &st
     }
     let mode = session.as_ref().map(|(_, seen)| Mode::Since(*seen)).unwrap_or(Mode::Full);
     let text_out = with_question(build(&before, mode, DEFAULT_BUDGET, agent_name), text);
-    let fallback = resume.as_ref().map(|_| Prompt::text(with_question(build(&before, Mode::Full, DEFAULT_BUDGET, agent_name), text)));
+    let fallback = resume.as_ref().map(|_| Fallback::of(Prompt::text(with_question(build(&before, Mode::Full, DEFAULT_BUDGET, agent_name), text))));
     Ok(Planned { text: text_out, start: Start { resume, fallback } })
 }
 
@@ -284,7 +284,7 @@ mod tests {
         assert!(p.text.contains("MISSED-Q") && p.text.contains("MISSED-A"), "{}", p.text);
         assert!(!p.text.contains("SEEN-Q") && !p.text.contains("SEEN-A"), "{}", p.text);
         assert_eq!(p.start.resume.as_deref(), Some("th-1"));
-        let fb = p.start.fallback.expect("fallback with the whole history");
+        let fb = (p.start.fallback.expect("fallback with the whole history").0)();
         assert!(fb.text.contains("SEEN-Q") && fb.text.contains("MISSED-A") && fb.text.ends_with("back"));
     }
 

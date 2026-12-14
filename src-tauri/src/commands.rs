@@ -1,5 +1,5 @@
 //! Chat commands: prompts go to the SessionManager, events come back as `agent-event`.
-use crate::agent::manager::{Reject, SessionManager, Start};
+use crate::agent::manager::{Fallback, Reject, SessionManager, Start};
 use crate::agent::catalog::{Catalog, CatalogStore};
 use crate::agent::launch::default_spec;
 use crate::agent::{AgentEvent, Prompt, SkillRef};
@@ -155,7 +155,11 @@ pub fn send_prompt(
         }
     };
     let prompt = Prompt { text: planned.text, images, skills: skills.unwrap_or_default(), model, effort };
-    let start = Start { resume: planned.start.resume, fallback: planned.start.fallback.map(|f| Prompt { text: f.text, ..prompt.clone() }) };
+    let base = prompt.clone();
+    let start = Start {
+        resume: planned.start.resume,
+        fallback: planned.start.fallback.map(|f| Fallback(Arc::new(move || Prompt { text: (f.0)().text, ..base.clone() }))),
+    };
     if let Some(s) = recorder.begin_turn(&conv_id, &choice, now) {
         let _ = app.emit("conversation-updated", s);
     }
