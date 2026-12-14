@@ -77,6 +77,9 @@ struct Turn {
     /// Control requests (model/effort) that must be answered before the message is sent.
     waiting: Vec<String>,
     queued: Option<Value>,
+    /// Model / effort changes asked for this turn: (request id, value), applied only on success.
+    pending_model: Option<(String, Option<String>)>,
+    pending_effort: Option<(String, Option<String>)>,
 }
 
 impl Turn {
@@ -92,7 +95,6 @@ struct Conn {
     model: Option<String>,
     effort: Option<String>,
     next: u64,
-    effort_req: Option<String>,
     turn: Option<Turn>,
 }
 
@@ -117,6 +119,12 @@ impl Conn {
     }
 
     async fn send_queued(&mut self) -> bool {
+        // Stop may have landed while model/effort changes were being answered: never send then.
+        if self.turn.as_ref().is_some_and(|t| t.flag.load(SeqCst)) {
+            let ev = self.end("cancelled");
+            self.finish(ev);
+            return true;
+        }
         let Some(msg) = self.turn.as_mut().and_then(|t| t.queued.take()) else { return true };
         self.child.send(&msg).await.is_ok()
     }
@@ -161,9 +169,22 @@ impl Conn {
             "control_response" => {
                 let id = v.pointer("/response/request_id").and_then(Value::as_str).unwrap_or("").to_string();
                 let failed = v.pointer("/response/subtype").and_then(Value::as_str) == Some("error");
-                if failed && self.effort_req.as_deref() == Some(id.as_str()) {
-                    if let Some(t) = self.turn.as_ref() {
+                let Some(t) = self.turn.as_mut() else { return };
+                if t.pending_model.as_ref().is_some_and(|(r, _)| *r == id) {
+                    let (_, model) = t.pending_model.take().unwrap_or_default();
+                    if failed {
+                        // The CLI kept its old model: do not run this turn on it.
+                        let ev = self.error(ErrorCode::RequestFailed);
+                        self.finish(ev);
+                        return;
+                    }
+                    self.model = model;
+                } else if t.pending_effort.as_ref().is_some_and(|(r, _)| *r == id) {
+                    let (_, effort) = t.pending_effort.take().unwrap_or_default();
+                    if failed {
                         let _ = t.events.send(AgentEvent::Notice { conv_id: self.conv_id.clone(), code: "effort_next_chat".into() });
+                    } else {
+                        self.effort = effort;
                     }
                 }
                 let ready = match self.turn.as_mut() {
@@ -209,21 +230,21 @@ impl Conn {
         };
         let mut waiting = vec![];
         let mut sends = vec![];
+        let (mut pending_model, mut pending_effort) = (None, None);
         if p.model.is_some() && p.model != self.model {
             let id = self.next_id("model");
             sends.push(control(&id, json!({ "subtype": "set_model", "model": p.model })));
-            waiting.push(id);
-            self.model = p.model.clone();
+            waiting.push(id.clone());
+            pending_model = Some((id, p.model.clone()));
         }
         if p.effort.is_some() && p.effort != self.effort {
             let id = self.next_id("effort");
             sends.push(control(&id, json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": p.effort } })));
-            self.effort_req = Some(id.clone());
-            waiting.push(id);
-            self.effort = p.effort.clone();
+            waiting.push(id.clone());
+            pending_effort = Some((id, p.effort.clone()));
         }
         let direct = waiting.is_empty();
-        self.turn = Some(Turn { events, done, flag, deadline: None, auth_failed: false, waiting, queued: Some(msg) });
+        self.turn = Some(Turn { events, done, flag, deadline: None, auth_failed: false, waiting, queued: Some(msg), pending_model, pending_effort });
         for s in sends {
             if self.child.send(&s).await.is_err() {
                 return false;
@@ -243,14 +264,7 @@ impl Conn {
             };
             tokio::select! {
                 biased;
-                v = rx.recv() => match v {
-                    Some(v) => self.handle(v).await,
-                    None => {
-                        let ev = self.error(ErrorCode::Crashed);
-                        self.finish(ev);
-                        return;
-                    }
-                },
+                // Ordered: a passed Stop deadline, then commands (Stop), then the agent's output.
                 _ = wait => {
                     let ev = self.end("cancelled");
                     self.finish(ev);
@@ -289,6 +303,14 @@ impl Conn {
                     }
                     Some(Cmd::Shutdown) | None => {
                         let ev = self.end("cancelled");
+                        self.finish(ev);
+                        return;
+                    }
+                },
+                v = rx.recv() => match v {
+                    Some(v) => self.handle(v).await,
+                    None => {
+                        let ev = self.error(ErrorCode::Crashed);
                         self.finish(ev);
                         return;
                     }
@@ -334,7 +356,7 @@ impl ClaudeBackend {
         }
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
-        let conn = Conn { child: child.clone(), conv_id: conv_id.clone(), model: first.model.clone(), effort: first.effort.clone(), next: 0, effort_req: None, turn: None };
+        let conn = Conn { child: child.clone(), conv_id: conv_id.clone(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {

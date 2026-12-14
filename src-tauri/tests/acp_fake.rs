@@ -496,3 +496,70 @@ async fn available_commands_are_kept() {
     assert_eq!(names, ["plan", "goal"]);
     b.shutdown().await;
 }
+
+fn quick_acp() -> SpawnOpts {
+    SpawnOpts { cancel_grace: Duration::from_millis(300), ..SpawnOpts::default() }
+}
+
+async fn acp_with(envs: &[(&str, String)], opts: SpawnOpts) -> AcpBackend {
+    let (c, rx) = oneshot::channel();
+    std::mem::forget(c);
+    AcpBackend::spawn(cmd(envs), "c1".into(), std::env::temp_dir(), opts, rx).await.expect("spawn")
+}
+
+#[tokio::test]
+async fn stop_during_a_hung_model_change_sends_no_prompt() {
+    let log = tmp();
+    let b = Arc::new(acp_with(&[("FAKE_HANG_CONFIG", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick_acp()).await);
+    let flag = Arc::new(AtomicBool::new(false));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let p = Prompt { text: "hi".into(), model: Some("m2".into()), ..Default::default() };
+    let t = tokio::spawn({
+        let (b, f) = (b.clone(), flag.clone());
+        async move { b.prompt(p, tx, f).await }
+    });
+    wait_for(log.path(), "config:model=m2").await;
+    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    b.cancel(flag).await;
+    tokio::time::timeout(Duration::from_secs(2), t).await.expect("Stop hung during model setup").unwrap();
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
+    assert!(!std::fs::read_to_string(log.path()).unwrap().lines().any(|l| l == "prompt"));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn permission_during_setup_after_stop_is_refused() {
+    let log = tmp();
+    let b = Arc::new(acp_with(&[("FAKE_SLOW_CONFIG_PERM", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick_acp()).await);
+    let flag = Arc::new(AtomicBool::new(false));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let p = Prompt { text: "hi".into(), model: Some("m2".into()), ..Default::default() };
+    let t = tokio::spawn({
+        let (b, f) = (b.clone(), flag.clone());
+        async move { b.prompt(p, tx, f).await }
+    });
+    wait_for(log.path(), "config:model=m2").await;
+    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    b.cancel(flag).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let l = std::fs::read_to_string(log.path()).unwrap();
+    assert!(l.contains("setup-permission:cancelled"), "{l}");
+    assert!(!l.lines().any(|x| x == "prompt"), "{l}");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn rejected_config_fails_the_turn_and_is_retried() {
+    let log = tmp();
+    let b = acp_with(&[("FAKE_REJECT_CONFIG", "1".into()), ("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let p = Prompt { text: "hi".into(), model: Some("m2".into()), ..Default::default() };
+    b.prompt(p.clone(), tx.clone(), Arc::new(AtomicBool::new(false))).await;
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::Error { code: ErrorCode::RequestFailed, .. })));
+    b.prompt(p, tx, Arc::new(AtomicBool::new(false))).await;
+    let l = std::fs::read_to_string(log.path()).unwrap();
+    assert_eq!(l.matches("config:model=m2").count(), 2, "{l}");
+    assert!(!l.lines().any(|x| x == "prompt"), "{l}");
+    b.shutdown().await;
+}

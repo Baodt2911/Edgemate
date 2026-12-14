@@ -48,11 +48,14 @@ pub struct Catalog {
     pub skills: Vec<SkillInfo>,
     /// Unix seconds.
     pub fetched_at: u64,
+    /// The folder the probe ran in (project commands and skills depend on it).
+    #[serde(default)]
+    pub cwd: String,
 }
 
 impl Catalog {
     pub fn empty(agent: AgentKind, status: CatalogStatus) -> Self {
-        Catalog { agent, status, models: vec![], commands: vec![], skills: vec![], fetched_at: 0 }
+        Catalog { agent, status, models: vec![], commands: vec![], skills: vec![], fetched_at: 0, cwd: String::new() }
     }
 }
 
@@ -83,14 +86,18 @@ impl Probe {
         }
     }
 
-    async fn rpc(&mut self, id: u64, method: &str, params: Value, jsonrpc: bool) -> Option<Value> {
+    /// The whole response (result or error) to a request.
+    async fn call(&mut self, id: u64, method: &str, params: Value, jsonrpc: bool) -> Option<Value> {
         let mut msg = json!({ "id": id, "method": method, "params": params });
         if jsonrpc {
             msg["jsonrpc"] = json!("2.0");
         }
         self.send(msg).await?;
-        let r = self.wait(|v| v.get("method").is_none() && v.get("id").and_then(Value::as_u64) == Some(id)).await?;
-        r.get("result").cloned()
+        self.wait(|v| v.get("method").is_none() && v.get("id").and_then(Value::as_u64) == Some(id)).await
+    }
+
+    async fn rpc(&mut self, id: u64, method: &str, params: Value, jsonrpc: bool) -> Option<Value> {
+        self.call(id, method, params, jsonrpc).await?.get("result").cloned()
     }
 }
 
@@ -137,12 +144,15 @@ async fn codex(p: &mut Probe, cwd: &Path) -> Option<Catalog> {
         .map(|k| SkillInfo { name: s(&k, "name"), description: s(&k, "description"), path: s(&k, "path") })
         .filter(|k| seen.insert(k.name.clone()))
         .collect();
-    Some(Catalog { agent: AgentKind::Codex, status: CatalogStatus::Ready, models, commands: vec![], skills, fetched_at: now_secs() })
+    Some(Catalog { agent: AgentKind::Codex, status: CatalogStatus::Ready, models, commands: vec![], skills, fetched_at: now_secs(), cwd: String::new() })
 }
 
 async fn claude(p: &mut Probe) -> Option<Catalog> {
     p.send(json!({ "type": "control_request", "request_id": "init", "request": { "subtype": "initialize" } })).await?;
     let r = p.wait(|v| v.get("type").and_then(Value::as_str) == Some("control_response") && v.pointer("/response/request_id").and_then(Value::as_str) == Some("init")).await?;
+    if r.pointer("/response/subtype").and_then(Value::as_str) != Some("success") {
+        return Some(Catalog::empty(AgentKind::Claude, CatalogStatus::Failed));
+    }
     let r = r.pointer("/response/response").cloned().unwrap_or(Value::Null);
     if r.get("account").is_some_and(Value::is_null) {
         return Some(Catalog::empty(AgentKind::Claude, CatalogStatus::SignedOut));
@@ -169,7 +179,7 @@ async fn claude(p: &mut Probe) -> Option<Catalog> {
         .flatten()
         .map(|c| CommandInfo { name: s(c, "name"), description: s(c, "description") })
         .collect();
-    Some(Catalog { agent: AgentKind::Claude, status: CatalogStatus::Ready, models, commands, skills: vec![], fetched_at: now_secs() })
+    Some(Catalog { agent: AgentKind::Claude, status: CatalogStatus::Ready, models, commands, skills: vec![], fetched_at: now_secs(), cwd: String::new() })
 }
 
 fn acp_commands(v: &Value) -> Option<Vec<CommandInfo>> {
@@ -183,7 +193,13 @@ fn acp_commands(v: &Value) -> Option<Vec<CommandInfo>> {
 async fn agy(p: &mut Probe, cwd: &Path) -> Option<Catalog> {
     let init = p.rpc(1, "initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), true).await?;
     let images = init.pointer("/agentCapabilities/promptCapabilities/image").and_then(Value::as_bool).unwrap_or(false);
-    let sess = p.rpc(2, "session/new", json!({ "cwd": cwd.display().to_string(), "mcpServers": [] }), true).await?;
+    let resp = p.call(2, "session/new", json!({ "cwd": cwd.display().to_string(), "mcpServers": [] }), true).await?;
+    if let Some(e) = resp.get("error") {
+        // ACP AUTH_REQUIRED: the agent is not signed in.
+        let status = if e.get("code").and_then(Value::as_i64) == Some(-32000) { CatalogStatus::SignedOut } else { CatalogStatus::Failed };
+        return Some(Catalog::empty(AgentKind::Agy, status));
+    }
+    let sess = resp.get("result").cloned()?;
     let opts = sess.get("configOptions").and_then(Value::as_array).cloned().unwrap_or_default();
     let opt = |id: &str| opts.iter().find(|o| o.get("id").and_then(Value::as_str) == Some(id)).cloned();
     let (model_opt, level_opt) = (opt("model"), opt("thought_level"));
@@ -211,14 +227,15 @@ async fn agy(p: &mut Probe, cwd: &Path) -> Option<Catalog> {
         let waited = tokio::time::timeout(Duration::from_secs(3), p.wait(|v| acp_commands(v).is_some())).await;
         commands = waited.ok().flatten().and_then(|v| acp_commands(&v));
     }
-    Some(Catalog { agent: AgentKind::Agy, status: CatalogStatus::Ready, models, commands: commands.unwrap_or_default(), skills: vec![], fetched_at: now_secs() })
+    Some(Catalog { agent: AgentKind::Agy, status: CatalogStatus::Ready, models, commands: commands.unwrap_or_default(), skills: vec![], fetched_at: now_secs(), cwd: String::new() })
 }
 
 /// Probe the CLI of `spec.kind` in `cwd`; never longer than `timeout`, the process is gone after.
 pub async fn fetch(spec: &LaunchSpec, cwd: &Path, timeout: Duration) -> Catalog {
     let kind = spec.kind;
-    let Ok((program, args)) = resolve(spec) else { return Catalog::empty(kind, CatalogStatus::NotFound) };
-    let Ok((child, rx)) = Child::spawn(&program, &args, &spec.envs, cwd).await else { return Catalog::empty(kind, CatalogStatus::Failed) };
+    let here = |s| Catalog { cwd: cwd.display().to_string(), ..Catalog::empty(kind, s) };
+    let Ok((program, args)) = resolve(spec) else { return here(CatalogStatus::NotFound) };
+    let Ok((child, rx)) = Child::spawn(&program, &args, &spec.envs, cwd).await else { return here(CatalogStatus::Failed) };
     let mut p = Probe { child, rx, seen: vec![] };
     let work = async {
         match kind {
@@ -229,18 +246,28 @@ pub async fn fetch(spec: &LaunchSpec, cwd: &Path, timeout: Duration) -> Catalog 
     };
     let out = tokio::time::timeout(timeout, work).await.ok().flatten();
     p.child.kill_and_wait().await;
-    out.unwrap_or_else(|| Catalog::empty(kind, CatalogStatus::Failed))
+    let mut c = out.unwrap_or_else(|| Catalog::empty(kind, CatalogStatus::Failed));
+    c.cwd = cwd.display().to_string();
+    c
 }
 
 const FILE: &str = "catalog.json";
 /// A cached catalog older than this is refreshed in the background.
 pub const STALE_SECS: u64 = 600;
+/// A probe that failed (missing CLI, signed out, error) is not tried again sooner than this.
+pub const RETRY_SECS: u64 = 60;
 
-/// Catalogs in memory and on disk; tells the caller when a refresh is due.
+/// Catalogs in memory and on disk; tells the caller when a refresh is due and owns the probes
+/// it starts, so Quit can stop them.
 pub struct CatalogStore {
     dir: PathBuf,
     map: Mutex<HashMap<AgentKind, Catalog>>,
     inflight: Mutex<HashSet<AgentKind>>,
+    /// Last probe started per agent: when, and in which folder (the folder results must match).
+    tries: Mutex<HashMap<AgentKind, (u64, String)>>,
+    closing: std::sync::atomic::AtomicBool,
+    tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
+    disk: Mutex<()>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
@@ -251,22 +278,53 @@ impl CatalogStore {
             .and_then(|b| serde_json::from_slice::<Vec<Catalog>>(&b).ok())
             .map(|v| v.into_iter().map(|c| (c.agent, c)).collect())
             .unwrap_or_default();
-        CatalogStore { dir, map: Mutex::new(map), inflight: Mutex::new(HashSet::new()), now: Arc::new(now) }
-    }
-
-    /// The cached catalog (Loading if none) and whether a refresh is due.
-    pub fn get(&self, agent: AgentKind) -> (Catalog, bool) {
-        match self.map.lock().unwrap().get(&agent) {
-            Some(c) => (c.clone(), c.status != CatalogStatus::Ready || (self.now)().saturating_sub(c.fetched_at) >= STALE_SECS),
-            None => (Catalog::empty(agent, CatalogStatus::Loading), true),
+        CatalogStore {
+            dir,
+            map: Mutex::new(map),
+            inflight: Mutex::new(HashSet::new()),
+            tries: Mutex::new(HashMap::new()),
+            closing: Default::default(),
+            tasks: Mutex::new(vec![]),
+            disk: Mutex::new(()),
+            now: Arc::new(now),
         }
     }
 
+    fn closing(&self) -> bool {
+        self.closing.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The cached catalog (Loading if none) and whether a probe in `cwd` is due: when stale, for
+    /// another folder, or after a failure once RETRY_SECS have passed since the last try.
+    pub fn get(&self, agent: AgentKind, cwd: &str) -> (Catalog, bool) {
+        let now = (self.now)();
+        let recently = self.tries.lock().unwrap().get(&agent).is_some_and(|(t, d)| d == cwd && now.saturating_sub(*t) < RETRY_SECS);
+        let entry = self.map.lock().unwrap().get(&agent).cloned();
+        let (c, due) = match entry {
+            Some(c) if c.cwd == cwd && c.status == CatalogStatus::Ready => {
+                let stale = now.saturating_sub(c.fetched_at) >= STALE_SECS;
+                (c, stale && !recently)
+            }
+            Some(c) => (c, !recently),
+            None => (Catalog::empty(agent, CatalogStatus::Loading), !recently),
+        };
+        (c, due && !self.closing())
+    }
+
+    /// Record that a probe of `agent` in `cwd` started (results for other folders are dropped).
+    pub fn note_attempt(&self, agent: AgentKind, cwd: &str) {
+        self.tries.lock().unwrap().insert(agent, ((self.now)(), cwd.to_string()));
+    }
+
     pub fn put(&self, c: Catalog) {
+        if self.tries.lock().unwrap().get(&c.agent).is_some_and(|(_, d)| *d != c.cwd) {
+            return; // a late answer for a folder the user has left
+        }
+        let _disk = self.disk.lock().unwrap();
         let all: Vec<Catalog> = {
             let mut m = self.map.lock().unwrap();
             // A probe that failed (CLI busy, slow start) does not erase what we knew.
-            if c.status == CatalogStatus::Failed && m.get(&c.agent).is_some_and(|o| o.status == CatalogStatus::Ready) {
+            if c.status == CatalogStatus::Failed && m.get(&c.agent).is_some_and(|o| o.status == CatalogStatus::Ready && o.cwd == c.cwd) {
                 return;
             }
             m.insert(c.agent, c);
@@ -290,6 +348,42 @@ impl CatalogStore {
     pub fn end(&self, agent: AgentKind) {
         self.inflight.lock().unwrap().remove(&agent);
     }
+
+    /// Probe `spec.kind` in `cwd` in the background; `done` gets the stored result. False when a
+    /// probe is already running or the app is quitting.
+    pub fn refresh(self: &Arc<Self>, spec: LaunchSpec, cwd: PathBuf, timeout: Duration, done: impl FnOnce(Catalog) + Send + 'static) -> bool {
+        let agent = spec.kind;
+        if self.closing() || !self.begin(agent) {
+            return false;
+        }
+        let dir = cwd.display().to_string();
+        self.note_attempt(agent, &dir);
+        let me = self.clone();
+        let h = tauri::async_runtime::spawn(async move {
+            let c = fetch(&spec, &cwd, timeout).await;
+            if !me.closing() {
+                me.put(c);
+                done(me.get(agent, &dir).0);
+            }
+            me.end(agent);
+        });
+        let mut tasks = self.tasks.lock().unwrap();
+        tasks.retain(|t| !t.inner().is_finished());
+        tasks.push(h);
+        true
+    }
+
+    /// Quit: no new probes; running ones are stopped (their process group is killed on drop).
+    pub async fn shutdown(&self) {
+        self.closing.store(true, std::sync::atomic::Ordering::SeqCst);
+        let tasks: Vec<_> = std::mem::take(&mut *self.tasks.lock().unwrap());
+        for t in &tasks {
+            t.abort();
+        }
+        for t in tasks {
+            let _ = t.await;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -307,16 +401,16 @@ mod tests {
         let clock = Arc::new(AtomicU64::new(1_000));
         let c2 = clock.clone();
         let store = CatalogStore::new(dir.path().to_path_buf(), move || c2.load(SeqCst));
-        let (c, due) = store.get(AgentKind::Codex);
+        let (c, due) = store.get(AgentKind::Codex, "");
         assert_eq!((c.status, due), (CatalogStatus::Loading, true));
         store.put(ready(AgentKind::Codex, 1_000));
-        assert_eq!(store.get(AgentKind::Codex).1, false);
+        assert_eq!(store.get(AgentKind::Codex, "").1, false);
         clock.store(1_000 + STALE_SECS, SeqCst);
-        let (c, due) = store.get(AgentKind::Codex);
+        let (c, due) = store.get(AgentKind::Codex, "");
         assert_eq!((c.status, due), (CatalogStatus::Ready, true), "stale cache is still served");
         // Survives a restart.
         let again = CatalogStore::new(dir.path().to_path_buf(), || 1_000);
-        assert_eq!(again.get(AgentKind::Codex).0.status, CatalogStatus::Ready);
+        assert_eq!(again.get(AgentKind::Codex, "").0.status, CatalogStatus::Ready);
     }
 
     #[test]
@@ -324,7 +418,60 @@ mod tests {
         let store = CatalogStore::new(tempfile::tempdir().unwrap().path().to_path_buf(), || 5);
         store.put(ready(AgentKind::Codex, 5));
         store.put(Catalog { fetched_at: 9, ..Catalog::empty(AgentKind::Codex, CatalogStatus::Failed) });
-        assert_eq!(store.get(AgentKind::Codex).0.status, CatalogStatus::Ready);
+        assert_eq!(store.get(AgentKind::Codex, "").0.status, CatalogStatus::Ready);
+    }
+
+    #[test]
+    fn failed_probe_is_not_retried_immediately() {
+        let clock = Arc::new(AtomicU64::new(100));
+        let c2 = clock.clone();
+        let store = CatalogStore::new(tempfile::tempdir().unwrap().path().to_path_buf(), move || c2.load(SeqCst));
+        store.note_attempt(AgentKind::Codex, "/w");
+        store.put(Catalog { cwd: "/w".into(), fetched_at: 100, ..Catalog::empty(AgentKind::Codex, CatalogStatus::NotFound) });
+        assert!(!store.get(AgentKind::Codex, "/w").1, "a missing CLI must not be probed again at once");
+        clock.store(100 + RETRY_SECS, SeqCst);
+        assert!(store.get(AgentKind::Codex, "/w").1);
+    }
+
+    #[test]
+    fn another_folder_makes_the_catalog_due() {
+        let store = CatalogStore::new(tempfile::tempdir().unwrap().path().to_path_buf(), || 5);
+        store.put(Catalog { cwd: "/a".into(), ..ready(AgentKind::Codex, 5) });
+        assert!(!store.get(AgentKind::Codex, "/a").1);
+        assert!(store.get(AgentKind::Codex, "/b").1);
+    }
+
+    #[test]
+    fn a_late_result_for_an_old_folder_is_dropped() {
+        let store = CatalogStore::new(tempfile::tempdir().unwrap().path().to_path_buf(), || 5);
+        store.note_attempt(AgentKind::Codex, "/new");
+        store.put(Catalog { cwd: "/old".into(), ..ready(AgentKind::Codex, 5) });
+        assert_eq!(store.get(AgentKind::Codex, "/new").0.status, CatalogStatus::Loading);
+    }
+
+    #[test]
+    fn concurrent_saves_leave_a_readable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(CatalogStore::new(dir.path().to_path_buf(), || 5));
+        let hs: Vec<_> = [AgentKind::Agy, AgentKind::Codex, AgentKind::Claude]
+            .into_iter()
+            .map(|a| {
+                let s = store.clone();
+                std::thread::spawn(move || {
+                    for i in 0..50 {
+                        s.put(Catalog { cwd: "/w".into(), fetched_at: i, ..Catalog::empty(a, CatalogStatus::Ready) });
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        let again = CatalogStore::new(dir.path().to_path_buf(), || 5);
+        for a in [AgentKind::Agy, AgentKind::Codex, AgentKind::Claude] {
+            let c = again.get(a, "/w").0;
+            assert_eq!((c.status, c.fetched_at), (CatalogStatus::Ready, 49), "{a:?}");
+        }
     }
 
     #[test]
@@ -340,6 +487,6 @@ mod tests {
     fn failed_or_signed_out_is_retried() {
         let store = CatalogStore::new(tempfile::tempdir().unwrap().path().to_path_buf(), || 5);
         store.put(Catalog { fetched_at: 5, ..Catalog::empty(AgentKind::Claude, CatalogStatus::SignedOut) });
-        assert!(store.get(AgentKind::Claude).1);
+        assert!(store.get(AgentKind::Claude, "").1);
     }
 }

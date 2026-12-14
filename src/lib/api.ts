@@ -31,10 +31,12 @@ export type CatalogStatus = "ready" | "loading" | "not_found" | "signed_out" | "
 export interface ModelInfo { id: string; name: string; efforts: string[]; default_effort: string | null; is_default: boolean; images: boolean }
 export interface CommandInfo { name: string; description: string }
 export interface SkillInfo { name: string; description: string; path: string }
-export interface Catalog { agent: AgentKind; status: CatalogStatus; models: ModelInfo[]; commands: CommandInfo[]; skills: SkillInfo[]; fetched_at: number }
-export const agentCatalog = (agent: AgentKind) => invoke<Catalog>("agent_catalog", { agent });
-export const refreshCatalog = (agent: AgentKind) => invoke<void>("refresh_catalog", { agent });
-export const onCatalogUpdated = (f: (agent: AgentKind) => void): Promise<UnlistenFn> => listen<AgentKind>("catalog-updated", (e) => f(e.payload));
+export interface Catalog { agent: AgentKind; status: CatalogStatus; models: ModelInfo[]; commands: CommandInfo[]; skills: SkillInfo[]; fetched_at: number; cwd: string }
+/** The cached catalog for the conversation's folder (a probe starts in the background if due). */
+export const agentCatalog = (agent: AgentKind, cwd: string | null = null) => invoke<Catalog>("agent_catalog", { agent, cwd });
+export const refreshCatalog = (agent: AgentKind, cwd: string | null = null) => invoke<void>("refresh_catalog", { agent, cwd });
+/** A probe finished; the payload is the stored catalog (no need to ask again). */
+export const onCatalogUpdated = (f: (c: Catalog) => void): Promise<UnlistenFn> => listen<Catalog>("catalog-updated", (e) => f(e.payload));
 export const searchFiles = (cwd: string, query: string) => invoke<{ path: string; dir: boolean }[]>("search_files", { cwd, query });
 /** Save a pasted image (base64 without the data: prefix); returns its file path. */
 export const saveAttachment = (data: string, mime: string) => invoke<string>("save_attachment", { data, mime });

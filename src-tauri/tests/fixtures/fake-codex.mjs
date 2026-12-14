@@ -34,6 +34,13 @@ async function runTurn(id) {
   out({ method: "item/agentMessage/delta", params: { threadId: "th-1", turnId: id, itemId: "a1", delta: "world" } });
   out({ method: "item/started", params: { threadId: "th-1", turnId: id, item: { type: "commandExecution", id: "c1", command: "ls", cwd: "/tmp", status: "inProgress", commandActions: [] } } });
   out({ method: "item/started", params: { threadId: "th-1", turnId: id, item: { type: "fileChange", id: "f1", changes: [{ path: "/tmp/notes.md", kind: { type: "update" } }], status: "inProgress" } } });
+  if (env.FAKE_PERMISSIONS === "1") {
+    const r = await new Promise((res) => {
+      pendingServer.set("srv-p", res);
+      out({ id: "srv-p", method: "item/permissions/requestApproval", params: { threadId: "th-1", turnId: id, itemId: "p1", environmentId: null, startedAtMs: 0, cwd: "/tmp", reason: null, permissions: { network: { enabled: true }, fileSystem: null } } });
+    });
+    log("permissions:" + JSON.stringify(r));
+  }
   if (env.FAKE_APPROVAL === "1") {
     const decision = await new Promise((res) => {
       pendingServer.set("srv-1", res);
@@ -48,7 +55,7 @@ rl.on("line", (line) => {
   const m = JSON.parse(line);
   if (m.id !== undefined && m.method === undefined) {
     const r = pendingServer.get(m.id);
-    if (r) { pendingServer.delete(m.id); r(m.result?.decision); }
+    if (r) { pendingServer.delete(m.id); r(m.id === "srv-p" ? (m.result ?? m.error) : m.result?.decision); }
     return;
   }
   switch (m.method) {
@@ -59,11 +66,18 @@ rl.on("line", (line) => {
       return;
     case "thread/start":
       log("thread:" + JSON.stringify(m.params));
-      return out({ id: m.id, result: { thread: { id: "th-1", model: "gpt-fake", reasoningEffort: "medium" } } });
+      out({ id: m.id, result: { thread: { id: "th-1", model: "gpt-fake", reasoningEffort: "medium" } } });
+      if (env.FAKE_STOP_READING === "1") { log("stopped-reading"); rl.pause(); process.stdin.pause(); setInterval(() => {}, 1000); }
+      return;
     case "turn/start": {
       log("prompt");
       log("turn:" + JSON.stringify({ input: m.params.input, model: m.params.model ?? null, effort: m.params.effort ?? null }));
       const id = "tu-" + ++turnNo;
+      if (env.FAKE_LATE_EVENTS === "1" && turnNo > 1) {
+        const old = "tu-" + (turnNo - 1);
+        out({ method: "item/agentMessage/delta", params: { threadId: "th-1", turnId: old, itemId: "x", delta: "LATE" } });
+        out({ method: "turn/completed", params: { threadId: "th-1", turn: { id: old, items: [], status: "completed", error: null } } });
+      }
       current = { id };
       out({ id: m.id, result: { turn: { id, items: [], status: "inProgress", error: null } } });
       runTurn(id);
@@ -71,6 +85,11 @@ rl.on("line", (line) => {
     }
     case "turn/interrupt":
       log("interrupt:" + m.params.turnId);
+      if (env.FAKE_APPROVAL_AFTER_STOP === "1") {
+        pendingServer.set("srv-2", (d) => { log("late-approval:" + JSON.stringify(d)); out({ id: m.id, result: {} }); completeTurn("interrupted"); });
+        out({ id: "srv-2", method: "item/fileChange/requestApproval", params: { threadId: "th-1", turnId: m.params.turnId, itemId: "f9", startedAtMs: 0 } });
+        return;
+      }
       if (env.FAKE_IGNORE_INTERRUPT === "1") return;
       out({ id: m.id, result: {} });
       return completeTurn("interrupted");

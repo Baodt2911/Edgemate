@@ -4,14 +4,16 @@
   import { composerHeight } from "$lib/composerSize";
   import { checkImage, insertImage, removeImage, syncTokens, MAX_IMAGES, type Att } from "$lib/attachments";
   import * as api from "$lib/api";
-  import { accept, edgemateCommands, rank, trigger, type Trigger } from "$lib/autocomplete";
+  import { acceptAt, edgemateCommands, rank, trigger, type Trigger } from "$lib/autocomplete";
+  import { createSerial, submitDraft } from "$lib/draft";
   import Suggest, { type SuggestItem } from "./Suggest.svelte";
 
   let { lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal }: {
     lang: Lang; agentName: string; chip?: string; chipLocked?: boolean; onchip?: () => void; folderLabel: string; folderLocked?: boolean; running?: boolean;
     /** The agent's `/` commands; `skills` is null for agents without `$` (all but Codex). */
     commands?: api.CommandInfo[]; skills?: api.SkillInfo[] | null; cwd?: string;
-    onsend: (text: string, atts: Att[]) => void; onstop: () => void; onfolder: () => void;
+    /** Returns false when the dock refused the send (the draft is then kept). */
+    onsend: (text: string, atts: Att[]) => boolean; onstop: () => void; onfolder: () => void;
     onerror: (key: MsgKey) => void; onimage: (url: string, label: string) => void; onlocal: (cmd: string) => void;
   } = $props();
 
@@ -24,9 +26,11 @@
   let fileReq = 0;
   let fileTimer: ReturnType<typeof setTimeout> | undefined;
 
-  function closeAc() { trig = null; acItems = []; clearTimeout(fileTimer); }
+  function closeAc() { trig = null; acItems = []; fileReq++; clearTimeout(fileTimer); }
 
   function updateAc() {
+    fileReq++; // a pending @ search belongs to the previous trigger
+    clearTimeout(fileTimer);
     const caret = ta?.selectionStart ?? text.length;
     const tr = trigger(text, caret);
     if (!tr) return closeAc();
@@ -65,15 +69,21 @@
     const it = acItems[i];
     if (!it || !trig) return;
     const caret = ta?.selectionStart ?? text.length;
+    // The caret may have moved since the list was drawn: act only on the trigger under it now.
+    const now = trigger(text, caret);
+    if (!now || now.char !== trig.char) { closeAc(); return; }
     if (it.local) {
-      text = text.slice(0, trig.start) + text.slice(caret);
+      text = text.slice(0, now.start) + text.slice(caret);
       closeAc();
       onlocal(it.local);
       return;
     }
-    const r = accept(text, caret, trig, it.insert);
-    text = r.text;
+    const r = acceptAt(text, caret, now.char, it.insert);
     closeAc();
+    if (!r) return;
+    const s = syncTokens(r.text, atts);
+    text = s.text;
+    atts = s.atts;
     caretTo(r.caret);
   }
 
@@ -112,24 +122,33 @@
     });
   }
 
-  async function addFiles(files: File[]) {
+  // Image saves run one at a time, in paste order; sending waits until they are done.
+  const saves = createSerial();
+  let saving = $state(0);
+
+  async function addOne(f: File) {
+    if (atts.length >= MAX_IMAGES) { onerror("tooManyImages"); return; }
+    const bad = checkImage(f.type, f.size);
+    if (bad) { onerror(bad === "too_large" ? "imageTooLarge" : "imageUnsupported"); return; }
+    let url: string, path: string;
+    try {
+      url = await readDataUrl(f);
+      path = await api.saveAttachment(url.slice(url.indexOf(",") + 1), f.type);
+    } catch {
+      onerror("imageUnsupported");
+      return;
+    }
+    const caret = ta?.selectionStart ?? text.length;
+    const r = insertImage(text, caret, atts, { id: crypto.randomUUID(), path, url });
+    text = r.text;
+    atts = r.atts;
+    await caretTo(r.caret);
+  }
+
+  function addFiles(files: File[]) {
     for (const f of files) {
-      if (atts.length >= MAX_IMAGES) { onerror("tooManyImages"); return; }
-      const bad = checkImage(f.type, f.size);
-      if (bad) { onerror(bad === "too_large" ? "imageTooLarge" : "imageUnsupported"); continue; }
-      let url: string, path: string;
-      try {
-        url = await readDataUrl(f);
-        path = await api.saveAttachment(url.slice(url.indexOf(",") + 1), f.type);
-      } catch {
-        onerror("imageUnsupported");
-        continue;
-      }
-      const caret = ta?.selectionStart ?? text.length;
-      const r = insertImage(text, caret, atts, { id: crypto.randomUUID(), path, url });
-      text = r.text;
-      atts = r.atts;
-      await caretTo(r.caret);
+      saving++;
+      saves(() => addOne(f)).finally(() => saving--);
     }
   }
 
@@ -163,12 +182,16 @@
   }
 
   function submit() {
-    const v = text.trim();
-    if ((!v && atts.length === 0) || running) return;
-    onsend(v, atts);
-    text = "";
-    atts = [];
-    closeAc();
+    if (running) return;
+    if (saving > 0) { onerror("imagesSaving"); return; }
+    const r = submitDraft(text, atts, onsend);
+    if (r.text === "" && r.atts.length === 0) closeAc();
+    text = r.text;
+    atts = r.atts;
+  }
+  /** Moving the caret with the keyboard re-reads the suggestion trigger. */
+  function keyup(e: KeyboardEvent) {
+    if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) updateAc();
   }
   function key(e: KeyboardEvent) {
     // Enter while an IME (e.g. Vietnamese Telex) is composing confirms the word, not the message.
@@ -202,7 +225,7 @@
   {#if trig}
     <Suggest head={acHead} items={acItems} sel={acSel} empty={acEmpty} onpick={pickAc} />
   {/if}
-  <textarea bind:this={ta} bind:value={text} rows="2" placeholder={t("askPlaceholderImages", lang)} onkeydown={key} onpaste={paste} oninput={input} onclick={updateAc} onblur={() => setTimeout(closeAc, 120)}></textarea>
+  <textarea bind:this={ta} bind:value={text} rows="2" placeholder={t("askPlaceholderImages", lang)} onkeydown={key} onkeyup={keyup} onpaste={paste} oninput={input} onclick={updateAc} onblur={() => setTimeout(closeAc, 120)}></textarea>
   <div class="crow">
     <button class="chipbtn" type="button" title={t("chipTitle", lang)} disabled={chipLocked} onclick={(e) => { e.stopPropagation(); onchip(); }}>{chip || agentName} <span class="m">▾</span></button>
     <button class="chipbtn" type="button" title={folderLocked ? t("folderLocked", lang) : t("chooseFolder", lang)} disabled={folderLocked} onclick={onfolder}>📁 {folderLabel}</button>

@@ -59,8 +59,9 @@ struct Shared {
 }
 
 impl Shared {
+    /// Permission requests are refused after Stop, and whenever no turn is running.
     fn stopping(&self) -> bool {
-        self.cancelling.load(SeqCst) || self.turn_flag.lock().unwrap().as_ref().is_some_and(|f| f.load(SeqCst))
+        self.cancelling.load(SeqCst) || self.turn_flag.lock().unwrap().as_ref().is_none_or(|f| f.load(SeqCst))
     }
 }
 
@@ -230,16 +231,44 @@ impl AcpBackend {
                                         continue;
                                     }
                                 };
-                                // Model and thinking level are session config options; set only on change.
-                                for (config, want, cur) in [("model", &prompt.model, &mut cur_model), ("thought_level", &prompt.effort, &mut cur_effort)] {
-                                    if want.is_some() && want != cur {
-                                        let v = want.clone().unwrap_or_default();
-                                        let _ = conn.send_request(SetSessionConfigOptionRequest::new(sid.clone(), config, v.as_str())).block_task().await;
-                                        *cur = want.clone();
-                                    }
-                                }
+                                // The turn is live from here: permission requests during setup see its Stop flag.
                                 shared.cancelling.store(false, SeqCst);
                                 *shared.turn_flag.lock().unwrap() = Some(turn_cancelled.clone());
+                                // Model and thinking level are session config options; set only on change,
+                                // remembered only once the agent accepted them. Stop wins over a slow reply.
+                                let mut setup_failed = false;
+                                for (config, want, cur) in [("model", &prompt.model, &mut cur_model), ("thought_level", &prompt.effort, &mut cur_effort)] {
+                                    if want.is_none() || want == cur || turn_cancelled.load(SeqCst) {
+                                        continue;
+                                    }
+                                    let v = want.clone().unwrap_or_default();
+                                    let req = conn.send_request(SetSessionConfigOptionRequest::new(sid.clone(), config, v.as_str())).block_task();
+                                    let stopped = async {
+                                        while !turn_cancelled.load(SeqCst) {
+                                            tokio::time::sleep(Duration::from_millis(25)).await;
+                                        }
+                                    };
+                                    tokio::select! {
+                                        r = req => match r {
+                                            Ok(_) => *cur = want.clone(),
+                                            Err(_) => { setup_failed = true; break; }
+                                        },
+                                        _ = stopped => break,
+                                        // An agent that never answers is retired (the next message starts afresh).
+                                        _ = tokio::time::sleep(Duration::from_secs(10)) => { setup_failed = true; shared.dead.store(true, SeqCst); break; }
+                                    }
+                                }
+                                if turn_cancelled.load(SeqCst) || setup_failed {
+                                    *shared.turn_flag.lock().unwrap() = None;
+                                    let ev = if turn_cancelled.load(SeqCst) {
+                                        AgentEvent::TurnEnd { conv_id: cid.clone(), stop_reason: "cancelled".into() }
+                                    } else {
+                                        AgentEvent::Error { conv_id: cid.clone(), code: ErrorCode::RequestFailed, hint: None }
+                                    };
+                                    let _ = events.send(ev);
+                                    let _ = done.send(());
+                                    continue;
+                                }
                                 *shared.sink.lock().unwrap() = Some(events.clone());
                                 let fut = conn.send_request(PromptRequest::new(sid.clone(), blocks)).block_task();
                                 tokio::pin!(fut);

@@ -1,4 +1,5 @@
-use edgemate_lib::agent::catalog::{fetch, CatalogStatus};
+use edgemate_lib::agent::catalog::{fetch, CatalogStatus, CatalogStore};
+use std::sync::Arc;
 use edgemate_lib::agent::launch::LaunchSpec;
 use edgemate_lib::config::AgentKind;
 use std::path::PathBuf;
@@ -97,4 +98,51 @@ async fn hung_probe_times_out_and_is_killed() {
         }
         assert!(gone, "{kind:?} probe {pid} still running");
     }
+}
+
+#[tokio::test]
+async fn claude_initialize_error_is_failed_not_ready() {
+    let c = fetch(&spec(AgentKind::Claude, &[("FAKE_INIT_ERR", "1".into())]), &std::env::temp_dir(), T).await;
+    assert_eq!(c.status, CatalogStatus::Failed);
+}
+
+#[tokio::test]
+async fn agy_auth_error_is_signed_out() {
+    let c = fetch(&spec(AgentKind::Agy, &[("FAKE_AUTH_NEW", "1".into())]), &std::env::temp_dir(), T).await;
+    assert_eq!(c.status, CatalogStatus::SignedOut);
+}
+
+#[tokio::test]
+async fn the_probe_remembers_its_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let c = fetch(&spec(AgentKind::Codex, &[]), d.path(), T).await;
+    assert_eq!(c.cwd, d.path().display().to_string());
+}
+
+#[tokio::test]
+async fn quit_kills_a_hung_probe() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(CatalogStore::new(dir.path().to_path_buf(), || 1_000));
+    let s = spec(AgentKind::Codex, &[("FAKE_HANG_INIT", "1".into()), ("FAKE_LOG", log.path().display().to_string())]);
+    assert!(store.refresh(s, std::env::temp_dir(), Duration::from_secs(60), |_| {}));
+    let mut pid = None;
+    for _ in 0..100 {
+        pid = std::fs::read_to_string(log.path()).unwrap().lines().find(|l| l.starts_with("pid:")).map(|l| l[4..].trim().parse::<u32>().unwrap());
+        if pid.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let pid = pid.expect("probe never started");
+    tokio::time::timeout(Duration::from_secs(3), store.shutdown()).await.expect("shutdown hung");
+    let alive = || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
+    for _ in 0..40 {
+        if !alive() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(!alive(), "probe {pid} outlived Quit");
+    assert!(!store.refresh(spec(AgentKind::Codex, &[]), std::env::temp_dir(), T, |_| {}), "no probe may start after Quit");
 }

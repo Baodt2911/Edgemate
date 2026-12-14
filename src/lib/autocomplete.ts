@@ -43,6 +43,14 @@ export function accept(text: string, caret: number, t: Trigger, insert: string):
   return { text: out, caret: t.start + insert.length + 1 };
 }
 
+/** Accept a suggestion only if the same trigger is still under the caret (the caret may have moved
+ *  since the list was shown); null when it is not. */
+export function acceptAt(text: string, caret: number, char: TriggerChar, insert: string): { text: string; caret: number } | null {
+  const t = trigger(text, caret);
+  if (!t || t.char !== char) return null;
+  return accept(text, caret, t, insert);
+}
+
 /** Codex skills named as `$name` (at the start or after whitespace), each once, in text order. */
 export function skillRefs(text: string, skills: { name: string; path: string }[]): { name: string; path: string }[] {
   const out: { name: string; path: string }[] = [];

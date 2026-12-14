@@ -1,52 +1,83 @@
 //! Chat commands: prompts go to the SessionManager, events come back as `agent-event`.
 use crate::agent::manager::SessionManager;
-use crate::agent::catalog::{self, Catalog, CatalogStore};
+use crate::agent::catalog::{Catalog, CatalogStore};
 use crate::agent::launch::default_spec;
-use crate::agent::{Prompt, SkillRef};
+use crate::agent::{AgentEvent, Prompt, SkillRef};
 use crate::config::AgentKind;
 use crate::AppState;
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 pub struct Agents(pub Arc<SessionManager>);
+
+/// What the webview may see of an event. Tool titles (commands, paths) can hold secrets typed into
+/// a command line and the dock only shows counts, so they stay in Rust.
+pub fn ui_event(ev: AgentEvent) -> AgentEvent {
+    match ev {
+        AgentEvent::Tool { conv_id, kind, .. } => AgentEvent::Tool { conv_id, kind, title: String::new() },
+        other => other,
+    }
+}
 pub struct Catalogs(pub Arc<CatalogStore>);
 
-/// Probe `agent`'s CLI in the background (one probe per agent at a time); emits `catalog-updated`.
-fn refresh(app: &AppHandle, agent: AgentKind) {
-    let store = app.state::<Catalogs>().0.clone();
-    if !store.begin(agent) {
-        return;
+/// A folder the webview may name: the default working folder or one the user picked with the
+/// folder dialog. Anything else falls back to the default.
+pub fn resolve_dir(asked: Option<&str>, default: &Path, picked: &HashSet<PathBuf>) -> PathBuf {
+    match asked.map(PathBuf::from) {
+        Some(p) if p == default || picked.contains(&p) => p,
+        _ => default.to_path_buf(),
     }
-    let cwd = app.state::<AppState>().config.lock().unwrap().default_cwd.clone();
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let c = catalog::fetch(&default_spec(agent), &cwd, std::time::Duration::from_secs(20)).await;
-        store.put(c);
-        store.end(agent);
-        let _ = app.emit("catalog-updated", agent);
+}
+
+fn allowed_dir(app: &AppHandle, asked: Option<&str>) -> PathBuf {
+    let st = app.state::<AppState>();
+    let default = st.config.lock().unwrap().default_cwd.clone();
+    let picked = st.picked.lock().unwrap();
+    resolve_dir(asked, &default, &picked)
+}
+
+/// Probe `agent`'s CLI in `cwd` in the background (one probe per agent at a time); the stored
+/// result is sent as `catalog-updated`.
+fn refresh(app: &AppHandle, agent: AgentKind, cwd: PathBuf) {
+    let store = app.state::<Catalogs>().0.clone();
+    let app2 = app.clone();
+    store.refresh(default_spec(agent), cwd, std::time::Duration::from_secs(20), move |c| {
+        let _ = app2.emit("catalog-updated", c);
     });
 }
 
 pub fn refresh_all_catalogs(app: &AppHandle) {
+    let cwd = allowed_dir(app, None);
     for a in [AgentKind::Agy, AgentKind::Codex, AgentKind::Claude] {
-        refresh(app, a);
+        refresh(app, a, cwd.clone());
     }
 }
 
-/// The cached catalog (Loading at first); a stale or failed one is refreshed in the background.
+/// The cached catalog (Loading at first); a stale one, one for another folder, or a failed one
+/// (after a back-off) is refreshed in the background.
 #[tauri::command]
-pub fn agent_catalog(app: AppHandle, catalogs: State<Catalogs>, agent: AgentKind) -> Catalog {
-    let (c, due) = catalogs.0.get(agent);
+pub fn agent_catalog(app: AppHandle, catalogs: State<Catalogs>, agent: AgentKind, cwd: Option<String>) -> Catalog {
+    let dir = allowed_dir(&app, cwd.as_deref());
+    let (c, due) = catalogs.0.get(agent, &dir.display().to_string());
     if due {
-        refresh(&app, agent);
+        refresh(&app, agent, dir);
     }
     c
 }
 
 #[tauri::command]
-pub fn refresh_catalog(app: AppHandle, agent: AgentKind) {
-    refresh(&app, agent);
+pub fn refresh_catalog(app: AppHandle, agent: AgentKind, cwd: Option<String>) {
+    let dir = allowed_dir(&app, cwd.as_deref());
+    refresh(&app, agent, dir);
+}
+
+/// `@` suggestions, only inside the conversation's allowed folder.
+#[tauri::command]
+pub async fn search_files(app: AppHandle, cwd: String, query: String) -> Vec<crate::files::FileHit> {
+    let root = allowed_dir(&app, Some(&cwd));
+    tauri::async_runtime::spawn_blocking(move || crate::files::search(&root, &query, 20)).await.unwrap_or_default()
 }
 
 #[tauri::command]
@@ -64,14 +95,18 @@ pub fn send_prompt(
     model: Option<String>,
     effort: Option<String>,
 ) -> Result<u64, String> {
+    let data_dir = app.path().app_data_dir().map_err(|_| "bad_attachment".to_string())?;
+    let images: Vec<PathBuf> = images.unwrap_or_default().into_iter().map(PathBuf::from).collect();
+    let images = if images.is_empty() { images } else { crate::attachments::validate(&images, &data_dir).map_err(String::from)? };
     let prompt = Prompt {
         text,
-        images: images.unwrap_or_default().into_iter().map(PathBuf::from).collect(),
+        images,
         skills: skills.unwrap_or_default(),
         model,
         effort,
     };
-    let cwd = cwd.map(PathBuf::from).unwrap_or_else(|| state.config.lock().unwrap().default_cwd.clone());
+    let cwd = allowed_dir(&app, cwd.as_deref());
+    let _ = &state;
     let mgr = agents.0.clone();
     // Reserve the turn before returning so Stop can always reach it.
     // A rejected send is answered to its caller only; the running turn is untouched.
@@ -84,7 +119,7 @@ pub fn send_prompt(
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 while let Some(ev) = rx.recv().await {
-                    let _ = app.emit("agent-event", ev);
+                    let _ = app.emit("agent-event", ui_event(ev));
                 }
             })
         };
@@ -115,7 +150,9 @@ pub async fn close_conversation(agents: State<'_, Agents>, conv_id: String) -> R
 #[tauri::command]
 pub async fn pick_folder(app: AppHandle) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
-    app.dialog().file().blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.display().to_string())
+    let p = app.dialog().file().blocking_pick_folder().and_then(|p| p.into_path().ok())?;
+    app.state::<AppState>().picked.lock().unwrap().insert(p.clone());
+    Some(p.display().to_string())
 }
 
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -128,8 +165,10 @@ pub fn quit(app: &AppHandle) {
     }
     let mgr = app.state::<Agents>().0.clone();
     let app = app.clone();
+    let catalogs = app.state::<Catalogs>().0.clone();
     tauri::async_runtime::spawn(async move {
         mgr.shutdown_all().await;
+        catalogs.shutdown().await;
         app.exit(0);
     });
 }
@@ -171,4 +210,28 @@ pub fn start_reaper(mgr: Arc<SessionManager>) {
             mgr.reap_idle(std::time::Duration::from_secs(600)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::ToolKind;
+
+    #[test]
+    fn tool_titles_never_reach_the_webview() {
+        let ev = AgentEvent::Tool { conv_id: "c".into(), kind: ToolKind::Command, title: "curl -H 'Authorization: Bearer SECRET'".into() };
+        let out = serde_json::to_string(&ui_event(ev)).unwrap();
+        assert!(!out.contains("SECRET"), "{out}");
+        let t = AgentEvent::TextDelta { conv_id: "c".into(), text: "hi".into() };
+        assert_eq!(ui_event(t.clone()), t);
+    }
+
+    #[test]
+    fn only_known_folders_are_used() {
+        let default = PathBuf::from("/home/u/.edgemate/work");
+        let picked: HashSet<PathBuf> = [PathBuf::from("/home/u/proj")].into();
+        assert_eq!(resolve_dir(Some("/home/u/proj"), &default, &picked), PathBuf::from("/home/u/proj"));
+        assert_eq!(resolve_dir(Some("/home/u/.ssh"), &default, &picked), default);
+        assert_eq!(resolve_dir(None, &default, &picked), default);
+    }
 }

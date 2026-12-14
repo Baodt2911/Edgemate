@@ -15,6 +15,7 @@
   import { agentMeta } from "$lib/agents";
   import { canSwitchAgent, chipLabel, imagesAllowed, resolveChoice, effortsFor, type Choice } from "$lib/picker";
   import { skillRefs } from "$lib/autocomplete";
+  import { createTurnTracker } from "$lib/turns";
 
   let lang = $state<Lang>(detectLanguage(navigator.language));
   let cfg = $state<api.AppConfig | null>(null);
@@ -24,7 +25,9 @@
   let catalogs = $state<Record<api.AgentKind, api.Catalog | null>>({ agy: null, codex: null, claude: null });
   let pickerOpen = $state(false);
   let agent = $state<api.AgentKind>("agy");
-  const loadCatalog = (a: api.AgentKind) => api.agentCatalog(a).then((c) => (catalogs[a] = c)).catch(() => {});
+  /** The folder probes and @ search use: the chat's folder, else the default one. */
+  const workDir = () => folder ?? cfg?.default_cwd ?? null;
+  const loadCatalog = (a: api.AgentKind) => api.agentCatalog(a, workDir()).then((c) => (catalogs[a] = c)).catch(() => {});
   const catalog = $derived(catalogs[agent]);
   const choice = $derived<Choice | null>(resolveChoice(catalog, cfg?.choices?.[agent] ?? null));
   let menuOpen = $state(false);
@@ -32,8 +35,8 @@
   let folder = $state<string | null>(null);
   let chat = $state<ChatState>(createChat(crypto.randomUUID()));
   let composer: Composer;
-  // Id of the running turn (from send); Stop quotes it so a late Stop never ends the next turn.
-  let turnId: number | null = null;
+  // The running turn's id (from send); Stop quotes it so a late Stop never ends the next turn.
+  const turns = createTurnTracker();
   // Until every listener is registered a reply could be missed, so sending waits for it.
   let ready = $state(false);
   // Content waits off to the side while hidden and slides in on show.
@@ -76,8 +79,9 @@
     un.push(api.onDockHidden(() => (away = true)));
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(enqueue));
-    un.push(api.onCatalogUpdated((a) => loadCatalog(a)));
+    un.push(api.onCatalogUpdated((c) => (catalogs[c.agent] = c)));
     for (const a of ["agy", "codex", "claude"] as const) loadCatalog(a);
+    // (config arrives asynchronously; the default folder is resolved in Rust when none is given)
     un.push(api.onOpenSettings(() => openSettings()));
     un.push(api.onHotkeyError((m) => (hotkeyWarn = m)));
     whenSubscribed(un, api.dockVisible, onShown).finally(() => (ready = true));
@@ -85,6 +89,7 @@
       if (e.key !== "Escape") return;
       if (menuOpen) { menuOpen = false; return; }
       if (pickerOpen) { pickerOpen = false; return; }
+      if (lightbox) return;
       api.hideDock().catch((err) => showToast(String(err)));
     };
     window.addEventListener("keydown", esc);
@@ -99,22 +104,23 @@
     // The old chat can never be reached again: stop its agent now.
     api.closeConversation(chat.convId).catch(() => {});
     chat = createChat(crypto.randomUUID());
-    turnId = null;
+    turns.reset();
     folder = null;
     composer?.focus();
   }
-  function send(text: string, atts: Att[] = []) {
-    if (!ready) { composer?.setDraft(text, atts); return; }
+  /** False when the dock refuses the send (the composer then keeps the draft). */
+  function send(text: string, atts: Att[] = []): boolean {
+    if (!ready) return false;
     if (atts.length && !imagesAllowed(catalog, choice)) {
-      composer?.setDraft(text, atts);
       showToast(t("notice_images_unsupported", lang), 4000);
-      return;
+      return false;
     }
     chat = userMessage(chat, text, atts.map((a) => a.url));
     const convId = chat.convId;
-    turnId = null;
     const skills = agent === "codex" ? skillRefs(text, catalog?.skills ?? []) : [];
-    api.sendPrompt(convId, agent, text, folder, { images: imagesInOrder(atts), skills, model: choice?.model ?? null, effort: choice?.effort ?? null }).then((id) => { if (chat.convId === convId) turnId = id; }).catch((err) => {
+    const sent = api.sendPrompt(convId, agent, text, folder, { images: imagesInOrder(atts), skills, model: choice?.model ?? null, effort: choice?.effort ?? null });
+    turns.begin(sent);
+    sent.catch((err) => {
       if (chat.convId !== convId) return;
       if (String(err).includes("busy")) {
         chat = revertLastTurn(chat);
@@ -124,6 +130,7 @@
         enqueue({ type: "error", conv_id: convId, code: "start_failed" });
       }
     });
+    return true;
   }
   function saveConfig(next: api.AppConfig) {
     cfg = next;
@@ -142,6 +149,7 @@
     if (cfg) saveConfig({ ...cfg, last_agent: k });
   }
   function pickModel(id: string) {
+    if (chat.running) return;
     const efforts = effortsFor(catalog, id);
     const keep = choice?.effort && efforts.includes(choice.effort) ? choice.effort : null;
     const def = catalog?.models.find((m) => m.id === id)?.default_effort ?? null;
@@ -150,18 +158,33 @@
     composer?.focus();
   }
   function pickEffort(e: string) {
+    if (chat.running) return;
     if (choice) saveChoice({ model: choice.model, effort: e });
   }
   /** Edgemate's own / commands. */
   function local(cmd: string) {
-    if (cmd === "model") pickerOpen = true;
+    if (cmd === "model") openPicker();
     else newChat();
   }
-  function stop() { api.cancelPrompt(chat.convId, turnId); }
+  /** The picker only opens between turns (agent, model and effort are fixed while answering). */
+  function openPicker() {
+    if (chat.running) return;
+    menuOpen = false;
+    pickerOpen = true;
+    loadCatalog(agent);
+  }
+  async function stop() {
+    const convId = chat.convId;
+    const id = await turns.stopTarget();
+    if (id !== null) api.cancelPrompt(convId, id);
+  }
   async function chooseFolder() {
     if (!canChangeFolder(chat)) return;
     const f = await api.pickFolder().catch(() => null);
-    if (f && canChangeFolder(chat)) folder = f;
+    if (f && canChangeFolder(chat)) {
+      folder = f;
+      loadCatalog(agent); // project commands and skills come from the chosen folder
+    }
   }
   function openSettings() { menuOpen = false; showToast(t("settingsSoon", lang, { hotkey: cfg?.hotkey_toggle ?? "Ctrl+Alt+A" })); }
   async function copyHint(h: string) {
@@ -196,7 +219,7 @@
   {:else if toast}<div class="toast">{toast}</div>{/if}
   <div class="chat" bind:this={chatEl}>
     {#if chat.messages.length === 0}
-      <div class="empty"><img class="agico big" src={meta.icon} alt="" /><div>{t("newChatWith", lang, { agent: agentName })}</div></div>
+      <div class="empty"><img class="agico big" class:inv={meta.invert} src={meta.icon} alt="" /><div>{t("newChatWith", lang, { agent: agentName })}</div></div>
     {/if}
     {#each chat.messages as m, i (i)}
       <Message role={m.role} text={m.text} {agentName} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} onimage={(url, label) => (lightbox = { url, label })} />
@@ -211,7 +234,7 @@
       </div>
     {/if}
   </div>
-  <Composer bind:this={composer} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen = !pickerOpen)} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
+  <Composer bind:this={composer} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? (pickerOpen = false) : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
   {#if pickerOpen}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="pickback" onclick={() => (pickerOpen = false)}></div>

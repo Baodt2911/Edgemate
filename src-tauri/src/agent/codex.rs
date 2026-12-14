@@ -67,8 +67,20 @@ fn tool_of(item: &Value) -> Option<(ToolKind, String)> {
 }
 
 /// Answer for an approval request: allow while the turn runs, refuse after Stop.
-fn approval_reply(method: &str, stopping: bool) -> Option<Value> {
+fn approval_reply(method: &str, params: &Value, stopping: bool) -> Option<Value> {
     match method {
+        // Grant exactly what was asked (nothing after Stop), for this turn only.
+        "item/permissions/requestApproval" => {
+            let mut granted = serde_json::Map::new();
+            if !stopping {
+                for k in ["network", "fileSystem"] {
+                    if let Some(v) = params.pointer(&format!("/permissions/{k}")).filter(|v| !v.is_null()) {
+                        granted.insert(k.into(), v.clone());
+                    }
+                }
+            }
+            Some(json!({ "permissions": granted, "scope": "turn" }))
+        }
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
             Some(json!({ "decision": if stopping { "cancel" } else { "accept" } }))
         }
@@ -114,9 +126,30 @@ struct Conn {
     thread_id: String,
     next: u64,
     turn: Option<Turn>,
+    /// Turns already finished: their late events, approvals and completions are ignored.
+    done_ids: std::collections::HashSet<String>,
 }
 
 impl Conn {
+    /// Whether an event for turn `tid` belongs to the running turn.
+    fn ours(&self, tid: Option<&str>) -> bool {
+        let Some(t) = self.turn.as_ref() else { return false };
+        match (t.id.as_deref(), tid) {
+            (Some(mine), Some(x)) => mine == x,
+            (None, Some(x)) => !self.done_ids.contains(x),
+            (_, None) => true,
+        }
+    }
+
+    fn finish(&mut self, ev: AgentEvent) {
+        if let Some(t) = self.turn.take() {
+            if let Some(id) = &t.id {
+                self.done_ids.insert(id.clone());
+            }
+            t.finish(ev);
+        }
+    }
+
     fn end(&self, reason: &str) -> AgentEvent {
         AgentEvent::TurnEnd { conv_id: self.conv_id.clone(), stop_reason: reason.into() }
     }
@@ -127,6 +160,9 @@ impl Conn {
 
     async fn interrupt(&mut self) {
         let Some(tid) = self.turn.as_ref().and_then(|t| t.id.clone()) else { return };
+        if let Some(t) = self.turn.as_mut() {
+            t.want_interrupt = false;
+        }
         let id = self.next;
         self.next += 1;
         let _ = self.child.send(&json!({ "id": id, "method": "turn/interrupt", "params": { "threadId": self.thread_id, "turnId": tid } })).await;
@@ -143,28 +179,44 @@ impl Conn {
                 }
                 if v.get("error").is_some() {
                     let ev = self.error(ErrorCode::RequestFailed);
-                    if let Some(t) = self.turn.take() {
-                        t.finish(ev);
-                    }
+                    self.finish(ev);
                     return;
                 }
-                t.id = v.pointer("/result/turn/id").and_then(Value::as_str).map(String::from);
+                if let Some(id) = v.pointer("/result/turn/id").and_then(Value::as_str) {
+                    t.id = Some(id.to_string());
+                }
                 if t.want_interrupt {
                     self.interrupt().await;
                 }
             }
             // A request from the server (approvals): answered at once.
             (Some(m), Some(id)) => {
-                let stopping = self.turn.as_ref().is_none_or(|t| t.flag.load(SeqCst));
-                let reply = match approval_reply(&m, stopping) {
+                let p = v.get("params").cloned().unwrap_or(Value::Null);
+                let tid = p.get("turnId").and_then(Value::as_str);
+                let stopping = !self.ours(tid) || self.turn.as_ref().is_none_or(|t| t.flag.load(SeqCst));
+                let reply = match approval_reply(&m, &p, stopping) {
                     Some(r) => json!({ "id": id, "result": r }),
                     None => json!({ "id": id, "error": { "code": -32601, "message": "not supported by this client" } }),
                 };
                 let _ = self.child.send(&reply).await;
             }
             (Some(m), None) => {
-                let Some(t) = self.turn.as_ref() else { return };
                 let p = v.get("params").cloned().unwrap_or(Value::Null);
+                let tid = p.get("turnId").and_then(Value::as_str).or_else(|| p.pointer("/turn/id").and_then(Value::as_str)).map(String::from);
+                if !self.ours(tid.as_deref()) {
+                    return;
+                }
+                // The turn's id, if its start reply has not arrived yet.
+                if m == "turn/started" {
+                    if let (Some(t), Some(id)) = (self.turn.as_mut(), tid.clone()) {
+                        t.id.get_or_insert(id);
+                        if t.want_interrupt {
+                            self.interrupt().await;
+                        }
+                    }
+                    return;
+                }
+                let Some(t) = self.turn.as_ref() else { return };
                 match m.as_str() {
                     "item/agentMessage/delta" => {
                         if let Some(d) = p.get("delta").and_then(Value::as_str) {
@@ -177,10 +229,6 @@ impl Conn {
                         }
                     }
                     "turn/completed" => {
-                        let tid = p.pointer("/turn/id").and_then(Value::as_str);
-                        if t.id.is_some() && tid.is_some() && t.id.as_deref() != tid {
-                            return;
-                        }
                         let stopped = t.flag.load(SeqCst);
                         let ev = match p.pointer("/turn/status").and_then(Value::as_str) {
                             Some("completed") => self.end("end_turn"),
@@ -188,9 +236,10 @@ impl Conn {
                             _ if stopped => self.end("cancelled"),
                             _ => self.error(turn_error_code(p.pointer("/turn/error").unwrap_or(&Value::Null))),
                         };
-                        if let Some(t) = self.turn.take() {
-                            t.finish(ev);
+                        if let (Some(t), Some(id)) = (self.turn.as_mut(), tid) {
+                            t.id.get_or_insert(id);
                         }
+                        self.finish(ev);
                     }
                     _ => {}
                 }
@@ -210,23 +259,12 @@ impl Conn {
             };
             tokio::select! {
                 biased;
-                v = rx.recv() => match v {
-                    Some(v) => self.handle(v).await,
-                    // The app-server exited.
-                    None => {
-                        let ev = self.error(ErrorCode::Crashed);
-                        if let Some(t) = self.turn.take() {
-                            t.finish(ev);
-                        }
-                        return;
-                    }
-                },
+                // Ordered: a passed Stop deadline, then commands (Stop), then the agent's output, so a
+                // chatty agent can never starve Stop.
                 // Stop was not honoured within the grace: the process is killed.
                 _ = wait => {
                     let ev = self.end("cancelled");
-                    if let Some(t) = self.turn.take() {
-                        t.finish(ev);
-                    }
+                    self.finish(ev);
                     return;
                 }
                 c = cmds.recv() => match c {
@@ -261,9 +299,16 @@ impl Conn {
                     }
                     Some(Cmd::Shutdown) | None => {
                         let ev = self.end("cancelled");
-                        if let Some(t) = self.turn.take() {
-                            t.finish(ev);
-                        }
+                        self.finish(ev);
+                        return;
+                    }
+                },
+                v = rx.recv() => match v {
+                    Some(v) => self.handle(v).await,
+                    // The app-server exited.
+                    None => {
+                        let ev = self.error(ErrorCode::Crashed);
+                        self.finish(ev);
                         return;
                     }
                 },
@@ -303,7 +348,7 @@ impl CodexBackend {
         };
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
-        let conn = Conn { child: child.clone(), conv_id: conv_id.clone(), thread_id, next: 10, turn: None };
+        let conn = Conn { child: child.clone(), conv_id: conv_id.clone(), thread_id, next: 10, turn: None, done_ids: Default::default() };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {

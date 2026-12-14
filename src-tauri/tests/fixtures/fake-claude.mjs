@@ -57,6 +57,8 @@ rl.on("line", (line) => {
     switch (q.subtype) {
       case "initialize":
         if (env.FAKE_HANG_INIT === "1") return;
+        if (env.FAKE_INIT_ERR === "1") return out({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: "boom" } });
+        if (env.FAKE_STOP_READING === "1") setTimeout(() => { log("stopped-reading"); rl.pause(); process.stdin.pause(); setInterval(() => {}, 1000); }, 0);
         return ok(m.request_id, {
           commands: [{ name: "review", description: "Review code", argumentHint: "" }],
           models: [
@@ -68,12 +70,18 @@ rl.on("line", (line) => {
         });
       case "interrupt":
         log("interrupt");
+        if (env.FAKE_ASK_PERMISSION_ON_INTERRUPT === "1") {
+          pending.set("perm-9", (r) => { log("late-permission:" + r?.behavior); ok(m.request_id, {}); result({ subtype: "error_during_execution", is_error: true }); });
+          return out({ type: "control_request", request_id: "perm-9", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" } } });
+        }
         if (env.FAKE_IGNORE_INTERRUPT === "1") return;
         ok(m.request_id, { still_queued: [] });
         if (busy) result({ subtype: "error_during_execution", is_error: true, stop_reason: null });
         return;
       case "set_model":
         log("set_model:" + q.model);
+        if (env.FAKE_REJECT_MODEL === "1") return out({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: "not_found" } });
+        if (env.FAKE_SLOW_CONTROL === "1") return setTimeout(() => ok(m.request_id, { model: q.model }), 600);
         return ok(m.request_id, { model: q.model });
       case "apply_flag_settings":
         log("effort:" + q.settings?.effortLevel);

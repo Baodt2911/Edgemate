@@ -237,3 +237,71 @@ async fn shutdown_ends_the_process() {
     b.shutdown().await;
     assert!(gone_soon(pid));
 }
+
+#[tokio::test]
+async fn stop_works_when_codex_stops_reading() {
+    let log = tmp();
+    let b = Arc::new(start(&[("FAKE_STOP_READING", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick()).await);
+    let pid = pid_from(log.path()).await;
+    wait_for(log.path(), "stopped-reading").await;
+    let flag = Arc::new(AtomicBool::new(false));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let big = Prompt::text("x".repeat(3 * 1024 * 1024));
+    let t = tokio::spawn({
+        let (b, f) = (b.clone(), flag.clone());
+        async move { b.prompt(big, tx, f).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    flag.store(true, SeqCst);
+    let started = std::time::Instant::now();
+    b.cancel(flag).await;
+    tokio::time::timeout(Duration::from_secs(3), t).await.expect("Stop hung on a stalled reader").unwrap();
+    assert!(started.elapsed() < Duration::from_millis(1300));
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
+    assert!(gone_soon(pid));
+}
+
+#[tokio::test]
+async fn late_events_from_an_old_turn_are_ignored() {
+    let b = start(&[("FAKE_LATE_EVENTS", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("one"), tx.clone(), Arc::new(AtomicBool::new(false))).await;
+    drain(&mut rx);
+    b.prompt(Prompt::text("two"), tx, Arc::new(AtomicBool::new(false))).await;
+    let evs = drain(&mut rx);
+    assert!(!format!("{evs:?}").contains("LATE"), "{evs:?}");
+    assert_eq!(evs.iter().filter(|e| matches!(e, AgentEvent::TextDelta { .. })).count(), 2, "{evs:?}");
+    assert!(matches!(evs.last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "end_turn"));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn permissions_request_is_granted() {
+    let log = tmp();
+    let b = start(&[("FAKE_PERMISSIONS", "1".into()), ("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    tokio::time::timeout(Duration::from_secs(5), b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false)))).await.expect("turn hung");
+    let l = logged(log.path());
+    assert!(l.contains(r#"permissions:{"permissions":{"network":{"enabled":true}},"scope":"turn"}"#), "{l}");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn approval_after_stop_is_declined() {
+    let log = tmp();
+    let b = Arc::new(
+        start(&[("FAKE_HANG_TURN", "1".into()), ("FAKE_APPROVAL_AFTER_STOP", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick()).await,
+    );
+    let flag = Arc::new(AtomicBool::new(false));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let t = tokio::spawn({
+        let (b, f) = (b.clone(), flag.clone());
+        async move { b.prompt(Prompt::text("hi"), tx, f).await }
+    });
+    wait_for(log.path(), "prompt").await;
+    flag.store(true, SeqCst);
+    b.cancel(flag).await;
+    t.await.unwrap();
+    assert!(logged(log.path()).contains(r#"late-approval:"cancel""#), "{}", logged(log.path()));
+    b.shutdown().await;
+}

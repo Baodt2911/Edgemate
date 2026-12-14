@@ -68,3 +68,46 @@ async fn kill_and_wait_returns_after_exit() {
     c.kill_and_wait().await;
     assert!(!running(pid));
 }
+
+#[tokio::test]
+async fn send_never_blocks_on_a_stalled_reader() {
+    let (c, mut rx, _) = start(&[("ECHO_STALL", "1")]).await;
+    assert_eq!(next(&mut rx).await, Some(json!({"stalled": true})));
+    let big = "x".repeat(4 * 1024 * 1024);
+    let t = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        for _ in 0..3 {
+            c.send(&json!({ "big": big })).await.unwrap();
+        }
+    })
+    .await
+    .expect("send blocked on a stalled reader");
+    assert!(t.elapsed() < Duration::from_millis(500), "send blocked for {:?}", t.elapsed());
+    let t = std::time::Instant::now();
+    c.kill_and_wait().await;
+    assert!(t.elapsed() < Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn leader_exit_kills_helpers_and_ends_the_stream() {
+    let (c, mut rx, _) = start(&[("ECHO_HELPER", "1")]).await;
+    let helper = next(&mut rx).await.unwrap()["helper"].as_u64().unwrap() as u32;
+    assert!(running(helper));
+    c.send(&json!({"exit": true})).await.unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.expect("stream never ended"), None);
+    for _ in 0..40 {
+        if !running(helper) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("helper {helper} survived its leader");
+}
+
+#[tokio::test]
+async fn invalid_utf8_line_is_skipped() {
+    let (c, mut rx, _) = start(&[("ECHO_BADUTF8", "1")]).await;
+    c.send(&json!({"c": 3})).await.unwrap();
+    assert_eq!(next(&mut rx).await, Some(json!({"echo": {"c": 3}})));
+    assert_eq!(c.skipped(), 1);
+}

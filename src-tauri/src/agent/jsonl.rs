@@ -1,25 +1,29 @@
 //! JSON-lines over a child's stdio (Codex app-server, Claude stream-json): one JSON value per
-//! line each way. The child runs in its own process group, which is killed when the handle drops.
+//! line each way. The child leads its own process group; the group is killed when the leader
+//! exits (so helpers holding stdout cannot keep a dead agent's stream open), when the handle
+//! drops, or on `kill_and_wait`. Writes are queued to a writer task, so a child that stops
+//! reading never blocks the caller (and thus never blocks Stop).
 use serde_json::Value;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, Command};
-use tokio::sync::{mpsc, Mutex};
+use tokio::process::Command;
+use tokio::sync::{mpsc, watch};
 
 pub struct Child {
-    stdin: Mutex<Option<ChildStdin>>,
-    child: Mutex<tokio::process::Child>,
+    out: Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>,
     pid: Option<u32>,
     closed: Arc<AtomicBool>,
+    exited: watch::Receiver<bool>,
     skipped: Arc<AtomicUsize>,
 }
 
 impl Child {
     /// Start `program args` in `cwd`; every JSON line it prints arrives on the receiver, which
-    /// ends when its stdout closes. Lines that are not JSON are skipped. Stderr is discarded.
+    /// ends when its stdout closes. Lines that are not JSON (or not UTF-8) are skipped. Stderr is
+    /// discarded.
     pub async fn spawn(program: &Path, args: &[String], envs: &[(String, String)], cwd: &Path) -> io::Result<(Child, mpsc::UnboundedReceiver<Value>)> {
         let mut cmd = Command::new(program);
         cmd.args(args)
@@ -32,20 +36,39 @@ impl Child {
         #[cfg(unix)]
         cmd.process_group(0);
         let mut child = cmd.spawn()?;
-        let stdin = child.stdin.take();
+        let mut stdin = child.stdin.take().ok_or_else(|| io::Error::other("no stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| io::Error::other("no stdout"))?;
         let pid = child.id();
+
+        // Writer: queued lines, written in order; ends (closing stdin) when the queue is dropped.
+        let (wtx, mut wrx) = mpsc::unbounded_channel::<Vec<u8>>();
+        tokio::spawn(async move {
+            while let Some(buf) = wrx.recv().await {
+                if stdin.write_all(&buf).await.is_err() || stdin.flush().await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        // Reader: one JSON value per line.
         let (tx, rx) = mpsc::unbounded_channel();
         let closed = Arc::new(AtomicBool::new(false));
         let skipped = Arc::new(AtomicUsize::new(0));
         let (c2, s2) = (closed.clone(), skipped.clone());
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if line.trim().is_empty() {
+            let mut r = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match r.read_until(b'\n', &mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let line = buf.trim_ascii();
+                if line.is_empty() {
                     continue;
                 }
-                match serde_json::from_str::<Value>(&line) {
+                match serde_json::from_slice::<Value>(line) {
                     Ok(v) => {
                         let _ = tx.send(v);
                     }
@@ -56,17 +79,24 @@ impl Child {
             }
             c2.store(true, SeqCst);
         });
-        Ok((Child { stdin: Mutex::new(stdin), child: Mutex::new(child), pid, closed, skipped }, rx))
+
+        // Waiter: when the leader exits, take its whole group down with it.
+        let (etx, erx) = watch::channel(false);
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+            kill_group(pid);
+            let _ = etx.send(true);
+        });
+        Ok((Child { out: Mutex::new(Some(wtx)), pid, closed, exited: erx, skipped }, rx))
     }
 
-    /// Write one value as a line.
+    /// Queue one value as a line (never waits for the child to read it).
     pub async fn send(&self, v: &Value) -> io::Result<()> {
-        let mut g = self.stdin.lock().await;
-        let w = g.as_mut().ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "stdin closed"))?;
         let mut line = serde_json::to_vec(v)?;
         line.push(b'\n');
-        w.write_all(&line).await?;
-        w.flush().await
+        let g = self.out.lock().unwrap();
+        let q = g.as_ref().ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "stdin closed"))?;
+        q.send(line).map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "stdin closed"))
     }
 
     /// Stdout has closed (the process exited or is exiting).
@@ -83,26 +113,29 @@ impl Child {
         self.pid
     }
 
-    /// Close stdin (EOF for the child).
+    /// Close stdin (EOF for the child) once queued lines are written.
     pub async fn close_stdin(&self) {
-        self.stdin.lock().await.take();
+        self.out.lock().unwrap().take();
     }
 
-    /// Kill the whole process group and wait until the process is gone.
+    fn exited(&self) -> bool {
+        *self.exited.borrow()
+    }
+
+    /// Kill the whole process group and wait until the leader is gone.
     pub async fn kill_and_wait(&self) {
-        let mut c = self.child.lock().await;
-        if matches!(c.try_wait(), Ok(None)) {
+        if !self.exited() {
             kill_group(self.pid);
         }
-        let _ = c.kill().await;
+        let mut rx = self.exited.clone();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), rx.wait_for(|e| *e)).await;
     }
 }
 
 impl Drop for Child {
     fn drop(&mut self) {
-        // Only while the leader has not been reaped: its pid (= group id) could be reused after.
-        let alive = self.child.try_lock().map(|mut c| matches!(c.try_wait(), Ok(None))).unwrap_or(true);
-        if alive {
+        // After the leader is reaped the waiter already signalled the group; its id may be reused.
+        if !self.exited() {
             kill_group(self.pid);
         }
     }

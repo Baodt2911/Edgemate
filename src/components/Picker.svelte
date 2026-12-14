@@ -19,8 +19,8 @@
   <div class="agents" role="tablist">
     {#each AGENTS as a (a.kind)}
       <button type="button" role="tab" class={"ag" + (a.kind === agent ? " on" : "")} aria-selected={a.kind === agent}
-        disabled={catalogs[a.kind]?.status === "not_found"} title={catalogs[a.kind]?.status === "not_found" ? t("pickNotFound", lang, { cli: a.cli }) : a.name}
-        onclick={() => onagent(a.kind)}><img class="agico" src={a.icon} alt="" />{a.name}</button>
+        disabled={catalogs[a.kind]?.status === "not_found"} title={catalogs[a.kind]?.status === "not_found" ? t("pickNotFound", lang, { cli: a.cli }) + " which " + a.cli : a.name}
+        onclick={() => onagent(a.kind)}><img class="agico" class:inv={a.invert} src={a.icon} alt="" />{a.name}</button>
     {/each}
   </div>
   {#if !cat || cat.status === "loading"}

@@ -7,6 +7,7 @@ const cat: Catalog = {
   agent: "codex",
   status: "ready",
   fetched_at: 1,
+  cwd: "/w",
   commands: [],
   skills: [],
   models: [

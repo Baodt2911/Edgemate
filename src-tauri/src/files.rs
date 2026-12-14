@@ -43,7 +43,7 @@ fn score(rel: &str, q: &str) -> Option<u8> {
 pub fn search(root: &Path, query: &str, limit: usize) -> Vec<FileHit> {
     let q = query.to_lowercase();
     let mut hits: Vec<(u8, FileHit)> = vec![];
-    let walk = ignore::WalkBuilder::new(root).hidden(true).git_ignore(true).require_git(false).parents(false).build();
+    let walk = ignore::WalkBuilder::new(root).hidden(true).git_ignore(true).require_git(false).parents(true).follow_links(false).build();
     for entry in walk.filter_map(Result::ok).filter(|e| e.depth() > 0).take(MAX_ENTRIES) {
         let Ok(rel) = entry.path().strip_prefix(root) else { continue };
         let rel = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
@@ -53,12 +53,6 @@ pub fn search(root: &Path, query: &str, limit: usize) -> Vec<FileHit> {
     }
     hits.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.path.len().cmp(&b.1.path.len())).then(a.1.path.cmp(&b.1.path)));
     hits.into_iter().take(limit).map(|(_, h)| h).collect()
-}
-
-/// `@` suggestions for the composer.
-#[tauri::command]
-pub async fn search_files(cwd: String, query: String) -> Vec<FileHit> {
-    tauri::async_runtime::spawn_blocking(move || search(Path::new(&cwd), &query, 20)).await.unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -116,6 +110,14 @@ mod tests {
         let d = tree(&["src/a.rs"]);
         let h = search(d.path(), "src", 20);
         assert_eq!((h[0].path.as_str(), h[0].dir), ("src", true));
+    }
+
+    #[test]
+    fn nested_project_honours_parent_gitignore() {
+        let d = tree(&["app/build/out.txt", "app/src/out.rs"]);
+        fs::write(d.path().join(".gitignore"), "build/\n").unwrap();
+        let p: Vec<String> = search(&d.path().join("app"), "out", 20).into_iter().map(|h| h.path).collect();
+        assert_eq!(p, ["src/out.rs"]);
     }
 
     #[test]

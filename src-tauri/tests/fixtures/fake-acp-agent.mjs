@@ -23,6 +23,7 @@ rl.on("line", (line) => {
     return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: env.FAKE_NO_IMAGE !== "1" } }, authMethods: [] } });
   }
   if (m.method === "session/new") {
+    if (env.FAKE_AUTH_NEW === "1") return send({ id: m.id, error: { code: -32000, message: "Authentication required" } });
     send({ id: m.id, result: { sessionId: "s1", configOptions: [
       { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }, { value: "claude-opus-5-5", name: "Claude Opus 5.5" }] },
       { id: "thought_level", name: "Thinking Level", category: "thought_level", type: "select", currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
@@ -31,7 +32,17 @@ rl.on("line", (line) => {
   }
   if (m.method === "session/set_config_option") {
     log("config:" + m.params.configId + "=" + m.params.value);
+    if (env.FAKE_HANG_CONFIG === "1") return;
+    if (env.FAKE_REJECT_CONFIG === "1") return send({ id: m.id, error: { code: -32602, message: "bad value" } });
+    if (env.FAKE_SLOW_CONFIG_PERM === "1") {
+      setTimeout(() => send({ id: 902, method: "session/request_permission", params: { sessionId: "s1", toolCall: { toolCallId: "t9" },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] } }), 400);
+      return setTimeout(() => send({ id: m.id, result: { configOptions: [] } }), 800);
+    }
     return send({ id: m.id, result: { configOptions: [] } });
+  }
+  if (m.id === 902 && m.result) {
+    return log("setup-permission:" + (m.result.outcome?.optionId ?? m.result.outcome?.outcome));
   }
   if (m.method === "session/cancel") {
     log("cancel");

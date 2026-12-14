@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { trigger, rank, accept, skillRefs } from "./autocomplete";
+import { trigger, rank, accept, skillRefs, acceptAt } from "./autocomplete";
 
 describe("autocomplete", () => {
   it("trigger only at start or after space", () => {
@@ -28,5 +28,11 @@ describe("autocomplete", () => {
   it("skills found in text map to refs", () => {
     const skills = [{ name: "deploy", description: "", path: "/s/d" }, { name: "lint", description: "", path: "/s/l" }];
     expect(skillRefs("run $deploy then $deploy and a$lint", skills)).toEqual([{ name: "deploy", path: "/s/d" }]);
+  });
+  it("accepting re-reads the trigger at the caret", () => {
+    // The caret moved away from "/re" to the end of the text: nothing may be replaced.
+    expect(acceptAt("/re and more text", 17, "/", "/review")).toBeNull();
+    expect(acceptAt("/re and more", 3, "/", "/review")).toEqual({ text: "/review  and more", caret: 8 });
+    expect(acceptAt("hi $de", 6, "/", "/review")).toBeNull();
   });
 });

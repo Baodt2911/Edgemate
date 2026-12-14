@@ -47,6 +47,7 @@ const MESSAGES = {
   cmd_model: { vi: "Đổi model", en: "Switch model" },
   cmd_clear: { vi: "Xoá khung chat", en: "Clear chat" },
   askPlaceholderImages: { vi: "Hỏi bất cứ điều gì… (dán hoặc kéo ảnh vào đây)", en: "Ask anything… (paste or drop images here)" },
+  imagesSaving: { vi: "Đang lưu ảnh, gửi lại sau giây lát.", en: "Images are still being saved. Send again in a moment." },
   removeImage: { vi: "Bỏ ảnh", en: "Remove image" },
   closeImage: { vi: "Đóng ảnh", en: "Close image" },
   imageTooLarge: { vi: "Ảnh lớn hơn 5 MB nên không đính kèm được.", en: "Images over 5 MB can't be attached." },

@@ -249,3 +249,81 @@ async fn shutdown_ends_the_process() {
     b.shutdown().await;
     assert!(gone_soon(pid));
 }
+
+#[tokio::test]
+async fn stop_works_when_claude_stops_reading() {
+    let log = tmp();
+    let b = Arc::new(start(&[("FAKE_STOP_READING", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick()).await);
+    let pid = pid_from(log.path()).await;
+    wait_for(log.path(), "stopped-reading").await;
+    let flag = no_stop();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let big = Prompt::text("x".repeat(3 * 1024 * 1024));
+    let t = tokio::spawn({
+        let (b, f) = (b.clone(), flag.clone());
+        async move { b.prompt(big, tx, f).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    flag.store(true, SeqCst);
+    let started = std::time::Instant::now();
+    b.cancel(flag).await;
+    tokio::time::timeout(Duration::from_secs(3), t).await.expect("Stop hung on a stalled reader").unwrap();
+    assert!(started.elapsed() < Duration::from_millis(1300));
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
+    assert!(gone_soon(pid));
+}
+
+#[tokio::test]
+async fn stop_while_a_model_change_is_pending_sends_nothing() {
+    let log = tmp();
+    let first = Prompt { text: "hi".into(), model: Some("default".into()), ..Default::default() };
+    let b = Arc::new(start_with(&[("FAKE_SLOW_CONTROL", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick(), &first).await);
+    let flag = no_stop();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let p = Prompt { text: "secret plan".into(), model: Some("sonnet".into()), ..Default::default() };
+    let t = tokio::spawn({
+        let (b, f) = (b.clone(), flag.clone());
+        async move { b.prompt(p, tx, f).await }
+    });
+    wait_for(log.path(), "set_model:sonnet").await;
+    flag.store(true, SeqCst);
+    b.cancel(flag).await;
+    t.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await; // the slow reply arrives after Stop
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
+    assert!(!logged(log.path()).lines().any(|l| l == "prompt"), "the message left after Stop");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn rejected_model_change_fails_the_turn_and_is_retried() {
+    let log = tmp();
+    let first = Prompt { text: "hi".into(), model: Some("default".into()), ..Default::default() };
+    let b = start_with(&[("FAKE_REJECT_MODEL", "1".into()), ("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default(), &first).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let p = Prompt { text: "hi".into(), model: Some("sonnet".into()), ..Default::default() };
+    tokio::time::timeout(Duration::from_secs(5), b.prompt(p.clone(), tx.clone(), no_stop())).await.expect("turn hung");
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::Error { code: ErrorCode::RequestFailed, .. })));
+    assert!(!logged(log.path()).lines().any(|l| l == "prompt"), "must not run on the old model");
+    tokio::time::timeout(Duration::from_secs(5), b.prompt(p, tx, no_stop())).await.expect("turn hung");
+    assert_eq!(logged(log.path()).matches("set_model:sonnet").count(), 2, "a refused choice is tried again");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn permission_after_stop_is_denied() {
+    let log = tmp();
+    let b = Arc::new(start(&[("FAKE_HANG_TURN", "1".into()), ("FAKE_ASK_PERMISSION_ON_INTERRUPT", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick()).await);
+    let flag = no_stop();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let t = tokio::spawn({
+        let (b, f) = (b.clone(), flag.clone());
+        async move { b.prompt(Prompt::text("hi"), tx, f).await }
+    });
+    wait_for(log.path(), "prompt").await;
+    flag.store(true, SeqCst);
+    b.cancel(flag).await;
+    t.await.unwrap();
+    assert!(logged(log.path()).contains("late-permission:deny"), "{}", logged(log.path()));
+    b.shutdown().await;
+}
