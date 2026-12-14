@@ -31,6 +31,7 @@ base64 = "0.22"
 agent-client-protocol = { version = "5.9", features = ["process"] }
 tokio = { version = "1", features = ["process", "io-util", "rt-multi-thread", "macros", "sync", "time", "signal"] }
 async-trait = "0.1"
+tokio-util = { version = "0.7", features = ["compat"] }
 anyhow = "1"
 uuid = { version = "1", features = ["v4"] }
 ignore = "0.4"

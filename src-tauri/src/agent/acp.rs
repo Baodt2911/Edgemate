@@ -1,5 +1,6 @@
 //! ACP client: spawns an official ACP agent (e.g. `agy acp`) and drives one session.
 use super::launch::{resolve, LaunchSpec};
+use super::process::{self, Pipe, SpawnSpec, TreeHandle};
 use super::telemetry::{ContextSample, Telemetry};
 use super::{AgentEvent, CommandInfo, ErrorCode, EventTx, Prompt, ToolKind};
 use agent_client_protocol::schema::ProtocolVersion;
@@ -9,7 +10,8 @@ use agent_client_protocol::v1::schema::{
     SessionNotification, SessionUpdate, TextContent, ToolCallContent, ToolCallStatus, ToolKind as AcpToolKind,
 };
 use agent_client_protocol::v1::ConnectionTo;
-use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent};
+use agent_client_protocol::{Agent, ByteStreams};
+use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -270,6 +272,17 @@ fn classify(e: &agent_client_protocol::Error) -> ErrorCode {
     }
 }
 
+/// Kills the agent's process tree when dropped.
+struct TreeGuard(TreeHandle, Arc<AtomicBool>);
+
+impl Drop for TreeGuard {
+    fn drop(&mut self) {
+        if !self.1.load(SeqCst) {
+            self.0.kill();
+        }
+    }
+}
+
 impl AcpBackend {
     /// Spawn the agent, initialize, and open a session in `cwd`. A send on `cancel` or the
     /// start timeout aborts the start and waits until the agent process is gone.
@@ -281,7 +294,24 @@ impl AcpBackend {
     /// The conversation the agent replays while loading is not forwarded (no turn is listening yet).
     pub async fn spawn_with(cmd: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, resume: Option<String>, telemetry: super::telemetry::TelemetryTx) -> Result<AcpBackend, StartError> {
         let (program, args) = resolve(&cmd)?;
-        let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args).envs(cmd.envs.clone()));
+        let mut child = process::spawn(SpawnSpec { program, args, envs: cmd.envs.clone(), cwd: None, stdin: Pipe::Piped, stdout: Pipe::Piped, stderr: Pipe::Null })
+            .map_err(|_| StartError::Failed(ErrorCode::StartFailed))?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err(StartError::Failed(ErrorCode::StartFailed)) };
+        let agent = ByteStreams::new(stdin.compat_write(), stdout.compat());
+        // The agent's whole tree dies with this connection (task end or abort), and when the
+        // leader exits on its own, so helpers holding stdout cannot keep the stream open.
+        let reaped = Arc::new(AtomicBool::new(false));
+        let tree_guard = TreeGuard(child.tree(), reaped.clone());
+        let exit_tree = child.tree();
+        let (exited_tx, mut exited) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+            exit_tree.kill();
+            // The leader is reaped and the group signalled: its id may be reused from now on.
+            reaped.store(true, SeqCst);
+            let _ = exited_tx.send(true);
+        });
+        let stop_tree = tree_guard.0.clone();
 
         let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
         let (ready_tx, ready_rx) = oneshot::channel::<Result<(), StartError>>();
@@ -294,6 +324,7 @@ impl AcpBackend {
             let ready = ready.clone();
             let shared = shared.clone();
             async move {
+                let _tree_guard = tree_guard;
                 let (s_notif, s_perm, s_close, s_run) = (shared.clone(), shared.clone(), shared.clone(), shared.clone());
                 let notif_cid = cid.clone();
                 let tel = telemetry.clone();
@@ -592,6 +623,13 @@ impl AcpBackend {
                 if let Some(r) = ready.lock().unwrap().take() {
                     let _ = res;
                     let _ = r.send(Err(StartError::Failed(ErrorCode::StartFailed)));
+                }
+                // The connection is closed (stdin is closed with it). A slot stays taken until the
+                // agent is gone: it gets a second to leave by itself, then SIGTERM and two more
+                // seconds, then the guard's kill.
+                if tokio::time::timeout(Duration::from_secs(1), exited.wait_for(|e| *e)).await.is_err() {
+                    stop_tree.terminate();
+                    let _ = tokio::time::timeout(Duration::from_secs(2), exited.wait_for(|e| *e)).await;
                 }
             }
         });

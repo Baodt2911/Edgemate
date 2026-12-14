@@ -60,6 +60,18 @@ impl TreeHandle {
     }
 }
 
+impl TreeHandle {
+    /// Ask the tree to end (SIGTERM to the group). Windows has no such step: callers escalate to `kill`.
+    pub fn terminate(&self) {
+        #[cfg(unix)]
+        if let Some(p) = self.pid {
+            unsafe {
+                libc::kill(-(p as i32), libc::SIGTERM);
+            }
+        }
+    }
+}
+
 impl GuardedChild {
     pub fn id(&self) -> Option<u32> {
         self.child.id()
