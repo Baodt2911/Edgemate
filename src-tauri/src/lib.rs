@@ -1,5 +1,6 @@
 pub mod config;
 pub mod dock;
+pub mod glass;
 pub mod shell;
 
 use config::AppConfig;
@@ -48,7 +49,7 @@ pub fn run() {
             app.manage(AppState { config: Mutex::new(cfg) });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock])
+        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock, glass::glass_background])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
