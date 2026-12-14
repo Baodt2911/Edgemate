@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t, type Lang } from "$lib/i18n";
+  import { composerHeight } from "$lib/composerSize";
 
   let { lang, agentName, folderLabel, folderLocked = false, running = false, onsend, onstop, onfolder }: {
     lang: Lang; agentName: string; folderLabel: string; folderLocked?: boolean; running?: boolean;
@@ -8,6 +9,17 @@
 
   let text = $state("");
   let ta: HTMLTextAreaElement;
+
+  // Grow from 2 to 5 lines as the text gets longer, then scroll inside the box.
+  function fit() {
+    if (!ta) return;
+    const cs = getComputedStyle(ta);
+    ta.style.height = "auto";
+    const { height, scroll } = composerHeight(ta.scrollHeight, parseFloat(cs.lineHeight), parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom));
+    ta.style.height = height + "px";
+    ta.style.overflowY = scroll ? "auto" : "hidden";
+  }
+  $effect(() => { text; fit(); });
 
   export function focus() { ta?.focus(); }
   export function setText(v: string) { text = v; ta?.focus(); }

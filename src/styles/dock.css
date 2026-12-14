@@ -32,7 +32,7 @@ button{font:inherit;color:inherit}
 .err code{display:block;margin-top:6px;background:rgba(0,0,0,.3);padding:6px 9px;border-radius:8px;font:12.5px ui-monospace,monospace}
 .comp{margin:0 10px 10px;border-radius:18px;padding:8px 8px 8px 12px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.13);transition:border-color .15s,background .15s}
 .comp:focus-within{border-color:rgba(255,255,255,.28);background:rgba(255,255,255,.11)}
-.comp textarea{width:100%;background:transparent;border:0;color:var(--txt);font:inherit;resize:none;outline:none;max-height:140px;padding:4px 0 6px}
+.comp textarea{width:100%;background:transparent;border:0;color:var(--txt);font:inherit;resize:none;outline:none;line-height:1.45;padding:4px 0 6px;overflow-y:hidden}
 .comp textarea::placeholder{color:#aab0ba}
 .crow{display:flex;align-items:center;gap:6px}
 .chipbtn{display:flex;align-items:center;gap:6px;border:0;background:var(--g2);border-radius:10px;padding:5px 9px;cursor:pointer;font-size:12.5px;color:var(--txt);transition:background .15s,transform .12s;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis}
