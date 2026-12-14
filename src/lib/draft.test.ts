@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { submitDraft, handBack } from "./draft";
+import { submitDraft, handBack, mergeDraft } from "./draft";
 import { token, type Att } from "./attachments";
 
 const att = (id: string): Att => ({ id, path: "/a/" + id, url: "u" + id });
@@ -32,5 +32,15 @@ describe("submitDraft", () => {
     const send = vi.fn(() => true);
     expect(submitDraft("   ", [], send)).toEqual({ text: "   ", atts: [] });
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("mergeDraft", () => {
+  it("a refused send goes back before what was typed since, each image with its own token", () => {
+    const r = mergeDraft({ text: "A " + token(1), atts: [att("a")] }, { text: "B " + token(1), atts: [att("b")] });
+    expect(r).toEqual({ text: "A " + token(1) + "\n\nB " + token(2), atts: [att("a"), att("b")] });
+  });
+  it("with nothing typed since, the refused send comes back as it was", () => {
+    expect(mergeDraft({ text: "A", atts: [] }, { text: " ", atts: [] })).toEqual({ text: "A", atts: [] });
   });
 });

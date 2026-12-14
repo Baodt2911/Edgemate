@@ -71,6 +71,7 @@ const MESSAGES = {
   noMatches: { vi: "Không tìm thấy hội thoại nào.", en: "No chats match." },
   interrupted: { vi: "Câu trả lời bị ngắt (app đã đóng).", en: "The reply was cut off (the app closed)." },
   answerFailed: { vi: "Câu trả lời dừng vì lỗi.", en: "The reply stopped with an error." },
+  err_send: { vi: "Tin nhắn chưa được gửi. Thử gửi lại.", en: "The message was not sent. Try sending it again." },
   err_history: { vi: "Không ghi được lịch sử nên tin nhắn chưa được gửi.", en: "The history could not be written, so the message was not sent." },
   imageMissing: { vi: "Ảnh không còn", en: "Image missing" },
   err_storage: { vi: "Không mở được file lịch sử nên chưa gửi hay xoá được gì. Hãy khởi động lại Edgemate.", en: "The history file could not be opened, so nothing can be sent or deleted. Restart Edgemate." },

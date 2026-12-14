@@ -1,4 +1,4 @@
-import { syncTokens, type Att } from "./attachments";
+import { shiftTokens, syncTokens, type Att } from "./attachments";
 
 /** Send what the composer holds, with its image markers (the dock makes the plain text for the
  *  agent and keeps this one for the transcript and a retry). Tokens are re-synced first (a deleted
@@ -13,4 +13,11 @@ export function submitDraft(text: string, atts: Att[], send: (text: string, atts
 /** A refused send comes back to the composer only if nothing was typed there since. */
 export function handBack(current: { text: string; atts: Att[] }): boolean {
   return current.text.trim() === "" && current.atts.length === 0;
+}
+
+/** A refused send back in its chat's draft: first, then what was typed there since (nothing of
+ *  either is lost; each image keeps its own token). */
+export function mergeDraft(refused: { text: string; atts: Att[] }, current: { text: string; atts: Att[] }): { text: string; atts: Att[] } {
+  if (handBack(current)) return { text: refused.text, atts: refused.atts };
+  return syncTokens(refused.text + "\n\n" + shiftTokens(current.text, refused.atts.length), [...refused.atts, ...current.atts]);
 }

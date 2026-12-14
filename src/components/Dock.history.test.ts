@@ -763,4 +763,45 @@ describe("fourth review", () => {
     await settle();
     expect(fake.cancelPrompt).toHaveBeenLastCalledWith("c-old", 41);
   });
+
+  it("a first send refused after leaving keeps it and what was typed after it", async () => {
+    await launch();
+    type("FIRST-A");
+    enter();
+    await settle();
+    type("LATER-B");
+    await openRow();
+    fake.sends[0].reject("limit");
+    await settle();
+    btn("New chat").click();
+    await settle();
+    expect(box().value).toContain("FIRST-A");
+    expect(box().value).toContain("LATER-B");
+  });
+
+  it("any refusal before the agent got the message gives the draft back", async () => {
+    await launch();
+    type("SKILL-Q");
+    enter();
+    await settle();
+    fake.sends[0].reject("skill_unknown");
+    await settle();
+    expect(box().value).toBe("SKILL-Q");
+    expect(document.querySelector(".err")).toBeNull();
+    expect(document.body.textContent).not.toContain("SKILL-Q" + "SKILL-Q");
+  });
+
+  it("New chat from an empty new chat reaches a refused draft", async () => {
+    await launch();
+    type("REFUSED-X");
+    enter();
+    await settle();
+    btn("New chat").click();
+    await settle();
+    fake.sends[0].reject("busy");
+    await settle();
+    btn("New chat").click();
+    await settle();
+    expect(box().value).toBe("REFUSED-X");
+  });
 });

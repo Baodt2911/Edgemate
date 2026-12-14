@@ -84,6 +84,16 @@ export function revertLastTurn(s: ChatState, keepUser = false): ChatState {
   return { ...s, messages: msgs, running: false };
 }
 
+/** Undo exactly the send whose user message is `mine` (and its empty answer), wherever it is. */
+export function removeTurn(s: ChatState, mine: Msg): ChatState {
+  const i = s.messages.indexOf(mine);
+  if (i < 0) return s;
+  const next = s.messages[i + 1];
+  const n = next?.role === "assistant" && next.text === "" ? 2 : 1;
+  const messages = [...s.messages.slice(0, i), ...s.messages.slice(i + n)];
+  return { ...s, messages, running: n === 2 && i + n === s.messages.length ? false : s.running };
+}
+
 function patchLast(s: ChatState, f: (m: Msg) => Msg): Msg[] {
   const msgs = s.messages.slice();
   const i = msgs.length - 1;

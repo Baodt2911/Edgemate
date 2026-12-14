@@ -426,7 +426,7 @@ pub async fn send_prompt(
                 Ok(s) => s,
                 Err(e) => {
                     mgr.release(&conv_id, turn);
-                    if e == "catalog_unknown" {
+                    if e == "catalog_unknown" || e == "skill_unknown" {
                         refresh(&app, agent, cwd.clone()); // the dock asks again once it is known
                     }
                     return Err(e);
@@ -551,7 +551,8 @@ pub fn allowed_skills(given: Vec<SkillRef>, cat: &crate::agent::catalog::Catalog
     if given.iter().all(|s| cat.skills.iter().any(|k| k.name == s.name && k.path == s.path)) {
         Ok(given)
     } else {
-        Err("bad_request".into())
+        // Not (or no longer) listed: the dock reads the catalog again and the draft comes back.
+        Err("skill_unknown".into())
     }
 }
 
@@ -863,7 +864,7 @@ mod tests {
         let ok = SkillRef { name: "review".into(), path: "/w/.codex/skills/review/SKILL.md".into() };
         assert_eq!(allowed_skills(vec![ok.clone()], &cat, "/w"), Ok(vec![ok.clone()]));
         let forged = SkillRef { name: "review".into(), path: "/home/u/.ssh/id_ed25519".into() };
-        assert_eq!(allowed_skills(vec![forged], &cat, "/w"), Err("bad_request".to_string()));
+        assert_eq!(allowed_skills(vec![forged], &cat, "/w"), Err("skill_unknown".to_string()));
         // Another folder's catalog, or one still loading, cannot vouch for a skill here.
         assert_eq!(allowed_skills(vec![ok.clone()], &cat, "/other"), Err("catalog_unknown".to_string()));
         cat.status = CatalogStatus::Loading;

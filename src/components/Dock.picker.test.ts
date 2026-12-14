@@ -37,6 +37,7 @@ vi.mock("$lib/api", async () => {
     onAgentEvent: listen("agent"),
     onOpenSettings: listen("settings"),
     onHotkeyError: listen("hotkey"),
+    onQuitBlocked: listen("quitBlocked"),
     onFilesDropping: listen("dropping"),
     onDragState: listen("drag"),
     onConversationUpdated: listen("updated"),
@@ -225,8 +226,9 @@ describe("refused sends", () => {
     type("newer");
     fake.sends[0].reject("busy");
     await settle();
-    expect(box().value).toBe("newer");
-    expect(document.querySelectorAll(".msg.me").length).toBe(1); // the refused text stays readable
+    // Both stay: the refused text first, then what was typed since (nothing is overwritten).
+    expect(box().value).toBe("hi\n\nnewer");
+    expect(document.querySelectorAll(".msg.me").length).toBe(0);
   });
 });
 

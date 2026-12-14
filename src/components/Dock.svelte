@@ -4,10 +4,10 @@
   import Composer from "./Composer.svelte";
   import Lightbox from "./Lightbox.svelte";
   import { imagesInOrder, plainText, type Att } from "$lib/attachments";
-  import { handBack } from "$lib/draft";
+  import { mergeDraft } from "$lib/draft";
   import { detectLanguage, t, type Lang, type MsgKey } from "$lib/i18n";
   import { summarizeActivity } from "$lib/activity";
-  import { applyEvent, canChangeFolder, chatFromStored, createChat, revertLastTurn, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
+  import { applyEvent, canChangeFolder, chatFromStored, createChat, removeTurn, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
   import { createFrameBatcher } from "$lib/markdown";
   import * as api from "$lib/api";
   import { createGlass } from "$lib/glass";
@@ -240,7 +240,13 @@
    *  running and stays in the list (☰). */
   function newChat() {
     openSeq++; // a chat still loading is not shown any more
-    if (chat.messages.length === 0) { composer?.focus(); return; }
+    if (chat.messages.length === 0) {
+      // Already a new chat: an unsent one whose draft came back is shown instead, if any.
+      const other = composer && !composer.draft().text.trim() && !composer.draft().atts.length ? pickUnsent() : null;
+      if (!other) { composer?.focus(); return; }
+      startFresh(other);
+      return;
+    }
     keepDraft();
     startFresh(pickUnsent());
   }
@@ -532,35 +538,32 @@
     turns.begin(sent, req, convId);
     sent.then(() => saved.add(convId), () => {});
     sent.catch((err) => {
-      // Refused before the agent got it: the draft comes back, unless something newer was typed
-      // meanwhile (then the refused text stays readable in the transcript).
+      // Refused before the agent got it (every refusal is: a started turn reports by events).
+      // Nothing of it is lost: this send's own message is undone and its text and images go
+      // back to its chat's draft, before whatever was typed there since.
       const e = String(err);
-      const why = e.includes("busy") ? "err_busy" : e.includes("slot_soon") ? "err_slot_soon" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : e.includes("history_failed") ? "err_history" : e.includes("storage_unavailable") ? "err_storage" : e.includes("catalog_unknown") ? "catalogLoading" : e.includes("not_found") ? "err_gone" : e.includes("stopped") ? "stopped" : e.includes("use_switch") ? "err_use_switch" : null;
-      if (chat.convId !== convId) {
-        // The user left that chat: its draft waits there.
-        if (why && handBack(drafts.get(convId))) {
-          const unsaved = !saved.has(convId);
-          drafts.set(convId, unsaved ? { text: raw, atts, ctx } : { text: raw, atts });
-          // An unsent new chat stays reachable: the New chat slot, or after it.
-          if (unsaved) {
-            if (!unsavedId) unsavedId = convId;
-            else if (unsavedId !== convId) unsent.push(convId);
-          }
-          if (why !== "stopped") showToast(t(why, lang), 4000);
+      const why: MsgKey = e.includes("busy") ? "err_busy" : e.includes("slot_soon") ? "err_slot_soon" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : e.includes("history_failed") ? "err_history" : e.includes("storage_unavailable") ? "err_storage" : e.includes("catalog_unknown") || e.includes("skill_unknown") ? "catalogLoading" : e.includes("not_found") ? "err_gone" : e.includes("stopped") ? "stopped" : e.includes("use_switch") ? "err_use_switch" : "err_send";
+      if (e.includes("catalog_unknown") || e.includes("skill_unknown")) loadCatalog(ctx.agent);
+      const unsaved = !saved.has(convId);
+      if (chat.convId === convId) {
+        if (mine) chat = removeTurn(chat, mine);
+        if (composer) {
+          const m = mergeDraft({ text: raw, atts }, composer.draft());
+          composer.setDraft(m.text, m.atts);
         }
-        return;
-      }
-      if (why) {
-        const back = !!composer && handBack(composer.draft());
-        // Only this send's own message is undone (not a transcript reloaded since).
-        if (mine && chat.messages.includes(mine)) chat = revertLastTurn(chat, !back);
-        if (back) composer.setDraft(raw, atts);
         // A first send refused: the chat is an unsent new one again.
-        if (!saved.has(convId) && chat.messages.length === 0) unsavedId = convId;
-        if (why !== "stopped") showToast(t(why, lang), 4000); // the user stopped it: nothing to say
+        if (unsaved && chat.messages.length === 0) unsavedId = convId;
       } else {
-        enqueue({ e: { type: "error", conv_id: convId, code: "start_failed" }, view });
+        const d = drafts.get(convId);
+        const m = mergeDraft({ text: raw, atts }, d);
+        drafts.set(convId, unsaved ? { ...d, ...m, ctx: d.ctx ?? ctx } : { ...d, ...m });
+        // An unsent new chat stays reachable: the New chat slot, or after it.
+        if (unsaved) {
+          if (!unsavedId) unsavedId = convId;
+          else if (unsavedId !== convId && !unsent.includes(convId)) unsent.push(convId);
+        }
       }
+      if (why !== "stopped") showToast(t(why, lang), 4000); // the user stopped it: nothing to say
     });
     return true;
   }

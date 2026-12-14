@@ -65,6 +65,11 @@ export function fill(text: string, atts: Att[], id: number, added: Att[]): { tex
   return { text: r.text, atts: r.atts, at, delta: r.text.length - text.length };
 }
 
+/** Tokens renumbered by `by` (to put the text after `by` other images). */
+export function shiftTokens(text: string, by: number): string {
+  return text.replace(TOKEN, (_m, k) => token(Number(k) + by));
+}
+
 /** Re-derive the images from the text: a token #k refers to atts[k-1]; images whose token is gone
  *  are dropped, a repeated token is removed, tokens are renumbered 1..n in text order. A token
  *  that refers to no image becomes plain text. */
