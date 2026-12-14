@@ -29,6 +29,52 @@ pub fn store(data_dir: &Path, bytes: &[u8], mime: &str) -> Result<PathBuf, &'sta
 
 pub const MAX_IMAGES: usize = 10;
 
+fn mime_for_path(p: &Path) -> Option<&'static str> {
+    match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// Copy an image file dropped on the dock into the attachments folder.
+pub fn import_file(data_dir: &Path, src: &Path) -> Result<(PathBuf, &'static str), &'static str> {
+    let meta = std::fs::metadata(src).map_err(|_| "unsupported")?;
+    let mime = mime_for_path(src).filter(|_| meta.is_file()).ok_or("unsupported")?;
+    if meta.len() as usize > MAX_BYTES {
+        return Err("too_large");
+    }
+    let bytes = std::fs::read(src).map_err(|_| "unsupported")?;
+    Ok((store(data_dir, &bytes, mime)?, mime))
+}
+
+/// What the dock receives for each dropped file: the saved path and a data URL to show, or why not.
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct Dropped {
+    pub path: Option<String>,
+    pub url: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Files dropped on the window (native drag and drop: the OS gives real paths).
+pub fn import_dropped(app: &tauri::AppHandle, paths: &[PathBuf]) -> Vec<Dropped> {
+    use base64::Engine;
+    use tauri::Manager;
+    let Ok(dir) = app.path().app_data_dir() else { return vec![] };
+    paths
+        .iter()
+        .map(|p| match import_file(&dir, p) {
+            Ok((saved, mime)) => {
+                let url = std::fs::read(&saved).ok().map(|b| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b)));
+                Dropped { path: Some(saved.display().to_string()), url, error: None }
+            }
+            Err(e) => Dropped { path: None, url: None, error: Some(e.into()) },
+        })
+        .collect()
+}
+
 /// The images of a send, checked at the trust boundary: at most ten regular files (not links)
 /// that Edgemate itself saved under `<data_dir>/attachments`, of an image type and size it accepts.
 pub fn validate(paths: &[PathBuf], data_dir: &Path) -> Result<Vec<PathBuf>, &'static str> {
@@ -117,6 +163,29 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = store(d.path(), &[1], "image/png").unwrap();
         assert_eq!(validate(&vec![p; 11], d.path()).err(), Some("bad_attachment"));
+    }
+
+    #[test]
+    fn dropped_image_files_are_copied_in() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("Photo.JPG");
+        std::fs::write(&src, [1, 2, 3]).unwrap();
+        let (p, mime) = import_file(d.path(), &src).unwrap();
+        assert_eq!(mime, "image/jpeg");
+        assert!(p.starts_with(d.path().join("attachments")));
+        assert_eq!(std::fs::read(p).unwrap(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn dropped_non_images_and_folders_are_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let txt = d.path().join("notes.txt");
+        std::fs::write(&txt, "x").unwrap();
+        assert_eq!(import_file(d.path(), &txt).err(), Some("unsupported"));
+        assert_eq!(import_file(d.path(), d.path()).err(), Some("unsupported"));
+        let big = d.path().join("big.png");
+        std::fs::write(&big, vec![0u8; MAX_BYTES + 1]).unwrap();
+        assert_eq!(import_file(d.path(), &big).err(), Some("too_large"));
     }
 
     #[test]

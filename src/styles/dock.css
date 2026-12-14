@@ -105,3 +105,4 @@ button{font:inherit;color:inherit}
 .pnote code{display:inline-block;margin-top:4px;padding:1px 6px;border-radius:6px;background:rgba(255,255,255,.08);color:var(--txt)}
 .chipbtn .m{color:var(--mut)}
 .agico.inv{filter:invert(1)}
+.comp.dragging{outline:2px dashed rgba(255,255,255,.35);outline-offset:-4px;border-radius:16px}

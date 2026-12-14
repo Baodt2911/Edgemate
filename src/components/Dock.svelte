@@ -24,6 +24,7 @@
   let lightbox = $state<{ url: string; label: string } | null>(null);
   let catalogs = $state<Record<api.AgentKind, api.Catalog | null>>({ agy: null, codex: null, claude: null });
   let pickerOpen = $state(false);
+  let dragging = $state(false);
   let agent = $state<api.AgentKind>("agy");
   /** The folder probes and @ search use: the chat's folder, else the default one. */
   const workDir = () => folder ?? cfg?.default_cwd ?? null;
@@ -80,6 +81,8 @@
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(enqueue));
     un.push(api.onCatalogUpdated((c) => (catalogs[c.agent] = c)));
+    un.push(api.onFilesDropped((files) => composer?.addDropped(files)));
+    un.push(api.onDragState((over) => (dragging = over)));
     for (const a of ["agy", "codex", "claude"] as const) loadCatalog(a);
     // (config arrives asynchronously; the default folder is resolved in Rust when none is given)
     un.push(api.onOpenSettings(() => openSettings()));
@@ -234,7 +237,7 @@
       </div>
     {/if}
   </div>
-  <Composer bind:this={composer} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? (pickerOpen = false) : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
+  <Composer bind:this={composer} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? (pickerOpen = false) : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
   {#if pickerOpen}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="pickback" onclick={() => (pickerOpen = false)}></div>

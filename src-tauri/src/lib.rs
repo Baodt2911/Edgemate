@@ -66,12 +66,35 @@ pub fn run() {
             commands::refresh_all_catalogs(app.handle());
             Ok(())
         })
-        .on_window_event(|win, ev| {
+        .on_window_event(|win, ev| match ev {
             // Closing the dock window only hides it; Quit is the one exit path (it stops agents first).
-            if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 shell::hide(win.app_handle());
             }
+            // Native drag and drop: the OS hands over real file paths (HTML5 drops carry no files
+            // on WebKitGTK). Images are copied in and sent to the page.
+            tauri::WindowEvent::DragDrop(d) => {
+                use tauri::Emitter;
+                match d {
+                    tauri::DragDropEvent::Enter { .. } | tauri::DragDropEvent::Over { .. } => {
+                        let _ = win.emit("drag-state", true);
+                    }
+                    tauri::DragDropEvent::Leave => {
+                        let _ = win.emit("drag-state", false);
+                    }
+                    tauri::DragDropEvent::Drop { paths, .. } => {
+                        let _ = win.emit("drag-state", false);
+                        let (app, paths) = (win.app_handle().clone(), paths.clone());
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let files = attachments::import_dropped(&app, &paths);
+                            let _ = app.emit("files-dropped", files);
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::close_conversation, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, commands::search_files, commands::quit_app])
         .run(tauri::generate_context!())

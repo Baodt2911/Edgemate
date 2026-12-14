@@ -21,8 +21,7 @@
         "visible": false,
         "resizable": false,
         "alwaysOnTop": true,
-        "focus": true,
-        "dragDropEnabled": false
+        "focus": true
       }
     ],
     "security": {

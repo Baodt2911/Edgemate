@@ -38,6 +38,10 @@ export const refreshCatalog = (agent: AgentKind, cwd: string | null = null) => i
 /** A probe finished; the payload is the stored catalog (no need to ask again). */
 export const onCatalogUpdated = (f: (c: Catalog) => void): Promise<UnlistenFn> => listen<Catalog>("catalog-updated", (e) => f(e.payload));
 export const searchFiles = (cwd: string, query: string) => invoke<{ path: string; dir: boolean }[]>("search_files", { cwd, query });
+export interface DroppedFile { path: string | null; url: string | null; error: string | null }
+/** Image files dropped on the dock (already copied into the attachments folder). */
+export const onFilesDropped = (f: (files: DroppedFile[]) => void): Promise<UnlistenFn> => listen<DroppedFile[]>("files-dropped", (e) => f(e.payload));
+export const onDragState = (f: (over: boolean) => void): Promise<UnlistenFn> => listen<boolean>("drag-state", (e) => f(e.payload));
 /** Save a pasted image (base64 without the data: prefix); returns its file path. */
 export const saveAttachment = (data: string, mime: string) => invoke<string>("save_attachment", { data, mime });
 /** Stop the turn `turnId` (from sendPrompt); null stops whatever turn the chat is running. */

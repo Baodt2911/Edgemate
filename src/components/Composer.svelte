@@ -8,8 +8,8 @@
   import { createSerial, submitDraft } from "$lib/draft";
   import Suggest, { type SuggestItem } from "./Suggest.svelte";
 
-  let { lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal }: {
-    lang: Lang; agentName: string; chip?: string; chipLocked?: boolean; onchip?: () => void; folderLabel: string; folderLocked?: boolean; running?: boolean;
+  let { dragging = false, lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal }: {
+    dragging?: boolean; lang: Lang; agentName: string; chip?: string; chipLocked?: boolean; onchip?: () => void; folderLabel: string; folderLocked?: boolean; running?: boolean;
     /** The agent's `/` commands; `skills` is null for agents without `$` (all but Codex). */
     commands?: api.CommandInfo[]; skills?: api.SkillInfo[] | null; cwd?: string;
     /** Returns false when the dock refused the send (the draft is then kept). */
@@ -145,6 +145,22 @@
     await caretTo(r.caret);
   }
 
+  /** Images the OS dropped on the dock (saved by Rust already). */
+  export function addDropped(files: api.DroppedFile[]) {
+    for (const f of files) {
+      saving++;
+      saves(async () => {
+        if (f.error || !f.path || !f.url) { onerror(f.error === "too_large" ? "imageTooLarge" : "imageUnsupported"); return; }
+        if (atts.length >= MAX_IMAGES) { onerror("tooManyImages"); return; }
+        const caret = ta?.selectionStart ?? text.length;
+        const r = insertImage(text, caret, atts, { id: crypto.randomUUID(), path: f.path, url: f.url });
+        text = r.text;
+        atts = r.atts;
+        await caretTo(r.caret);
+      }).finally(() => saving--);
+    }
+  }
+
   function addFiles(files: File[]) {
     for (const f of files) {
       saving++;
@@ -210,7 +226,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="comp" ondragover={(e) => e.preventDefault()} ondrop={drop}>
+<div class="comp" class:dragging ondragover={(e) => e.preventDefault()} ondrop={drop}>
   {#if atts.length}
     <div class="atts has">
       {#each atts as a, i (a.id)}
