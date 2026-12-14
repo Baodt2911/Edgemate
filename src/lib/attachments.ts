@@ -44,6 +44,11 @@ export function hasPlaces(text: string): boolean {
   return new RegExp(SLOT.source).test(text);
 }
 
+/** Whether the text still holds place `id` (an image is being read into exactly that place). */
+export function hasPlace(text: string, id: number): boolean {
+  return text.includes(slot(id));
+}
+
 /** Keep a place for images at the caret, at the moment of the paste or drop. */
 export function reserve(text: string, caret: number, id: number): { text: string; caret: number } {
   const s = slot(id) + " ";

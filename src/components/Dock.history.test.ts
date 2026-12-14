@@ -804,4 +804,24 @@ describe("fourth review", () => {
     await settle();
     expect(box().value).toBe("REFUSED-X");
   });
+
+  it("two images read across a visit away never leave Send waiting", async () => {
+    await launch();
+    type("look ");
+    box().dispatchEvent(new Event("paste", { bubbles: true, cancelable: true }));
+    await settle();
+    box().dispatchEvent(new Event("paste", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(fake.pastes.length).toBe(2);
+    await openRow();
+    fake.pastes[0].resolve({ path: "/d/attachments/a.png", url: "data:a", error: null });
+    await settle();
+    btn("New chat").click();
+    await settle();
+    fake.pastes[1].resolve({ path: "/d/attachments/b.png", url: "data:b", error: null });
+    await settle();
+    enter();
+    await settle();
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+  });
 });

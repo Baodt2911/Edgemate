@@ -52,7 +52,9 @@ export function placeInDrafts(drafts: ReturnType<typeof createDrafts>, placeId: 
   for (const [id, d] of drafts.entries()) {
     const r = fill(d.text, d.atts, placeId, atts);
     if (r) {
-      drafts.set(id, { ...d, text: r.text, atts: r.atts });
+      // That read is over: the draft no longer waits for it.
+      const held = d.held?.filter(([p]) => p !== placeId);
+      drafts.set(id, { ...d, text: r.text, atts: r.atts, held: held?.length ? held : undefined });
       return id;
     }
   }

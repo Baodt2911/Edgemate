@@ -2,7 +2,7 @@
   import { tick, untrack } from "svelte";
   import { t, type Lang, type MsgKey } from "$lib/i18n";
   import { composerHeight } from "$lib/composerSize";
-  import { checkImage, fill, hasPlaces, removeImage, reserve, syncTokens, MAX_IMAGES, type Att } from "$lib/attachments";
+  import { checkImage, fill, hasPlace, hasPlaces, removeImage, reserve, syncTokens, MAX_IMAGES, type Att } from "$lib/attachments";
   import * as api from "$lib/api";
   import { acceptAt, edgemateCommands, rank, trigger, type Trigger } from "$lib/autocomplete";
   import { submitDraft } from "$lib/draft";
@@ -147,7 +147,8 @@
   export function setDraft(v: string, images: Att[] = [], other = false, places: [number, number][] = []) {
     if (other) {
       held.clear();
-      for (const [id, n] of places) if (hasPlaces(v)) held.set(id, n);
+      // Only reads whose own place is still in the text are waited for.
+      for (const [id, n] of places) if (hasPlace(v, id)) held.set(id, n);
       saving = held.size;
     }
     text = v;
