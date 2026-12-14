@@ -111,7 +111,8 @@ struct Conn {
     conv_id: String,
     /// The CLI's session id, from its latest `system`/`init` message.
     native: Arc<Mutex<Option<String>>>,
-    /// Tool calls that edit files: only their paths are kept, not what the tool answered.
+    /// This turn's tool calls that edit files and have not answered yet: only their paths are
+    /// kept, not what the tool answered. Cleared when a turn starts (ids may come back later).
     edits: std::collections::HashSet<String>,
     model: Option<String>,
     effort: Option<String>,
@@ -204,7 +205,7 @@ impl Conn {
                 let Some(t) = self.turn.as_ref() else { return };
                 for b in v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
                     if let Some((call_id, output, ok)) = tool_result(b) {
-                        let output = if self.edits.contains(&call_id) { String::new() } else { output };
+                        let output = if self.edits.remove(&call_id) { String::new() } else { output };
                         let _ = t.events.send(AgentEvent::ToolDone { conv_id: self.conv_id.clone(), call_id, output, exit_code: None, ok });
                     }
                 }
@@ -312,6 +313,7 @@ impl Conn {
             pending_effort = Some((id, p.effort.clone()));
         }
         let direct = waiting.is_empty();
+        self.edits.clear();
         self.turn = Some(Turn { events, done, flag, deadline: None, auth_failed: false, waiting, queued: Some(msg), pending_model, pending_effort, accepted: false });
         for s in sends {
             if self.child.send(&s).await.is_err() {

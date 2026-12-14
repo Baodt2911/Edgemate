@@ -110,6 +110,19 @@ async fn streams_text_and_tools() {
 }
 
 #[tokio::test]
+async fn an_edit_id_reused_by_a_later_command_keeps_its_output() {
+    let b = start(&[("FAKE_REUSE_EDIT_ID", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, no_stop()).await;
+    drain(&mut rx);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("again"), tx, no_stop()).await;
+    let done: Vec<AgentEvent> = drain(&mut rx).into_iter().filter(|e| matches!(e, AgentEvent::ToolDone { .. })).collect();
+    assert_eq!(done, vec![AgentEvent::ToolDone { conv_id: "c1".into(), call_id: "t2".into(), output: "/w".into(), exit_code: None, ok: true }]);
+    b.shutdown().await;
+}
+
+#[tokio::test]
 async fn session_id_is_reported_on_each_init() {
     let b = start(&[], SpawnOpts::default()).await;
     assert_eq!(b.native_id(), None, "no session before the first turn");

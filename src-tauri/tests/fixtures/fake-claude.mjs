@@ -32,6 +32,12 @@ async function turn() {
     out({ type: "assistant", error: "authentication_failed", message: { content: [{ type: "text", text: "Please run /login" }] } });
     return result({ subtype: "success", is_error: true, api_error_status: 401, result: "Please run /login" });
   }
+  if (env.FAKE_REUSE_EDIT_ID === "1" && turns > 1) {
+    // A later turn reuses an earlier edit's call id for a command.
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "pwd" } }] } });
+    out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: "/w" }] } });
+    return result({ subtype: "success", is_error: false, stop_reason: "end_turn", result: "" });
+  }
   delta("Hello ");
   if (env.FAKE_CRASH === "1") process.exit(1);
   process.stdout.write("not json at all\n");
