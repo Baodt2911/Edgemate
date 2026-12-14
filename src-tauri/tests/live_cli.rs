@@ -170,7 +170,7 @@ async fn live_unknown_session_falls_back() {
 }
 
 /// Codex runs a command; the chat switches to Claude, which must know what the command printed
-/// (a value that appears only in that output, not in any question or command).
+/// (a random value made by the command itself: it is in no question, command or prose).
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn live_handoff_codex_to_claude() {
@@ -178,26 +178,36 @@ async fn live_handoff_codex_to_claude() {
     let rec = Recorder::new(h.clone(), Default::default());
     let m = SessionManager::new(default_spec);
     let conv = "handoff-live";
-    for (kind, q) in [
-        (AgentKind::Codex, "Run the shell command: printf 'edge%smate' 7319 -- then reply with just: done"),
-        (AgentKind::Claude, "What exact text did the last shell command in this conversation print? Reply with just that text."),
-    ] {
+    let ask_codex = "Run exactly this shell command and nothing else:\nod -An -N6 -tx1 /dev/urandom | tr -d ' \\n'\nThen reply with just the word: done (do not repeat the output).";
+    let ask_claude = "What exact text did the last shell command in this conversation print? Reply with just that text.";
+    let mut value = String::new();
+    for (kind, q) in [(AgentKind::Codex, ask_codex), (AgentKind::Claude, ask_claude)] {
         let (model, effort) = cheap(kind);
         let choice = ConvChoice { agent: kind, model: Some(model.into()), effort: Some(effort.into()) };
         let p = plan_send(&h, conv, "/tmp", &choice, q, q, &[], 2).unwrap();
         rec.begin_turn(conv, p.answer, kind, p.slash);
+        if kind == AgentKind::Claude {
+            assert!(p.text.contains(&value), "the handoff carries the output: {}", p.text);
+        }
         let evs = run_with(&m, conv, kind, Prompt { text: p.text, ..cheap_prompt(kind, "") }, p.start).await;
         for e in &evs {
             rec.on_event(e, 4);
         }
         println!("{kind:?}: {:?} last={:?}", text(&evs), evs.last());
         match kind {
-            // The value exists only in the command's output: Claude can know it only through the handoff.
-            AgentKind::Codex => assert!(evs.iter().any(|e| matches!(e, AgentEvent::ToolDone { output, .. } if output.contains("edge7319mate"))), "{evs:?}"),
-            _ => {
-                assert!(!text(&evs).is_empty());
-                assert!(text(&evs).contains("edge7319mate"), "{evs:?}");
+            AgentKind::Codex => {
+                value = evs
+                    .iter()
+                    .find_map(|e| match e {
+                        AgentEvent::ToolDone { output, .. } => Some(output.trim().to_string()).filter(|o| o.len() == 12 && o.chars().all(|c| c.is_ascii_hexdigit())),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("no random value in the command output: {evs:?}"));
+                // Only the command output holds it: not a question, not the command, not Codex's prose.
+                assert!(!ask_codex.contains(&value) && !ask_claude.contains(&value));
+                assert!(!text(&evs).contains(&value), "Codex repeated the value: {}", text(&evs));
             }
+            _ => assert!(text(&evs).contains(&value), "{evs:?}"),
         }
     }
     m.shutdown_all().await;
