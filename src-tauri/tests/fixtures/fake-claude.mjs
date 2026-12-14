@@ -16,6 +16,7 @@ if (env.FAKE_RESUME_FAIL === "1" && process.argv.includes("--resume")) {
 const ok = (id, response = {}) => out({ type: "control_response", response: { subtype: "success", request_id: id, response } });
 let busy = false;
 let turns = 0;
+let lateCtx = null;
 const pending = new Map();
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("close", () => { if (env.FAKE_IGNORE_EOF !== "1") process.exit(0); });
@@ -28,6 +29,7 @@ async function turn() {
   turns++;
   out({ type: "system", subtype: "init", session_id: "s-" + turns, model: "claude-fake" });
   if (env.FAKE_HANG_TURN === "1") return;
+  if (env.FAKE_COMPACT === "1") out({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto" } });
   if (env.FAKE_AUTH_ERR === "1") {
     out({ type: "assistant", error: "authentication_failed", message: { content: [{ type: "text", text: "Please run /login" }] } });
     return result({ subtype: "success", is_error: true, api_error_status: 401, result: "Please run /login" });
@@ -100,6 +102,10 @@ rl.on("line", (line) => {
         if (env.FAKE_REJECT_MODEL === "1") return out({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: "not_found" } });
         if (env.FAKE_SLOW_CONTROL === "1") return setTimeout(() => ok(m.request_id, { model: q.model }), 600);
         return ok(m.request_id, { model: q.model });
+      case "get_context_usage":
+        log("ctx-request:" + m.request_id + ":" + q.detail);
+        if (env.FAKE_CTX_HANG === "1") { lateCtx = m.request_id; return; }
+        return ok(m.request_id, { totalTokens: 1200, maxTokens: 200000, autoCompactThreshold: 160000, isAutoCompactEnabled: env.FAKE_CTX_NO_AUTO === "1" ? false : true });
       case "apply_flag_settings":
         log("effort:" + q.settings?.effortLevel);
         return ok(m.request_id);
@@ -115,6 +121,8 @@ rl.on("line", (line) => {
       return;
     }
     log("prompt");
+    // A context answer that came too late: it arrives with the next message.
+    if (lateCtx) { ok(lateCtx, { totalTokens: 999, maxTokens: 1000, autoCompactThreshold: 900, isAutoCompactEnabled: true }); lateCtx = null; }
     log("content:" + JSON.stringify(m.message.content.map((c) => c.type === "image" ? { type: "image", media_type: c.source.media_type, bytes: Buffer.from(c.source.data, "base64").length } : { type: c.type, text: c.text })));
     turn();
   }

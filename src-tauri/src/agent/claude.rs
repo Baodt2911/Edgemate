@@ -4,6 +4,7 @@ use super::acp::{SpawnOpts, StartError};
 use super::jsonl::Child;
 use super::launch::{resolve, LaunchSpec};
 use super::manager::AgentBackend;
+use super::telemetry::{ContextSample, Telemetry, TelemetryTx};
 use super::{AgentEvent, ErrorCode, EventTx, Prompt, ToolKind};
 use base64::Engine;
 use serde_json::{json, Value};
@@ -32,6 +33,18 @@ const START_FAILED: StartError = StartError::Failed(ErrorCode::StartFailed);
 
 fn control(id: &str, request: Value) -> Value {
     json!({ "type": "control_request", "request_id": id, "request": request })
+}
+
+/// A context sample from the answer to `get_context_usage` (None when it lacks the used count).
+fn context_sample(r: &Value) -> Option<ContextSample> {
+    let used = r.get("totalTokens").and_then(Value::as_u64)?;
+    let auto = r.get("isAutoCompactEnabled").and_then(Value::as_bool) != Some(false);
+    Some(ContextSample {
+        used,
+        window: r.get("maxTokens").and_then(Value::as_u64),
+        compact_threshold: if auto { r.get("autoCompactThreshold").and_then(Value::as_u64) } else { None },
+        model: None,
+    })
 }
 
 fn media_type(p: &Path) -> &'static str {
@@ -106,7 +119,24 @@ impl Turn {
     }
 }
 
+/// How long the answer to `get_context_usage` is waited for.
+pub const CONTEXT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The `get_context_usage` request that has not been answered yet.
+pub struct PendingCtx {
+    pub id: String,
+    pub deadline: tokio::time::Instant,
+}
+
+impl PendingCtx {
+    pub fn expired(&self, now: tokio::time::Instant) -> bool {
+        now >= self.deadline
+    }
+}
+
 struct Conn {
+    telemetry: TelemetryTx,
+    ctx_wait: Option<PendingCtx>,
     child: Arc<Child>,
     conv_id: String,
     /// The CLI's session id, from its latest `system`/`init` message.
@@ -212,6 +242,9 @@ impl Conn {
                 }
             }
             "system" => {
+                if v.get("subtype").and_then(Value::as_str) == Some("compact_boundary") {
+                    let _ = self.telemetry.send(Telemetry::Compacted);
+                }
                 if v.get("subtype").and_then(Value::as_str) == Some("init") {
                     if let Some(id) = v.get("session_id").and_then(Value::as_str) {
                         *self.native.lock().unwrap() = Some(id.to_string());
@@ -233,12 +266,31 @@ impl Conn {
                 } else {
                     self.error(ErrorCode::RequestFailed)
                 };
+                // Asked after the turn has ended: the answer never delays TurnEnd.
+                let ask = matches!(ev, AgentEvent::TurnEnd { ref stop_reason, .. } if stop_reason != "cancelled")
+                    || matches!(ev, AgentEvent::Error { code, .. } if code != ErrorCode::AuthRequired);
                 self.finish(ev);
+                if ask {
+                    let id = self.next_id("ctx");
+                    let req = control(&id, json!({ "subtype": "get_context_usage", "detail": "summary" }));
+                    if self.child.send(&req).await.is_ok() {
+                        self.ctx_wait = Some(PendingCtx { id, deadline: tokio::time::Instant::now() + CONTEXT_TIMEOUT });
+                    }
+                }
             }
-            // Answers to our control requests (model / effort / interrupt).
+            // Answers to our control requests (model / effort / interrupt / context).
             "control_response" => {
                 let id = v.pointer("/response/request_id").and_then(Value::as_str).unwrap_or("").to_string();
                 let failed = v.pointer("/response/subtype").and_then(Value::as_str) == Some("error");
+                if self.ctx_wait.as_ref().is_some_and(|w| w.id == id) {
+                    self.ctx_wait = None;
+                    if !failed {
+                        if let Some(sample) = context_sample(v.pointer("/response/response").unwrap_or(&Value::Null)) {
+                            let _ = self.telemetry.send(Telemetry::Context(sample));
+                        }
+                    }
+                    return;
+                }
                 let Some(t) = self.turn.as_mut() else { return };
                 if t.pending_model.as_ref().is_some_and(|(r, _)| *r == id) {
                     let (_, model) = t.pending_model.take().unwrap_or_default();
@@ -314,6 +366,8 @@ impl Conn {
             pending_effort = Some((id, p.effort.clone()));
         }
         let direct = waiting.is_empty();
+        // A context answer still outstanding belongs to the old turn: forget it.
+        self.ctx_wait = None;
         self.edits.clear();
         self.turn = Some(Turn { events, done, flag, deadline: None, auth_failed: false, waiting, queued: Some(msg), pending_model, pending_effort, accepted: false });
         for s in sends {
@@ -329,6 +383,13 @@ impl Conn {
             let deadline = self.turn.as_ref().and_then(|t| t.deadline);
             let wait = async move {
                 match deadline {
+                    Some(d) => tokio::time::sleep_until(d).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            let ctx_deadline = self.ctx_wait.as_ref().map(|w| w.deadline);
+            let ctx_timer = async move {
+                match ctx_deadline {
                     Some(d) => tokio::time::sleep_until(d).await,
                     None => std::future::pending::<()>().await,
                 }
@@ -378,6 +439,7 @@ impl Conn {
                         return;
                     }
                 },
+                _ = ctx_timer => self.ctx_wait = None,
                 v = rx.recv() => match v {
                     Some(v) => self.handle(v).await,
                     None => {
@@ -400,7 +462,7 @@ impl ClaudeBackend {
 
     /// Like `spawn`, continuing session `resume` (`--resume`). The CLI exits before answering
     /// `initialize` when it does not know the session: that is `ResumeFailed`.
-    pub async fn spawn_with(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, first: &Prompt, resume: Option<String>, _telemetry: super::telemetry::TelemetryTx) -> Result<ClaudeBackend, StartError> {
+    pub async fn spawn_with(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, first: &Prompt, resume: Option<String>, telemetry: super::telemetry::TelemetryTx) -> Result<ClaudeBackend, StartError> {
         let mut spec = spec;
         if let Some(id) = &resume {
             spec.args.extend(["--resume".to_string(), id.clone()]);
@@ -438,7 +500,7 @@ impl ClaudeBackend {
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
         let native = Arc::new(Mutex::new(resume));
-        let conn = Conn { child: child.clone(), conv_id: conv_id.clone(), native: native.clone(), edits: Default::default(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
+        let conn = Conn { telemetry, ctx_wait: None, child: child.clone(), conv_id: conv_id.clone(), native: native.clone(), edits: Default::default(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {
@@ -482,5 +544,19 @@ impl AgentBackend for ClaudeBackend {
 
     fn native_id(&self) -> Option<String> {
         self.native.lock().unwrap().clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_ctx_expires_after_five_seconds() {
+        let t0 = tokio::time::Instant::now();
+        let p = PendingCtx { id: "ctx-1".into(), deadline: t0 + CONTEXT_TIMEOUT };
+        assert_eq!(CONTEXT_TIMEOUT, Duration::from_secs(5));
+        assert!(!p.expired(t0 + Duration::from_millis(4999)));
+        assert!(p.expired(t0 + Duration::from_secs(5)));
     }
 }

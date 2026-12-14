@@ -491,3 +491,105 @@ async fn status_traffic_does_not_accept_a_message() {
     assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Accepted { .. })), "{evs:?}");
     b.shutdown().await;
 }
+
+use edgemate_lib::agent::telemetry::{ContextSample, Telemetry, TelemetryTx};
+
+async fn start_tel(envs: &[(&str, String)], opts: SpawnOpts) -> (ClaudeBackend, mpsc::UnboundedReceiver<Telemetry>) {
+    let (c, rx) = oneshot::channel();
+    std::mem::forget(c);
+    let (ttx, trx): (TelemetryTx, _) = mpsc::unbounded_channel();
+    let b = ClaudeBackend::spawn_with(spec(envs), "c1".into(), std::env::temp_dir(), opts, rx, &Prompt::text("hi"), None, ttx).await.expect("spawn");
+    (b, trx)
+}
+
+async fn next_tel(rx: &mut mpsc::UnboundedReceiver<Telemetry>) -> Telemetry {
+    tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("no telemetry").expect("channel closed")
+}
+
+async fn quiet(rx: &mut mpsc::UnboundedReceiver<Telemetry>) {
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(rx.try_recv().ok(), None, "no telemetry expected");
+}
+
+async fn turn_of(b: &ClaudeBackend) -> Vec<AgentEvent> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::time::timeout(Duration::from_secs(5), b.prompt(Prompt::text("hi"), tx, no_stop())).await.expect("turn hung");
+    drain(&mut rx)
+}
+
+#[tokio::test]
+async fn context_usage_is_reported_after_a_turn() {
+    let log = tmp();
+    let (b, mut t) = start_tel(&[("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
+    turn_of(&b).await;
+    assert_eq!(next_tel(&mut t).await, Telemetry::Context(ContextSample { used: 1200, window: Some(200000), compact_threshold: Some(160000), model: None }));
+    assert!(logged(log.path()).contains("ctx-request:ctx-1:summary"), "{}", logged(log.path()));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn no_threshold_when_auto_compact_is_off() {
+    let (b, mut t) = start_tel(&[("FAKE_CTX_NO_AUTO", "1".into())], SpawnOpts::default()).await;
+    turn_of(&b).await;
+    assert_eq!(next_tel(&mut t).await, Telemetry::Context(ContextSample { used: 1200, window: Some(200000), compact_threshold: None, model: None }));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn compact_boundary_reports_compacted() {
+    let (b, mut t) = start_tel(&[("FAKE_COMPACT", "1".into())], SpawnOpts::default()).await;
+    turn_of(&b).await;
+    assert_eq!(next_tel(&mut t).await, Telemetry::Compacted);
+    assert!(matches!(next_tel(&mut t).await, Telemetry::Context(_)));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn context_request_does_not_block_turn_end() {
+    let (b, mut t) = start_tel(&[("FAKE_CTX_HANG", "1".into())], SpawnOpts::default()).await;
+    let first = turn_of(&b).await;
+    assert!(matches!(first.last(), Some(AgentEvent::TurnEnd { .. })), "{first:?}");
+    // A second prompt runs while the first answer is still outstanding; the late answer is dropped.
+    let second = turn_of(&b).await;
+    assert!(matches!(second.last(), Some(AgentEvent::TurnEnd { .. })), "{second:?}");
+    quiet(&mut t).await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn no_context_request_after_cancel_or_auth_error() {
+    let log = tmp();
+    let (b, mut t) = start_tel(&[("FAKE_AUTH_ERR", "1".into()), ("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
+    let ev = turn_of(&b).await;
+    assert!(matches!(ev.last(), Some(AgentEvent::Error { code: ErrorCode::AuthRequired, .. })), "{ev:?}");
+    quiet(&mut t).await;
+    b.shutdown().await;
+    assert!(!logged(log.path()).contains("ctx-request"), "{}", logged(log.path()));
+
+    let log = tmp();
+    let (b, mut t) = start_tel(&[("FAKE_HANG_TURN", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick()).await;
+    let b = Arc::new(b);
+    let stop = no_stop();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let run = tokio::spawn({
+        let (b, stop) = (b.clone(), stop.clone());
+        async move { b.prompt(Prompt::text("hi"), tx, stop).await }
+    });
+    wait_for(log.path(), "prompt").await;
+    stop.store(true, SeqCst);
+    b.cancel(stop).await;
+    tokio::time::timeout(Duration::from_secs(5), run).await.expect("turn hung").unwrap();
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
+    quiet(&mut t).await;
+    assert!(!logged(log.path()).contains("ctx-request"), "{}", logged(log.path()));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn context_answer_without_a_turn_is_handled() {
+    // The answer always comes after the turn is over; it must still reach the sink.
+    let (b, mut t) = start_tel(&[], SpawnOpts::default()).await;
+    turn_of(&b).await;
+    assert!(matches!(next_tel(&mut t).await, Telemetry::Context(_)));
+    b.shutdown().await;
+}
