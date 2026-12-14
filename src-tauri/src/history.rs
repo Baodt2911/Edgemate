@@ -245,17 +245,64 @@ CREATE TABLE IF NOT EXISTS tool_calls(
   output TEXT, exit_code INTEGER, ok INTEGER, PRIMARY KEY(conv, seq, call_id));
 CREATE TABLE IF NOT EXISTS pending_handoff(
   conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, agent TEXT NOT NULL,
-  since INTEGER NOT NULL, PRIMARY KEY(conv, agent));
+  since INTEGER NOT NULL, until INTEGER NOT NULL DEFAULT 9223372036854775807, PRIMARY KEY(conv, agent));
 CREATE TABLE IF NOT EXISTS sessions(
   conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, agent TEXT NOT NULL,
   native_id TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(conv, agent));
 CREATE INDEX IF NOT EXISTS conv_updated ON conversations(updated_at DESC);
 CREATE INDEX IF NOT EXISTS image_path ON message_images(path);
-INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '1');
+INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '2');
 ";
 
 pub struct History {
     db: Mutex<Connection>,
+    /// Tests: make the answer writes fail, as a full disk would.
+    #[cfg(test)]
+    fail: std::sync::atomic::AtomicBool,
+}
+
+/// What a send was recorded as, and what the agent has not seen yet (read in the same transaction).
+pub struct SendPlan {
+    pub question: i64,
+    pub answer: i64,
+    /// The conversation had rows before this send.
+    pub had_history: bool,
+    /// The agent's native session and the last row it saw.
+    pub session: Option<(String, i64)>,
+    /// What the agent missed (empty for a `/` command, which carries no handoff).
+    pub missed: Vec<HistoryItem>,
+}
+
+/// Bring a history file written by an older build up to the current tables.
+fn migrate(db: &Connection) -> R<()> {
+    let has_col = |table: &str, col: &str| -> R<bool> {
+        let mut st = db.prepare(&format!("PRAGMA table_info({table})"))?;
+        let names = st.query_map([], |r| r.get::<_, String>(1))?.collect::<R<Vec<_>>>()?;
+        Ok(names.iter().any(|n| n == col))
+    };
+    if !has_col("messages", "turn")? {
+        db.execute_batch("ALTER TABLE messages ADD COLUMN turn INTEGER")?;
+    }
+    if !has_col("pending_handoff", "until")? {
+        db.execute_batch("ALTER TABLE pending_handoff ADD COLUMN until INTEGER NOT NULL DEFAULT 9223372036854775807")?;
+    }
+    let sql: String = db.query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name='tool_calls'", [], |r| r.get(0))?;
+    if !sql.replace(' ', "").contains("PRIMARYKEY(conv,seq,call_id)") {
+        // The same call id may come back in another answer: the key takes the answer row too.
+        db.execute_batch(
+            "BEGIN;
+             CREATE TABLE tool_calls_new(
+               conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
+               call_id TEXT NOT NULL, ord INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+               output TEXT, exit_code INTEGER, ok INTEGER, PRIMARY KEY(conv, seq, call_id));
+             INSERT OR IGNORE INTO tool_calls_new SELECT conv, seq, call_id, ord, kind, title, output, exit_code, ok FROM tool_calls;
+             DROP TABLE tool_calls;
+             ALTER TABLE tool_calls_new RENAME TO tool_calls;
+             COMMIT;",
+        )?;
+    }
+    db.execute("UPDATE meta SET value='2' WHERE key='schema_version'", [])?;
+    Ok(())
 }
 
 type R<T> = rusqlite::Result<T>;
@@ -275,7 +322,12 @@ impl History {
     fn init(db: Connection) -> R<History> {
         db.pragma_update(None, "foreign_keys", "ON")?;
         db.execute_batch(SCHEMA)?;
-        let h = History { db: Mutex::new(db) };
+        migrate(&db)?;
+        let h = History {
+            db: Mutex::new(db),
+            #[cfg(test)]
+            fail: Default::default(),
+        };
         h.close_interrupted()?;
         Ok(h)
     }
@@ -337,6 +389,7 @@ impl History {
     }
 
     pub fn append_answer(&self, conv: &str, seq: i64, text: &str) -> R<()> {
+        self.check_fail()?;
         self.db.lock().unwrap().execute(
             "UPDATE messages SET text = text || ?3, text_fold = text_fold || ?4 WHERE conv=?1 AND seq=?2",
             params![conv, seq, text, fold(text)],
@@ -391,6 +444,51 @@ impl History {
     pub fn begin_send(&self, conv: &str, folder: &str, c: &ConvChoice, raw: &str, images: &[PathBuf], now: i64) -> R<(i64, i64)> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
+        let qa = Self::insert_send(&tx, conv, folder, c, raw, images, now)?;
+        tx.commit()?;
+        Ok(qa)
+    }
+
+    /// Record a send and read, in the same transaction, what `c.agent` has not seen: a returning
+    /// agent gets the gap it still owes (`pending`) and what came after the last row it saw. A `/`
+    /// command gets nothing; when something was missed, the gap is kept for the next question.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_send_plan(&self, conv: &str, folder: &str, c: &ConvChoice, raw: &str, images: &[PathBuf], now: i64, slash: bool) -> R<SendPlan> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let a = agent_str(c.agent);
+        let had_history: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1)", [conv], |r| r.get(0))?;
+        let session: Option<(String, i64)> =
+            tx.query_row("SELECT native_id, seen FROM sessions WHERE conv=?1 AND agent=?2", params![conv, a], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        let pending: Option<(i64, i64)> = tx.query_row("SELECT since, until FROM pending_handoff WHERE conv=?1 AND agent=?2", params![conv, a], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        let (question, answer) = Self::insert_send(&tx, conv, folder, c, raw, images, now)?;
+        let seen = session.as_ref().map_or(0, |s| s.1);
+        // The ranges owed, oldest first; the second never reaches back into the first.
+        let ranges: Vec<(i64, i64)> = match pending {
+            Some((since, until)) => vec![(since, until.min(question)), (seen.max(until.min(question) - 1), question)],
+            None => vec![(seen, question)],
+        };
+        let mut missed = vec![];
+        if had_history {
+            if slash {
+                let any = ranges.iter().try_fold(false, |acc, (after, before)| -> R<bool> {
+                    Ok(acc || tx.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE conv=?1 AND seq>?2 AND seq<?3 AND role!='notice')", params![conv, after, before], |r| r.get(0))?)
+                })?;
+                if any {
+                    let since = pending.map_or(seen, |p| p.0);
+                    tx.execute("INSERT OR REPLACE INTO pending_handoff(conv, agent, since, until) VALUES(?1, ?2, ?3, ?4)", params![conv, a, since, question])?;
+                }
+            } else {
+                for (after, before) in ranges {
+                    missed.extend(Self::items_in(&tx, conv, after, before)?);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(SendPlan { question, answer, had_history, session, missed })
+    }
+
+    fn insert_send(tx: &Connection, conv: &str, folder: &str, c: &ConvChoice, raw: &str, images: &[PathBuf], now: i64) -> R<(i64, i64)> {
         tx.execute(
             "INSERT OR IGNORE INTO conversations(id, created_at, updated_at, folder, agent, model, effort) VALUES(?1, ?2, ?2, ?3, ?4, ?5, ?6)",
             params![conv, now, folder, agent_str(c.agent), c.model, c.effort],
@@ -411,9 +509,39 @@ impl History {
             "INSERT INTO messages(conv, seq, role, agent, model, effort, status, created_at) VALUES(?1, ?2, 'assistant', ?3, ?4, ?5, 'running', ?6)",
             params![conv, a, agent_str(c.agent), c.model, c.effort, now],
         )?;
-        Self::touch(&tx, conv, now)?;
-        tx.commit()?;
+        Self::touch(tx, conv, now)?;
         Ok((q, a))
+    }
+
+    /// The end of a turn in one write: the last streamed text, the answer's status, the
+    /// conversation no longer running (unless another answer is) and unread unless shown.
+    pub fn finish_with_text(&self, conv: &str, seq: i64, text: &str, status: MsgStatus, unread: bool, now: i64) -> R<()> {
+        self.check_fail()?;
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute(
+            "UPDATE messages SET text = text || ?3, text_fold = text_fold || ?4, status=?5 WHERE conv=?1 AND seq=?2",
+            params![conv, seq, text, fold(text), status_str(status)],
+        )?;
+        tx.execute(
+            "UPDATE conversations SET running=EXISTS(SELECT 1 FROM messages WHERE conv=?1 AND status='running'), unread=?2 WHERE id=?1",
+            params![conv, unread],
+        )?;
+        Self::touch(&tx, conv, now)?;
+        tx.commit()
+    }
+
+    #[cfg(test)]
+    pub fn fail_writes(&self, on: bool) {
+        self.fail.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn check_fail(&self) -> R<()> {
+        #[cfg(test)]
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(13), Some("disk full (test)".into())));
+        }
+        Ok(())
     }
 
     /// A turn ends: the answer's status, not running, unread unless shown, moved up the list.
@@ -426,14 +554,20 @@ impl History {
         tx.commit()
     }
 
-    /// A handoff an agent still owes: everything after `since` (kept from the first time it was owed).
-    pub fn set_pending_if_absent(&self, conv: &str, agent: AgentKind, since: i64) -> R<()> {
-        self.db.lock().unwrap().execute("INSERT OR IGNORE INTO pending_handoff(conv, agent, since) VALUES(?1, ?2, ?3)", params![conv, agent_str(agent), since])?;
+    /// A handoff an agent still owes: the rows with `since < seq < until` (the first gap is kept).
+    pub fn set_pending_if_absent(&self, conv: &str, agent: AgentKind, since: i64, until: i64) -> R<()> {
+        self.db.lock().unwrap().execute("INSERT OR IGNORE INTO pending_handoff(conv, agent, since, until) VALUES(?1, ?2, ?3, ?4)", params![conv, agent_str(agent), since, until])?;
         Ok(())
     }
 
-    pub fn pending(&self, conv: &str, agent: AgentKind) -> R<Option<i64>> {
-        self.db.lock().unwrap().query_row("SELECT since FROM pending_handoff WHERE conv=?1 AND agent=?2", params![conv, agent_str(agent)], |r| r.get(0)).optional()
+    /// Replace the gap an agent owes (its session was lost: it owes everything before `until`).
+    pub fn force_pending(&self, conv: &str, agent: AgentKind, since: i64, until: i64) -> R<()> {
+        self.db.lock().unwrap().execute("INSERT OR REPLACE INTO pending_handoff(conv, agent, since, until) VALUES(?1, ?2, ?3, ?4)", params![conv, agent_str(agent), since, until])?;
+        Ok(())
+    }
+
+    pub fn pending(&self, conv: &str, agent: AgentKind) -> R<Option<(i64, i64)>> {
+        self.db.lock().unwrap().query_row("SELECT since, until FROM pending_handoff WHERE conv=?1 AND agent=?2", params![conv, agent_str(agent)], |r| Ok((r.get(0)?, r.get(1)?))).optional()
     }
 
     pub fn clear_pending(&self, conv: &str, agent: AgentKind) -> R<()> {
@@ -599,7 +733,10 @@ impl History {
 
     /// Items with `after < seq < before`.
     pub fn items_between(&self, conv: &str, after: i64, before: i64) -> R<Vec<HistoryItem>> {
-        let db = self.db.lock().unwrap();
+        Self::items_in(&self.db.lock().unwrap(), conv, after, before)
+    }
+
+    fn items_in(db: &Connection, conv: &str, after: i64, before: i64) -> R<Vec<HistoryItem>> {
         let mut tools: std::collections::HashMap<i64, Vec<HistoryItem>> = std::collections::HashMap::new();
         let mut st = db.prepare(
             "SELECT t.seq, t.kind, t.title, substr(COALESCE(t.output, ''), -2001), t.exit_code, m.agent FROM tool_calls t JOIN messages m ON m.conv=t.conv AND m.seq=t.seq WHERE t.conv=?1 AND t.seq>?2 AND t.seq<?3 ORDER BY t.ord",
@@ -958,11 +1095,52 @@ mod tests {
         let h = mem();
         h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
         assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), None);
-        h.set_pending_if_absent("c", AgentKind::Claude, 3).unwrap();
-        h.set_pending_if_absent("c", AgentKind::Claude, 9).unwrap();
-        assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), Some(3), "the first gap is kept");
+        h.set_pending_if_absent("c", AgentKind::Claude, 3, 5).unwrap();
+        h.set_pending_if_absent("c", AgentKind::Claude, 9, 11).unwrap();
+        assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), Some((3, 5)), "the first gap is kept");
+        h.force_pending("c", AgentKind::Claude, 0, 5).unwrap();
+        assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), Some((0, 5)));
         h.clear_pending("c", AgentKind::Claude).unwrap();
         assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), None);
+    }
+
+    #[test]
+    fn an_older_history_file_is_migrated() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("h.sqlite");
+        {
+            let db = Connection::open(&p).unwrap();
+            db.execute_batch(
+                "CREATE TABLE conversations(id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', title_fold TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, folder TEXT NOT NULL, agent TEXT NOT NULL, model TEXT, effort TEXT, running INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE messages(conv TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', text_fold TEXT NOT NULL DEFAULT '', agent TEXT, model TEXT, effort TEXT, status TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(conv, seq));
+                 CREATE TABLE tool_calls(conv TEXT NOT NULL, seq INTEGER NOT NULL, call_id TEXT NOT NULL, ord INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, output TEXT, exit_code INTEGER, ok INTEGER, PRIMARY KEY(conv, call_id));
+                 INSERT INTO conversations(id, created_at, updated_at, folder, agent) VALUES('c', 1, 1, '/w', 'codex');
+                 INSERT INTO messages(conv, seq, role, text, status, created_at) VALUES('c', 1, 'user', 'old q', 'done', 1);
+                 INSERT INTO tool_calls(conv, seq, call_id, ord, kind, title, output) VALUES('c', 1, 't1', 0, 'command', 'ls', 'x');",
+            )
+            .unwrap();
+        }
+        let h = History::open(&p).unwrap();
+        assert_eq!(h.load("c").unwrap().unwrap().messages[0].text, "old q");
+        let a = h.begin_answer("c", &choice(AgentKind::Codex), 2).unwrap();
+        h.add_tool("c", a, "t1", ToolKind::Command, "pwd").unwrap();
+        assert_eq!(h.items("c").unwrap().iter().filter(|i| i.kind == ItemKind::Command).count(), 2, "same call id, two answers");
+        h.add_notice("c", "n", None, 3, Some(a)).unwrap();
+    }
+
+    #[test]
+    fn finish_with_text_writes_everything_or_nothing() {
+        let h = mem();
+        let (_, a) = h.begin_send("c", "/w", &choice(AgentKind::Codex), "q", &[], 1).unwrap();
+        h.fail_writes(true);
+        assert!(h.finish_with_text("c", a, " end", MsgStatus::Done, true, 5).is_err());
+        h.fail_writes(false);
+        let c = h.load("c").unwrap().unwrap();
+        assert_eq!(c.messages[1].status, MsgStatus::Running);
+        assert!(c.running);
+        h.finish_with_text("c", a, " end", MsgStatus::Done, true, 5).unwrap();
+        let c = h.load("c").unwrap().unwrap();
+        assert_eq!((c.messages[1].text.as_str(), c.messages[1].status, c.running), (" end", MsgStatus::Done, false));
     }
 
     #[test]

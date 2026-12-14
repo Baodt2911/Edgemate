@@ -9,6 +9,8 @@ pub const DEFAULT_BUDGET: usize = 64_000;
 /// Command and file-change output kept per item (the end: verdicts come last).
 const OUTPUT_CHARS: usize = 2_000;
 const MARK: char = '\u{200b}';
+/// Between the handoff and the user's question (counted in the budget).
+const END: &str = "\n\n[End of earlier messages. The user's message:]\n\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -97,9 +99,9 @@ pub fn build(items: &[HistoryItem], mode: Mode, budget: usize, names: impl Fn(Ag
         return None;
     }
     let total = items.len();
-    // Reserved at the widest counts, so the final preamble always fits.
-    // Reserved with both counts as wide as the total, so the final preamble always fits.
-    let mut remaining = budget.checked_sub(preamble_with(total, total, total).len())?;
+    // Reserved with both counts as wide as the total, so the final preamble always fits; the end
+    // marker before the question is part of the budget too.
+    let mut remaining = budget.checked_sub(preamble_with(total, total, total).len() + END.len())?;
     let blocks: Vec<String> = items.iter().map(|i| block(i, &names)).collect();
     let mut chosen = vec![false; total];
     let mut take = |i: Option<usize>, remaining: &mut usize| {
@@ -138,7 +140,7 @@ pub fn build(items: &[HistoryItem], mode: Mode, budget: usize, names: impl Fn(Ag
 /// What the agent receives: the handoff (if any), a clear end marker, then the question as typed.
 pub fn with_question(handoff: Option<String>, question: &str) -> String {
     match handoff {
-        Some(h) => format!("{h}\n\n[End of earlier messages. The user's message:]\n\n{question}"),
+        Some(h) => format!("{h}{END}{question}"),
         None => question.to_string(),
     }
 }
@@ -184,7 +186,7 @@ mod tests {
         let pad = |s: &str| format!("{s} {}", "x".repeat(200));
         let items = [q(1, &pad("FIRSTQ")), a(2, &pad("OLDANSWER")), q(3, &pad("MIDQ")), a(4, &pad("LASTANSWER")), q(5, &pad("LASTQ"))];
         let three = [items[0].clone(), items[3].clone(), items[4].clone()];
-        let budget = build(&three, Mode::Full, DEFAULT_BUDGET, names).unwrap().len() + 10;
+        let budget = build(&three, Mode::Full, DEFAULT_BUDGET, names).unwrap().len() + END.len() + 10;
         let h = build(&items, Mode::Full, budget, names).unwrap();
         for kept in ["FIRSTQ", "LASTANSWER", "LASTQ"] {
             assert!(h.contains(kept), "{kept} missing: {h}");
@@ -249,12 +251,22 @@ mod tests {
     }
 
     #[test]
+    fn the_whole_prefix_fits_the_budget() {
+        let items = [q(1, &"x".repeat(63_684))];
+        for budget in [64_000, 30_000, 5_000] {
+            let msg = with_question(build(&items, Mode::Full, budget, names), "NEW");
+            let prefix = &msg[..msg.len() - "NEW".len()];
+            assert!(prefix.len() <= budget || prefix.is_empty(), "{} > {budget}", prefix.len());
+        }
+    }
+
+    #[test]
     fn errors_come_after_questions_and_answers() {
         let pad = |s: &str| format!("{s} {}", "p".repeat(300));
         let err = HistoryItem { seq: 4, role: Role::Assistant, agent: Some(AgentKind::Codex), kind: ItemKind::Error, title: String::new(), text: pad("ERRITEM"), exit_code: None };
         let items = [q(1, &pad("FIRSTQ")), a(2, &pad("OLDA")), q(3, &pad("MIDQ")), a(4, &pad("LASTA")), err, q(5, &pad("LASTQ"))];
         let four = [items[0].clone(), items[2].clone(), items[3].clone(), items[5].clone()];
-        let budget = build(&four, Mode::Full, DEFAULT_BUDGET, names).unwrap().len() + 5;
+        let budget = build(&four, Mode::Full, DEFAULT_BUDGET, names).unwrap().len() + END.len() + 5;
         let h = build(&items, Mode::Full, budget, names).unwrap();
         assert!(h.contains("MIDQ") && !h.contains("ERRITEM"), "{h}");
     }

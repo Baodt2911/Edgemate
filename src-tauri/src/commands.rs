@@ -23,6 +23,18 @@ pub struct Hist {
     pub degraded: bool,
 }
 
+impl Hist {
+    /// Sends and deletes need the history file: with only the stand-in in memory, a chat would be
+    /// lost on quit and a delete could remove images the file still uses.
+    pub fn durable(&self) -> Result<(), String> {
+        if self.degraded {
+            Err("storage_unavailable".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// Conversation ids come from the dock (UUIDs): anything else is refused.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -205,6 +217,7 @@ pub async fn send_prompt(
     let mgr = app.state::<Agents>().0.clone();
     let (history, recorder) = {
         let h = app.state::<Hist>();
+        h.durable()?;
         (h.history.clone(), h.recorder.clone())
     };
     // The agent gets the plain text of the draft as recorded (one source for both).
@@ -283,12 +296,14 @@ pub fn observer(app: AppHandle, recorder: Arc<Recorder>, catalogs: Arc<CatalogSt
 }
 
 /// Streamed text reaches the history at least every half second, even while an agent is quiet.
-pub fn start_flusher(recorder: Arc<Recorder>) {
+pub fn start_flusher(app: AppHandle, recorder: Arc<Recorder>) {
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
         loop {
             tick.tick().await;
-            recorder.flush_all();
+            for s in recorder.flush_all() {
+                let _ = app.emit("conversation-updated", s);
+            }
         }
     });
 }
@@ -352,6 +367,7 @@ pub async fn delete_conversation(app: AppHandle, id: String) -> Result<(), Strin
     if !valid_id(&id) {
         return Err("bad_request".into());
     }
+    app.state::<Hist>().durable()?;
     let mgr = app.state::<Agents>().0.clone();
     let history = app.state::<Hist>().history.clone();
     if !history.exists(&id).unwrap_or(false) {
@@ -366,6 +382,7 @@ pub async fn delete_conversation(app: AppHandle, id: String) -> Result<(), Strin
 /// Delete the chats listed now; a chat started meanwhile is kept.
 #[tauri::command]
 pub async fn delete_all_conversations(app: AppHandle) -> Result<(), String> {
+    app.state::<Hist>().durable()?;
     let mgr = app.state::<Agents>().0.clone();
     let history = app.state::<Hist>().history.clone();
     let dir = app.path().app_data_dir().map_err(|_| "delete_failed".to_string())?.join("attachments");
@@ -419,7 +436,7 @@ pub fn quit(app: &AppHandle) {
     let catalogs = app.state::<Catalogs>().0.clone();
     tauri::async_runtime::spawn(async move {
         mgr.shutdown_all().await;
-        app.state::<Hist>().recorder.flush_all();
+        let _ = app.state::<Hist>().recorder.flush_all();
         catalogs.shutdown().await;
         app.exit(0);
     });
@@ -540,6 +557,16 @@ mod tests {
         assert_eq!(delete_many(&mgr, &h, dir.path(), &snapshot).await, vec!["old".to_string()]);
         assert!(h.load("new").unwrap().is_some());
         assert!(mgr.reserve_for("x", crate::config::AgentKind::Agy).is_ok(), "sending works again afterwards");
+    }
+
+    #[test]
+    fn degraded_storage_refuses_what_must_last() {
+        let h = Arc::new(History::open_in_memory().unwrap());
+        let rec = Arc::new(Recorder::new(h.clone(), Arc::new(std::sync::Mutex::new(None))));
+        let hist = Hist { history: h.clone(), recorder: rec.clone(), degraded: true };
+        assert_eq!(hist.durable(), Err("storage_unavailable".to_string()));
+        let hist = Hist { history: h, recorder: rec, degraded: false };
+        assert_eq!(hist.durable(), Ok(()));
     }
 
     #[test]

@@ -306,7 +306,7 @@
       // Refused before the agent got it: the draft comes back, unless something newer was typed
       // meanwhile (then the refused text stays readable in the transcript).
       const e = String(err);
-      const why = e.includes("busy") ? "err_busy" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : e.includes("history_failed") ? "err_history" : null;
+      const why = e.includes("busy") ? "err_busy" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : e.includes("history_failed") ? "err_history" : e.includes("storage_unavailable") ? "err_storage" : null;
       if (chat.convId !== convId) {
         // The user left that chat: its draft waits there.
         if (why && handBack(drafts.get(convId))) {

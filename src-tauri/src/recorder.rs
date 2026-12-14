@@ -38,6 +38,8 @@ pub struct Recorder {
     /// the unread flag is written, so opening a chat and a reply ending never race.
     pub open: Arc<Mutex<Option<String>>>,
     turns: Mutex<HashMap<String, Rec>>,
+    /// Ended turns whose last write failed: tried again on every tick.
+    ending: Mutex<Vec<(String, Rec, MsgStatus)>>,
 }
 
 fn conv_of(ev: &AgentEvent) -> &str {
@@ -55,7 +57,7 @@ fn conv_of(ev: &AgentEvent) -> &str {
 
 impl Recorder {
     pub fn new(history: Arc<History>, open: Arc<Mutex<Option<String>>>) -> Self {
-        Self { history, open, turns: Mutex::new(HashMap::new()) }
+        Self { history, open, turns: Mutex::new(HashMap::new()), ending: Mutex::new(vec![]) }
     }
 
     /// A turn starts on answer row `answer` (written by `plan_send`).
@@ -71,14 +73,38 @@ impl Recorder {
         r.last = Instant::now();
     }
 
-    /// Write every buffered text now (periodic tick, and before quitting).
-    pub fn flush_all(&self) {
-        let mut t = self.turns.lock().unwrap();
-        for (conv, r) in t.iter_mut() {
-            if !r.buf.is_empty() && self.history.append_answer(conv, r.seq, &r.buf).is_ok() {
-                r.buf.clear();
+    /// Write every buffered text now and retry ended turns whose last write failed (periodic
+    /// tick, and before quitting). Returns the list entries those retries changed.
+    pub fn flush_all(&self) -> Vec<ConvSummary> {
+        {
+            let mut t = self.turns.lock().unwrap();
+            for (conv, r) in t.iter_mut() {
+                if !r.buf.is_empty() && self.history.append_answer(conv, r.seq, &r.buf).is_ok() {
+                    r.buf.clear();
+                }
             }
         }
+        let waiting = std::mem::take(&mut *self.ending.lock().unwrap());
+        let mut changed = vec![];
+        for (conv, r, status) in waiting {
+            if let Some(s) = self.finish(conv, r, status, crate::commands::now_ms()) {
+                changed.push(s);
+            }
+        }
+        changed
+    }
+
+    /// Write a turn's end (text, status, unread) in one go; a failed write is kept for a retry.
+    fn finish(&self, conv: String, r: Rec, status: MsgStatus, now: i64) -> Option<ConvSummary> {
+        let open = self.open.lock().unwrap();
+        let shown = open.as_deref() == Some(conv.as_str());
+        if self.history.finish_with_text(&conv, r.seq, &r.buf, status, !shown, now).is_err() {
+            drop(open);
+            self.ending.lock().unwrap().push((conv, r, status));
+            return None;
+        }
+        drop(open);
+        self.history.summary(&conv).ok().flatten()
     }
 
     /// Write one conversation's buffered text (before it is loaded for the dock).
@@ -127,6 +153,10 @@ impl Recorder {
                 if code == "context_moved" {
                     if let Some(r) = turns.get(&conv) {
                         let _ = self.history.drop_session(&conv, r.agent);
+                        if r.slash {
+                            // A `/` command runs in a fresh session with no handoff: everything before it is owed.
+                            let _ = self.history.force_pending(&conv, r.agent, 0, r.seq - 1);
+                        }
                     }
                 }
                 let _ = self.history.add_notice(&conv, code, None, now, turn);
@@ -151,14 +181,10 @@ impl Recorder {
                 None
             }
             AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. } => {
-                let mut r = turns.remove(&conv)?;
-                self.flush(&conv, &mut r);
+                let r = turns.remove(&conv)?;
+                drop(turns);
                 let status = if matches!(ev, AgentEvent::TurnEnd { .. }) { MsgStatus::Done } else { MsgStatus::Error };
-                let open = self.open.lock().unwrap();
-                let shown = open.as_deref() == Some(conv.as_str());
-                let _ = self.history.finish_answer(&conv, r.seq, status, !shown, now);
-                drop(open);
-                self.history.summary(&conv).ok().flatten()
+                self.finish(conv, r, status, now)
             }
         }
     }
@@ -182,32 +208,15 @@ pub struct Planned {
 /// whole-history fallback for a failed resume is only built if it is needed.
 #[allow(clippy::too_many_arguments)]
 pub fn plan_send(h: &Arc<History>, conv: &str, folder: &str, choice: &ConvChoice, text: &str, raw: &str, images: &[PathBuf], now: i64) -> rusqlite::Result<Planned> {
-    let agent = choice.agent;
     let slash = text.trim_start().starts_with('/');
-    let had_history = h.exists(conv)?;
-    let session = h.session(conv, agent)?;
-    let pending = h.pending(conv, agent)?;
-    // Where this agent's knowledge of the conversation ends (0: nothing).
-    let since = match (&session, pending) {
-        (Some((_, seen)), Some(p)) => (*seen).min(p),
-        (Some((_, seen)), None) => *seen,
-        (None, Some(p)) => p,
-        (None, None) => 0,
-    };
-    let (question, answer) = h.begin_send(conv, folder, choice, raw, images, now)?;
-    let resume = session.as_ref().map(|(id, _)| id.clone());
+    let p = h.begin_send_plan(conv, folder, choice, raw, images, now, slash)?;
+    let (question, answer) = (p.question, p.answer);
+    let resume = p.session.as_ref().map(|(id, _)| id.clone());
     let plain = |start: Start| Planned { text: text.to_string(), start, question, answer, slash };
-    if !had_history {
+    if !p.had_history || slash {
         return Ok(plain(Start { resume, fallback: None }));
     }
-    let missed = h.items_between(conv, since, question)?;
-    if slash {
-        if !missed.is_empty() {
-            h.set_pending_if_absent(conv, agent, since)?;
-        }
-        return Ok(plain(Start { resume, fallback: None }));
-    }
-    let text_out = with_question(build(&missed, Mode::Full, DEFAULT_BUDGET, agent_name), text);
+    let text_out = with_question(build(&p.missed, Mode::Full, DEFAULT_BUDGET, agent_name), text);
     let fallback = resume.as_ref().map(|_| {
         let (h, conv, text) = (h.clone(), conv.to_string(), text.to_string());
         Fallback(Arc::new(move || {
@@ -389,6 +398,44 @@ mod tests {
         let r2 = rec(&h);
         let p = send(&h, &r2, AgentKind::Codex, "next", &[]);
         assert!(!p.text.contains("OWN-Q") && !p.text.contains("OWN-PARTIAL"), "{}", p.text);
+    }
+
+    #[test]
+    fn a_failed_final_write_is_retried() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Codex, "q", &[ev("accepted"), delta("whole answer")]);
+        h.fail_writes(true);
+        assert_eq!(r.on_event(&ev("end"), 3), None);
+        h.fail_writes(false);
+        r.flush_all();
+        let c = h.load("c").unwrap().unwrap();
+        assert_eq!((c.messages[1].text.as_str(), c.messages[1].status, c.running), ("whole answer", MsgStatus::Done, false));
+    }
+
+    #[test]
+    fn a_slash_command_does_not_resend_its_own_turn() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Codex, "CODEX-WORK", &[session(AgentKind::Codex, "th-1"), ev("accepted"), ev("end")]);
+        send(&h, &r, AgentKind::Claude, "FIRST-Q", &[session(AgentKind::Claude, "s-1"), ev("accepted"), ev("end")]);
+        send(&h, &r, AgentKind::Codex, "CODEX-MORE", &[ev("accepted"), delta("MISSED-A"), ev("end")]);
+        send(&h, &r, AgentKind::Claude, "/review", &[ev("accepted"), delta("SLASH-A"), ev("end")]);
+        let p = send(&h, &r, AgentKind::Claude, "next", &[]);
+        assert!(p.text.contains("CODEX-MORE") && p.text.contains("MISSED-A"), "{}", p.text);
+        assert!(!p.text.contains("SLASH-A") && !p.text.contains("/review"), "{}", p.text);
+    }
+
+    #[test]
+    fn a_failed_slash_resume_keeps_the_whole_history_owed() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Claude, "OLD-Q", &[session(AgentKind::Claude, "s-1"), ev("accepted"), delta("OLD-A"), ev("end")]);
+        send(&h, &r, AgentKind::Codex, "CODEX-Q", &[session(AgentKind::Codex, "th-1"), ev("accepted"), ev("end")]);
+        // Claude's session is gone: the slash command runs in a fresh session that saw nothing.
+        send(&h, &r, AgentKind::Claude, "/review", &[AgentEvent::Notice { conv_id: "c".into(), code: "context_moved".into() }, session(AgentKind::Claude, "s-2"), ev("accepted"), ev("end")]);
+        let p = send(&h, &r, AgentKind::Claude, "next", &[]);
+        assert!(p.text.contains("OLD-Q") && p.text.contains("OLD-A") && p.text.contains("CODEX-Q"), "{}", p.text);
     }
 
     #[test]

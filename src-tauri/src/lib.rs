@@ -73,7 +73,7 @@ pub fn run() {
             });
             commands::startup_sweep(data_dir.as_deref(), &history, degraded, std::time::Duration::from_secs(24 * 3600));
             let recorder = std::sync::Arc::new(recorder::Recorder::new(history.clone(), Default::default()));
-            commands::start_flusher(recorder.clone());
+            commands::start_flusher(app.handle().clone(), recorder.clone());
             app.manage(commands::Hist { history, recorder: recorder.clone(), degraded });
             app.manage(AppState { config: Mutex::new(cfg), picked: Mutex::new(Default::default()) });
             // Catalog probes share the chats' process slots (and wait for one when every slot answers).
