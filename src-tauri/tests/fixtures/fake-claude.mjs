@@ -8,6 +8,10 @@ const out = (v) => process.stdout.write(JSON.stringify(v) + "\n");
 log("pid:" + process.pid);
 log("argv:" + JSON.stringify(process.argv.slice(2)));
 if (env.FAKE_IGNORE_TERM === "1") process.on("SIGTERM", () => log("ignored SIGTERM"));
+if (env.FAKE_RESUME_FAIL === "1" && process.argv.includes("--resume")) {
+  process.stderr.write("No conversation found with session ID\n");
+  process.exit(1);
+}
 
 const ok = (id, response = {}) => out({ type: "control_response", response: { subtype: "success", request_id: id, response } });
 let busy = false;

@@ -590,3 +590,41 @@ async fn an_abandoned_model_change_retires_the_session() {
     assert!(!l.contains("setup-permission:allow"), "a stopped setup was approved under the next turn: {l}");
     assert!(!b.is_alive(), "a session with an abandoned setup must be retired");
 }
+
+async fn resume(envs: &[(&str, String)], id: &str) -> Result<AcpBackend, StartError> {
+    let (_c, rx) = oneshot::channel();
+    std::mem::forget(_c);
+    AcpBackend::spawn_with(cmd(envs), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx, Some(id.to_string())).await
+}
+
+#[tokio::test]
+async fn resume_uses_session_load() {
+    let log = tmp();
+    let b = resume(&[("FAKE_LOG", log.path().display().to_string())], "s-old").await.expect("loaded");
+    let l = std::fs::read_to_string(log.path()).unwrap();
+    assert!(l.lines().any(|x| x.starts_with("load:s-old:")), "{l}");
+    assert_eq!(b.native_id().as_deref(), Some("s-old"));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn load_replay_is_not_forwarded() {
+    let b = resume(&[], "s-old").await.expect("loaded");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
+    b.shutdown().await;
+    let evs = drain(&mut rx);
+    let text: String = evs.iter().filter_map(|e| match e { AgentEvent::TextDelta { text, .. } => Some(text.clone()), _ => None }).collect();
+    assert_eq!(text, "Hello world", "{evs:?}");
+    assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Tool { call_id, .. } if call_id == "old-t")), "{evs:?}");
+}
+
+#[tokio::test]
+async fn unknown_session_is_resume_failed() {
+    assert_eq!(resume(&[("FAKE_RESUME_FAIL", "1".into())], "s-gone").await.err(), Some(StartError::ResumeFailed));
+}
+
+#[tokio::test]
+async fn no_load_capability_is_resume_failed() {
+    assert_eq!(resume(&[("FAKE_NO_LOAD", "1".into())], "s-old").await.err(), Some(StartError::ResumeFailed));
+}

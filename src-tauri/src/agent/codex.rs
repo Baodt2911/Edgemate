@@ -31,12 +31,17 @@ const START_FAILED: StartError = StartError::Failed(ErrorCode::StartFailed);
 
 /// Send a request and wait for its response, skipping notifications.
 async fn request(child: &Child, rx: &mut mpsc::UnboundedReceiver<Value>, id: u64, method: &str, params: Value) -> Result<Value, StartError> {
+    request_or(child, rx, id, method, params, START_FAILED).await
+}
+
+/// Like `request`, with `refused` as the error when the server answers with an error.
+async fn request_or(child: &Child, rx: &mut mpsc::UnboundedReceiver<Value>, id: u64, method: &str, params: Value, refused: StartError) -> Result<Value, StartError> {
     child.send(&json!({ "id": id, "method": method, "params": params })).await.map_err(|_| START_FAILED)?;
     loop {
         let v = rx.recv().await.ok_or(START_FAILED)?;
         if v.get("method").is_none() && v.get("id").and_then(Value::as_u64) == Some(id) {
             if v.get("error").is_some() {
-                return Err(START_FAILED);
+                return Err(refused);
             }
             return Ok(v.get("result").cloned().unwrap_or(Value::Null));
         }
@@ -343,6 +348,12 @@ impl CodexBackend {
     /// Start `codex app-server`, initialize and open a thread in `cwd`. A send on `cancel` or the
     /// start timeout aborts the start and waits until the process is gone.
     pub async fn spawn(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>) -> Result<CodexBackend, StartError> {
+        Self::spawn_with(spec, conv_id, cwd, opts, cancel, None).await
+    }
+
+    /// Like `spawn`, but continues thread `resume` (`thread/resume`); a thread the server does not
+    /// know is `ResumeFailed`.
+    pub async fn spawn_with(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, resume: Option<String>) -> Result<CodexBackend, StartError> {
         let (program, args) = resolve(&spec)?;
         let (child, mut rx) = Child::spawn(&program, &args, &spec.envs, &cwd).await.map_err(|_| START_FAILED)?;
         let child = Arc::new(child);
@@ -351,8 +362,14 @@ impl CodexBackend {
                 let info = json!({ "clientInfo": { "name": "edgemate", "version": env!("CARGO_PKG_VERSION") }, "capabilities": null });
                 request(&child, &mut rx, 1, "initialize", info).await?;
                 child.send(&json!({ "method": "initialized" })).await.map_err(|_| START_FAILED)?;
-                let params = json!({ "cwd": cwd.display().to_string(), "sandbox": "danger-full-access", "approvalPolicy": "never" });
-                let r = request(&child, &mut rx, 2, "thread/start", params).await?;
+                let mut params = json!({ "cwd": cwd.display().to_string(), "sandbox": "danger-full-access", "approvalPolicy": "never" });
+                let r = match &resume {
+                    Some(id) => {
+                        params["threadId"] = json!(id);
+                        request_or(&child, &mut rx, 2, "thread/resume", params, StartError::ResumeFailed).await?
+                    }
+                    None => request(&child, &mut rx, 2, "thread/start", params).await?,
+                };
                 r.pointer("/thread/id").and_then(Value::as_str).map(String::from).ok_or(START_FAILED)
             };
             tokio::select! {

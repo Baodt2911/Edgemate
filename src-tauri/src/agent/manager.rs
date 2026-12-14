@@ -232,6 +232,11 @@ impl SessionManager {
                         let _ = tx.send(error_event(conv_id, agent, ErrorCode::StartTimeout));
                         return;
                     }
+                    // Until the manager resumes sessions (it never asks to yet).
+                    Err(StartError::ResumeFailed) => {
+                        let _ = tx.send(error_event(conv_id, agent, ErrorCode::StartFailed));
+                        return;
+                    }
                     Err(StartError::Failed(code)) => {
                         let _ = tx.send(error_event(conv_id, agent, code));
                         return;

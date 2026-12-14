@@ -322,3 +322,30 @@ async fn events_of_another_thread_are_ignored_and_refused() {
     assert!(logged(log.path()).contains(r#"foreign-approval:"cancel""#), "{}", logged(log.path()));
     b.shutdown().await;
 }
+
+async fn resume(envs: &[(&str, String)], id: &str) -> Result<CodexBackend, StartError> {
+    let (_c, rx) = oneshot::channel();
+    std::mem::forget(_c);
+    CodexBackend::spawn_with(spec(envs), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx, Some(id.to_string())).await
+}
+
+#[tokio::test]
+async fn resume_uses_thread_resume() {
+    let log = tmp();
+    let b = resume(&[("FAKE_LOG", log.path().display().to_string())], "th-9").await.expect("resumed");
+    let l = logged(log.path());
+    let line = l.lines().find(|l| l.starts_with("resume:")).expect("thread/resume sent").to_string();
+    assert!(line.contains(r#""threadId":"th-9""#) && line.contains(r#""sandbox":"danger-full-access""#) && line.contains(r#""approvalPolicy":"never""#), "{line}");
+    assert!(!l.contains("thread:"), "no new thread is started");
+    assert_eq!(b.native_id().as_deref(), Some("th-9"));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("again"), tx, Arc::new(AtomicBool::new(false))).await;
+    assert!(drain(&mut rx).contains(&AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "end_turn".into() }));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn unknown_thread_is_resume_failed() {
+    let r = resume(&[("FAKE_RESUME_FAIL", "1".into())], "th-gone").await;
+    assert_eq!(r.err(), Some(StartError::ResumeFailed));
+}

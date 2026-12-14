@@ -20,7 +20,7 @@ rl.on("line", (line) => {
   const m = JSON.parse(line);
   if (m.method === "initialize") {
     if (env.FAKE_HANG_INIT === "1") return;
-    return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: env.FAKE_NO_IMAGE !== "1" } }, authMethods: [] } });
+    return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: env.FAKE_NO_LOAD !== "1", promptCapabilities: { image: env.FAKE_NO_IMAGE !== "1" } }, authMethods: [] } });
   }
   if (m.method === "session/new") {
     if (env.FAKE_AUTH_NEW === "1") return send({ id: m.id, error: { code: -32000, message: "Authentication required" } });
@@ -29,6 +29,15 @@ rl.on("line", (line) => {
       { id: "thought_level", name: "Thinking Level", category: "thought_level", type: "select", currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
     ] } });
     return update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "plan", description: "Plan first" }, { name: "goal", description: "Run until done" }] });
+  }
+  if (m.method === "session/load") {
+    log("load:" + m.params.sessionId + ":" + m.params.cwd);
+    if (env.FAKE_RESUME_FAIL === "1") return send({ id: m.id, error: { code: -32002, message: "Session not found" } });
+    // The agent replays the old conversation before answering.
+    update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "OLD QUESTION" } });
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OLD ANSWER" } });
+    update({ sessionUpdate: "tool_call", toolCallId: "old-t", title: "old", kind: "execute", status: "completed" });
+    return setTimeout(() => send({ id: m.id, result: {} }), 50);
   }
   if (m.method === "session/set_config_option") {
     log("config:" + m.params.configId + "=" + m.params.value);

@@ -3,8 +3,8 @@ use super::launch::{resolve, LaunchSpec};
 use super::{AgentEvent, CommandInfo, ErrorCode, EventTx, Prompt, ToolKind};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, ImageContent, InitializeRequest, SetSessionConfigOptionRequest, NewSessionRequest, PermissionOptionKind, PromptRequest,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+    CancelNotification, ContentBlock, ImageContent, InitializeRequest, LoadSessionRequest, SetSessionConfigOptionRequest, NewSessionRequest, PermissionOptionKind, PromptRequest,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionId,
     SessionNotification, SessionUpdate, TextContent, ToolCallContent, ToolCallStatus, ToolCallUpdateFields, ToolKind as AcpToolKind,
 };
 use agent_client_protocol::v1::ConnectionTo;
@@ -29,12 +29,14 @@ impl Default for SpawnOpts {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartError {
     NotFound,
     Cancelled,
     TimedOut,
     Failed(ErrorCode),
+    /// The agent does not know (or cannot load) the session asked for; nothing was sent to it.
+    ResumeFailed,
 }
 
 enum Cmd {
@@ -159,11 +161,17 @@ impl AcpBackend {
     /// Spawn the agent, initialize, and open a session in `cwd`. A send on `cancel` or the
     /// start timeout aborts the start and waits until the agent process is gone.
     pub async fn spawn(cmd: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>) -> Result<AcpBackend, StartError> {
+        Self::spawn_with(cmd, conv_id, cwd, opts, cancel, None).await
+    }
+
+    /// Like `spawn`, but loads session `resume` (`session/load`) instead of opening a new one.
+    /// The conversation the agent replays while loading is not forwarded (no turn is listening yet).
+    pub async fn spawn_with(cmd: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, resume: Option<String>) -> Result<AcpBackend, StartError> {
         let (program, args) = resolve(&cmd)?;
         let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args).envs(cmd.envs.clone()));
 
         let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
-        let (ready_tx, ready_rx) = oneshot::channel::<Result<(), ErrorCode>>();
+        let (ready_tx, ready_rx) = oneshot::channel::<Result<(), StartError>>();
         let ready = Arc::new(Mutex::new(Some(ready_tx)));
         let shared = Arc::new(Shared::default());
         let cid = conv_id.clone();
@@ -217,27 +225,44 @@ impl AcpBackend {
                         let ready = ready.clone();
                         move |conn: ConnectionTo<Agent>| async move {
                             let shared = s_run;
-                            let image_ok = match conn.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await {
-                                Ok(init) => init.agent_capabilities.prompt_capabilities.image,
+                            let fail = |e: StartError| {
+                                if let Some(r) = ready.lock().unwrap().take() {
+                                    let _ = r.send(Err(e));
+                                }
+                            };
+                            let (image_ok, load_ok) = match conn.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await {
+                                Ok(init) => (init.agent_capabilities.prompt_capabilities.image, init.agent_capabilities.load_session),
                                 Err(e) => {
-                                    if let Some(r) = ready.lock().unwrap().take() {
-                                        let _ = r.send(Err(classify(&e)));
-                                    }
+                                    fail(StartError::Failed(classify(&e)));
                                     return Ok(());
                                 }
                             };
                             let (mut cur_model, mut cur_effort): (Option<String>, Option<String>) = (None, None);
-                            let sid = match conn.send_request(NewSessionRequest::new(cwd)).block_task().await {
-                                Ok(s) => {
-                                    *shared.native.lock().unwrap() = Some(s.session_id.0.to_string());
-                                    s.session_id
-                                }
-                                Err(e) => {
-                                    if let Some(r) = ready.lock().unwrap().take() {
-                                        let _ = r.send(Err(classify(&e)));
-                                    }
+                            let sid = match resume {
+                                Some(_) if !load_ok => {
+                                    fail(StartError::ResumeFailed);
                                     return Ok(());
                                 }
+                                Some(id) => match conn.send_request(LoadSessionRequest::new(SessionId::new(id.as_str()), cwd.clone())).block_task().await {
+                                    Ok(_) => {
+                                        *shared.native.lock().unwrap() = Some(id.clone());
+                                        SessionId::new(id.as_str())
+                                    }
+                                    Err(e) => {
+                                        fail(if classify(&e) == ErrorCode::AuthRequired { StartError::Failed(ErrorCode::AuthRequired) } else { StartError::ResumeFailed });
+                                        return Ok(());
+                                    }
+                                },
+                                None => match conn.send_request(NewSessionRequest::new(cwd)).block_task().await {
+                                    Ok(s) => {
+                                        *shared.native.lock().unwrap() = Some(s.session_id.0.to_string());
+                                        s.session_id
+                                    }
+                                    Err(e) => {
+                                        fail(StartError::Failed(classify(&e)));
+                                        return Ok(());
+                                    }
+                                },
                             };
                             if let Some(r) = ready.lock().unwrap().take() {
                                 let _ = r.send(Ok(()));
@@ -402,7 +427,8 @@ impl AcpBackend {
                 // Release the turn's event sender so the caller's stream ends.
                 *shared.sink.lock().unwrap() = None;
                 if let Some(r) = ready.lock().unwrap().take() {
-                    let _ = r.send(Err(if res.is_err() { ErrorCode::StartFailed } else { ErrorCode::StartFailed }));
+                    let _ = res;
+                    let _ = r.send(Err(StartError::Failed(ErrorCode::StartFailed)));
                 }
             }
         });
@@ -411,7 +437,7 @@ impl AcpBackend {
         let outcome = tokio::select! {
             r = ready_rx => match r {
                 Ok(Ok(())) => Ok(()),
-                Ok(Err(code)) => Err(StartError::Failed(code)),
+                Ok(Err(e)) => Err(e),
                 Err(_) => Err(StartError::Failed(ErrorCode::StartFailed)),
             },
             _ = tokio::time::sleep(opts.start_timeout) => Err(StartError::TimedOut),

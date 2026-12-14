@@ -385,3 +385,25 @@ async fn a_model_change_abandoned_by_stop_is_sent_again() {
     assert!(logged(log.path()).contains("set_model:default"), "the session's model is unknown after an abandoned change: {}", logged(log.path()));
     b.shutdown().await;
 }
+
+async fn resume(envs: &[(&str, String)], id: &str) -> Result<ClaudeBackend, StartError> {
+    let (_c, rx) = oneshot::channel();
+    std::mem::forget(_c);
+    ClaudeBackend::spawn_with(spec(envs), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx, &Prompt::text("x"), Some(id.to_string())).await
+}
+
+#[tokio::test]
+async fn resume_passes_flag() {
+    let log = tmp();
+    let b = resume(&[("FAKE_LOG", log.path().display().to_string())], "s-9").await.expect("resumed");
+    let argv = logged(log.path()).lines().find(|l| l.starts_with("argv:")).unwrap().to_string();
+    assert!(argv.contains(r#""--resume","s-9""#), "{argv}");
+    assert_eq!(b.native_id().as_deref(), Some("s-9"), "known before the first turn");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn unknown_session_is_resume_failed() {
+    let r = resume(&[("FAKE_RESUME_FAIL", "1".into())], "s-gone").await;
+    assert_eq!(r.err(), Some(StartError::ResumeFailed));
+}

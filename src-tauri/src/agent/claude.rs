@@ -371,7 +371,17 @@ impl ClaudeBackend {
     /// Start the CLI (model and effort of the first message become its flags), and wait for the
     /// answer to the `initialize` control request. Cancel or timeout → the process is gone.
     pub async fn spawn(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, first: &Prompt) -> Result<ClaudeBackend, StartError> {
+        Self::spawn_with(spec, conv_id, cwd, opts, cancel, first, None).await
+    }
+
+    /// Like `spawn`, continuing session `resume` (`--resume`). The CLI exits before answering
+    /// `initialize` when it does not know the session: that is `ResumeFailed`.
+    pub async fn spawn_with(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, first: &Prompt, resume: Option<String>) -> Result<ClaudeBackend, StartError> {
         let mut spec = spec;
+        if let Some(id) = &resume {
+            spec.args.extend(["--resume".to_string(), id.clone()]);
+        }
+        let lost = if resume.is_some() { StartError::ResumeFailed } else { START_FAILED };
         if let Some(m) = &first.model {
             spec.args.extend(["--model".to_string(), m.clone()]);
         }
@@ -385,7 +395,7 @@ impl ClaudeBackend {
             let hs = async {
                 child.send(&control("init", json!({ "subtype": "initialize" }))).await.map_err(|_| START_FAILED)?;
                 loop {
-                    let v = rx.recv().await.ok_or(START_FAILED)?;
+                    let v = rx.recv().await.ok_or(lost)?;
                     if v.get("type").and_then(Value::as_str) == Some("control_response") && v.pointer("/response/request_id").and_then(Value::as_str) == Some("init") {
                         return if v.pointer("/response/subtype").and_then(Value::as_str) == Some("success") { Ok(()) } else { Err(START_FAILED) };
                     }
@@ -403,7 +413,7 @@ impl ClaudeBackend {
         }
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
-        let native = Arc::new(Mutex::new(None));
+        let native = Arc::new(Mutex::new(resume));
         let conn = Conn { child: child.clone(), conv_id: conv_id.clone(), native: native.clone(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());

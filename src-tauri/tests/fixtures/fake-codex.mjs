@@ -11,6 +11,7 @@ if (env.FAKE_IGNORE_TERM === "1") process.on("SIGTERM", () => log("ignored SIGTE
 if (env.FAKE_HANG_INIT === "1") log("hang-init");
 
 let turnNo = 0;
+let thread = "th-1"; // the thread opened or resumed
 let current = null; // { id }
 const pendingServer = new Map();
 const rl = readline.createInterface({ input: process.stdin });
@@ -18,35 +19,35 @@ rl.on("close", () => { if (env.FAKE_IGNORE_EOF !== "1") process.exit(0); });
 
 function completeTurn(status, error = null) {
   if (!current) return;
-  out({ method: "turn/completed", params: { threadId: "th-1", turn: { id: current.id, items: [], status, error } } });
+  out({ method: "turn/completed", params: { threadId: thread, turn: { id: current.id, items: [], status, error } } });
   current = null;
 }
 
 async function runTurn(id) {
-  out({ method: "turn/started", params: { threadId: "th-1", turn: { id, status: "inProgress" } } });
+  out({ method: "turn/started", params: { threadId: thread, turn: { id, status: "inProgress" } } });
   if (env.FAKE_HANG_TURN === "1") return;
   if (env.FAKE_AUTH_ERR === "1") return completeTurn("failed", { message: "unauthorized", codexErrorInfo: "unauthorized", additionalDetails: null });
-  out({ method: "item/started", params: { threadId: "th-1", turnId: id, item: { type: "userMessage", id: "u1" } } });
-  out({ method: "item/started", params: { threadId: "th-1", turnId: id, item: { type: "agentMessage", id: "a1" } } });
-  out({ method: "item/agentMessage/delta", params: { threadId: "th-1", turnId: id, itemId: "a1", delta: "Hello " } });
+  out({ method: "item/started", params: { threadId: thread, turnId: id, item: { type: "userMessage", id: "u1" } } });
+  out({ method: "item/started", params: { threadId: thread, turnId: id, item: { type: "agentMessage", id: "a1" } } });
+  out({ method: "item/agentMessage/delta", params: { threadId: thread, turnId: id, itemId: "a1", delta: "Hello " } });
   if (env.FAKE_CRASH === "1") process.exit(1);
   process.stdout.write("not json at all\n");
-  out({ method: "item/agentMessage/delta", params: { threadId: "th-1", turnId: id, itemId: "a1", delta: "world" } });
-  out({ method: "item/started", params: { threadId: "th-1", turnId: id, item: { type: "commandExecution", id: "c1", command: "ls", cwd: "/tmp", status: "inProgress", commandActions: [] } } });
-  out({ method: "item/completed", params: { threadId: "th-1", turnId: id, item: { type: "commandExecution", id: "c1", command: "ls", cwd: "/tmp", status: "failed", aggregatedOutput: "a\nb", exitCode: 2, commandActions: [] } } });
-  out({ method: "item/started", params: { threadId: "th-1", turnId: id, item: { type: "fileChange", id: "f1", changes: [{ path: "/tmp/notes.md", kind: { type: "update" } }], status: "inProgress" } } });
-  out({ method: "item/completed", params: { threadId: "th-1", turnId: id, item: { type: "fileChange", id: "f1", changes: [{ path: "/tmp/notes.md", kind: { type: "update" } }, { path: "/tmp/b.md", kind: { type: "add" } }], status: "completed" } } });
+  out({ method: "item/agentMessage/delta", params: { threadId: thread, turnId: id, itemId: "a1", delta: "world" } });
+  out({ method: "item/started", params: { threadId: thread, turnId: id, item: { type: "commandExecution", id: "c1", command: "ls", cwd: "/tmp", status: "inProgress", commandActions: [] } } });
+  out({ method: "item/completed", params: { threadId: thread, turnId: id, item: { type: "commandExecution", id: "c1", command: "ls", cwd: "/tmp", status: "failed", aggregatedOutput: "a\nb", exitCode: 2, commandActions: [] } } });
+  out({ method: "item/started", params: { threadId: thread, turnId: id, item: { type: "fileChange", id: "f1", changes: [{ path: "/tmp/notes.md", kind: { type: "update" } }], status: "inProgress" } } });
+  out({ method: "item/completed", params: { threadId: thread, turnId: id, item: { type: "fileChange", id: "f1", changes: [{ path: "/tmp/notes.md", kind: { type: "update" } }, { path: "/tmp/b.md", kind: { type: "add" } }], status: "completed" } } });
   if (env.FAKE_PERMISSIONS === "1") {
     const r = await new Promise((res) => {
       pendingServer.set("srv-p", res);
-      out({ id: "srv-p", method: "item/permissions/requestApproval", params: { threadId: "th-1", turnId: id, itemId: "p1", environmentId: null, startedAtMs: 0, cwd: "/tmp", reason: null, permissions: { network: { enabled: true }, fileSystem: null } } });
+      out({ id: "srv-p", method: "item/permissions/requestApproval", params: { threadId: thread, turnId: id, itemId: "p1", environmentId: null, startedAtMs: 0, cwd: "/tmp", reason: null, permissions: { network: { enabled: true }, fileSystem: null } } });
     });
     log("permissions:" + JSON.stringify(r));
   }
   if (env.FAKE_APPROVAL === "1") {
     const decision = await new Promise((res) => {
       pendingServer.set("srv-1", res);
-      out({ id: "srv-1", method: "item/commandExecution/requestApproval", params: { threadId: "th-1", turnId: id, itemId: "c1", kind: "command", startedAtMs: 0, environmentId: null, command: "rm -rf build" } });
+      out({ id: "srv-1", method: "item/commandExecution/requestApproval", params: { threadId: thread, turnId: id, itemId: "c1", kind: "command", startedAtMs: 0, environmentId: null, command: "rm -rf build" } });
     });
     log("approval:" + JSON.stringify(decision));
   }
@@ -72,6 +73,11 @@ rl.on("line", (line) => {
       out({ id: m.id, result: { thread: { id: "th-1", model: "gpt-fake", reasoningEffort: "medium" } } });
       if (env.FAKE_STOP_READING === "1") { log("stopped-reading"); rl.pause(); process.stdin.pause(); setInterval(() => {}, 1000); }
       return;
+    case "thread/resume":
+      log("resume:" + JSON.stringify(m.params));
+      if (env.FAKE_RESUME_FAIL === "1") return out({ id: m.id, error: { code: -32600, message: "no rollout found for thread id" } });
+      thread = m.params.threadId;
+      return out({ id: m.id, result: { thread: { id: thread, model: "gpt-fake", reasoningEffort: "medium" } } });
     case "turn/start": {
       log("prompt");
       log("turn:" + JSON.stringify({ input: m.params.input, model: m.params.model ?? null, effort: m.params.effort ?? null }));
@@ -86,8 +92,8 @@ rl.on("line", (line) => {
       }
       if (env.FAKE_LATE_EVENTS === "1" && turnNo > 1) {
         const old = "tu-" + (turnNo - 1);
-        out({ method: "item/agentMessage/delta", params: { threadId: "th-1", turnId: old, itemId: "x", delta: "LATE" } });
-        out({ method: "turn/completed", params: { threadId: "th-1", turn: { id: old, items: [], status: "completed", error: null } } });
+        out({ method: "item/agentMessage/delta", params: { threadId: thread, turnId: old, itemId: "x", delta: "LATE" } });
+        out({ method: "turn/completed", params: { threadId: thread, turn: { id: old, items: [], status: "completed", error: null } } });
       }
       current = { id };
       out({ id: m.id, result: { turn: { id, items: [], status: "inProgress", error: null } } });
@@ -98,7 +104,7 @@ rl.on("line", (line) => {
       log("interrupt:" + m.params.turnId);
       if (env.FAKE_APPROVAL_AFTER_STOP === "1") {
         pendingServer.set("srv-2", (d) => { log("late-approval:" + JSON.stringify(d)); out({ id: m.id, result: {} }); completeTurn("interrupted"); });
-        out({ id: "srv-2", method: "item/fileChange/requestApproval", params: { threadId: "th-1", turnId: m.params.turnId, itemId: "f9", startedAtMs: 0 } });
+        out({ id: "srv-2", method: "item/fileChange/requestApproval", params: { threadId: thread, turnId: m.params.turnId, itemId: "f9", startedAtMs: 0 } });
         return;
       }
       if (env.FAKE_IGNORE_INTERRUPT === "1") return;
