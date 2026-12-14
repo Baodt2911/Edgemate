@@ -47,6 +47,7 @@ pub fn run() {
             if let Some(w) = app.get_webview_window(shell::DOCK) {
                 dock::prepare(&w);
             }
+            app.manage(shell::HotkeyStatus::default());
             shell::setup_tray(app.handle(), &cfg)?;
             let _ = shell::register_hotkey(app.handle(), &cfg.hotkey_toggle);
             app.manage(AppState { config: Mutex::new(cfg) });
@@ -55,7 +56,7 @@ pub fn run() {
             app.manage(commands::Agents(mgr));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::pick_folder, commands::quit_app])
+        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::pick_folder, commands::quit_app])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

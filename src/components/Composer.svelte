@@ -1,8 +1,8 @@
 <script lang="ts">
   import { t, type Lang } from "$lib/i18n";
 
-  let { lang, agentName, folderLabel, running = false, onsend, onstop, onfolder }: {
-    lang: Lang; agentName: string; folderLabel: string; running?: boolean;
+  let { lang, agentName, folderLabel, folderLocked = false, running = false, onsend, onstop, onfolder }: {
+    lang: Lang; agentName: string; folderLabel: string; folderLocked?: boolean; running?: boolean;
     onsend: (text: string) => void; onstop: () => void; onfolder: () => void;
   } = $props();
 
@@ -26,7 +26,7 @@
   <textarea bind:this={ta} bind:value={text} rows="2" placeholder={t("askPlaceholder", lang)} onkeydown={key}></textarea>
   <div class="crow">
     <button class="chipbtn" type="button" disabled>{agentName}</button>
-    <button class="chipbtn" type="button" title={t("chooseFolder", lang)} onclick={onfolder}>📁 {folderLabel}</button>
+    <button class="chipbtn" type="button" title={folderLocked ? t("folderLocked", lang) : t("chooseFolder", lang)} disabled={folderLocked} onclick={onfolder}>📁 {folderLabel}</button>
     {#if running}
       <button class="send" type="button" aria-label={t("stop", lang)} onclick={onstop}>
         <svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>

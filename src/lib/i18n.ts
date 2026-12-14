@@ -10,6 +10,7 @@ const MESSAGES = {
   copied: { vi: "Đã copy", en: "Copied" },
   folderDefault: { vi: "Thư mục mặc định", en: "Default folder" },
   chooseFolder: { vi: "Thư mục làm việc (tuỳ chọn)", en: "Working folder (optional)" },
+  folderLocked: { vi: "Thư mục đã cố định cho hội thoại này. Mở hội thoại mới để đổi.", en: "The folder is fixed for this chat. Start a new chat to change it." },
   replying: { vi: "Đang trả lời…", en: "Replying…" },
   errorTitle: { vi: "Có lỗi xảy ra", en: "Something went wrong" },
   runThis: { vi: "Chạy lệnh này trong terminal:", en: "Run this in a terminal:" },
@@ -19,7 +20,6 @@ const MESSAGES = {
   settings: { vi: "Cài đặt…", en: "Settings…" },
   quit: { vi: "Thoát", en: "Quit" },
   settingsSoon: { vi: "Bảng cài đặt sẽ có ở bản tiếp theo. Hiện tại: phím tắt {hotkey}.", en: "The settings panel lands in the next version. Current hotkey: {hotkey}." },
-  hint: { vi: "Enter gửi · Shift+Enter xuống dòng · Esc ẩn", en: "Enter to send · Shift+Enter for a new line · Esc to hide" },
 } as const;
 
 export type MsgKey = keyof typeof MESSAGES;

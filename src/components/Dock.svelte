@@ -4,7 +4,8 @@
   import Composer from "./Composer.svelte";
   import { detectLanguage, t, type Lang } from "$lib/i18n";
   import { summarizeActivity } from "$lib/activity";
-  import { applyEvent, createChat, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
+  import { applyEvent, canChangeFolder, createChat, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
+  import { createFrameBatcher } from "$lib/markdown";
   import * as api from "$lib/api";
 
   let lang = $state<Lang>(detectLanguage(navigator.language));
@@ -21,21 +22,12 @@
   const folderLabel = $derived(folder ? folder.split("/").filter(Boolean).pop() ?? folder : t("folderDefault", lang));
 
   // Apply streamed events at most once per animation frame (long answers stay smooth).
-  let queue: AgentEvent[] = [];
-  let scheduled = false;
-  function enqueue(ev: AgentEvent) {
-    queue.push(ev);
-    if (scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(() => {
-      scheduled = false;
-      let s = chat;
-      for (const e of queue) s = applyEvent(s, e);
-      queue = [];
-      chat = s;
-      queueMicrotask(() => chatEl && (chatEl.scrollTop = chatEl.scrollHeight));
-    });
-  }
+  const enqueue = createFrameBatcher<AgentEvent>((events) => {
+    let s = chat;
+    for (const e of events) s = applyEvent(s, e);
+    chat = s;
+    queueMicrotask(() => chatEl && (chatEl.scrollTop = chatEl.scrollHeight));
+  });
 
   function showToast(msg: string, ms = 6000) { toast = msg; setTimeout(() => (toast = null), ms); }
   async function refreshGlass() { bg = await api.glassBackground().catch(() => null); }
@@ -43,6 +35,7 @@
   onMount(() => {
     const un: Promise<() => void>[] = [];
     api.getConfig().then((c) => { cfg = c; if (c.language !== "system") lang = c.language; }).catch(() => {});
+    api.hotkeyError().then((m) => m && showToast(t("hotkeyError", lang, { message: m }))).catch(() => {});
     un.push(api.onDockShown(() => { refreshGlass(); composer?.focus(); }));
     un.push(api.onAgentEvent(enqueue));
     un.push(api.onOpenSettings(() => openSettings()));
@@ -62,7 +55,11 @@
     api.sendPrompt(chat.convId, cfg?.default_agent ?? "agy", text, folder).catch((err) => enqueue({ type: "error", conv_id: chat.convId, message: String(err) }));
   }
   function stop() { api.cancelPrompt(chat.convId); }
-  async function chooseFolder() { const f = await api.pickFolder().catch(() => null); if (f) folder = f; }
+  async function chooseFolder() {
+    if (!canChangeFolder(chat)) return;
+    const f = await api.pickFolder().catch(() => null);
+    if (f) folder = f;
+  }
   function openSettings() { menuOpen = false; showToast(t("settingsSoon", lang, { hotkey: cfg?.hotkey_toggle ?? "Super+A" })); }
   function copyHint(h: string) { navigator.clipboard?.writeText(h); showToast(t("copied", lang), 1200); }
 </script>
@@ -105,5 +102,5 @@
       </div>
     {/if}
   </div>
-  <Composer bind:this={composer} {lang} {agentName} {folderLabel} running={chat.running} onsend={send} onstop={stop} onfolder={chooseFolder} />
+  <Composer bind:this={composer} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} onsend={send} onstop={stop} onfolder={chooseFolder} />
 </div>

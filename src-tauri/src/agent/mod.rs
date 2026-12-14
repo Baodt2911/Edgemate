@@ -29,6 +29,8 @@ pub trait AgentBackend: Send + Sync {
     async fn prompt(&self, text: String, tx: mpsc::UnboundedSender<AgentEvent>) -> anyhow::Result<()>;
     async fn cancel(&self) -> anyhow::Result<()>;
     async fn shutdown(&self);
+    /// False once the agent process/connection has ended.
+    fn is_alive(&self) -> bool;
 }
 
 /// The sign-in command to suggest when an agent cannot start.
@@ -40,7 +42,29 @@ pub fn login_hint(agent: AgentKind) -> &'static str {
     }
 }
 
-/// Map a failed spawn to an Error event with a sign-in/install hint.
+/// The sign-in command when an error looks like missing authentication.
+pub fn hint_for_error(agent: AgentKind, message: &str) -> Option<&'static str> {
+    let m = message.to_lowercase();
+    ["auth", "login", "log in", "sign in", "signed in", "credential", "unauthorized"]
+        .iter()
+        .any(|k| m.contains(k))
+        .then(|| login_hint(agent))
+}
+
+/// Map a failed spawn to an Error event (a sign-in hint only when it is an auth problem).
 pub fn spawn_error_event(conv_id: &str, agent: AgentKind, err: &anyhow::Error) -> AgentEvent {
-    AgentEvent::Error { conv_id: conv_id.into(), message: err.to_string(), hint: Some(login_hint(agent).into()) }
+    let message = err.to_string();
+    let hint = hint_for_error(agent, &message).map(String::from);
+    AgentEvent::Error { conv_id: conv_id.into(), message, hint }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_errors_get_the_login_hint() {
+        assert_eq!(hint_for_error(AgentKind::Agy, "Authentication required"), Some("agy acp --login"));
+        assert_eq!(hint_for_error(AgentKind::Agy, "connection reset"), None);
+    }
 }

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { createThrottledRenderer, renderMarkdown } from "./markdown";
+import { createFrameBatcher, renderMarkdown } from "./markdown";
 
 const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
 
@@ -10,10 +10,18 @@ test("markdown strips script and wraps code", () => {
   expect(h).toContain("ls");
 });
 
-test("throttle renders once per frame with last value", async () => {
-  const seen: string[] = [];
-  const r = createThrottledRenderer((s) => seen.push(s));
-  for (let i = 0; i < 1000; i++) r("x".repeat(i));
+test("links open outside the dock", () => {
+  const h = renderMarkdown("[site](https://example.com)");
+  expect(h).toContain('target="_blank"');
+  expect(h).toContain('rel="noopener noreferrer"');
+});
+
+test("frame batcher applies all queued items once per frame", async () => {
+  const calls: number[][] = [];
+  const push = createFrameBatcher<number>((items) => calls.push(items));
+  for (let i = 0; i < 1000; i++) push(i);
   await nextFrame();
-  expect(seen).toEqual(["x".repeat(999)]);
+  expect(calls.length).toBe(1);
+  expect(calls[0].length).toBe(1000);
+  expect(calls[0][999]).toBe(999);
 });

@@ -13,6 +13,7 @@ export interface AppConfig {
 export const getConfig = () => invoke<AppConfig>("get_config");
 export const setConfig = (cfg: AppConfig) => invoke<AppConfig>("set_config", { cfg });
 export const hideDock = () => invoke<void>("hide_dock");
+export const hotkeyError = () => invoke<string | null>("hotkey_error");
 export const glassBackground = () => invoke<string | null>("glass_background");
 
 export const sendPrompt = (convId: string, agent: AgentKind, text: string, cwd: string | null) =>

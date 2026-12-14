@@ -19,6 +19,11 @@ export interface ChatState {
   error?: { message: string; hint?: string | null };
 }
 
+/** The agent starts in the folder chosen before the first message; later changes would be ignored. */
+export function canChangeFolder(s: ChatState): boolean {
+  return s.messages.length === 0;
+}
+
 export function createChat(convId: string): ChatState {
   return { convId, messages: [], running: false };
 }

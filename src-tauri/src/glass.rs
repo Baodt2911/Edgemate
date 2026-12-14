@@ -96,18 +96,24 @@ pub fn build_from(uri: &str, mode: FitMode, dock: Rect, screen: (u32, u32), out_
 }
 
 /// Data URL of the blurred background for the current dock rect, or None (solid fallback).
+/// Runs off the main thread: gsettings + image decode/blur can take hundreds of ms.
 #[tauri::command]
-pub fn glass_background(app: tauri::AppHandle) -> Option<String> {
+pub async fn glass_background(app: tauri::AppHandle) -> Option<String> {
     use base64::Engine;
     use tauri::Manager;
     let dock = (*crate::dock::CURRENT.lock().ok()?)?;
     let m = app.primary_monitor().ok().flatten()?;
     let screen = (m.position().x as u32 + m.size().width, m.position().y as u32 + m.size().height);
-    let (uri, mode) = current_wallpaper()?;
     let dir = app.path().app_cache_dir().ok()?;
-    let file = build_from(&uri, mode, dock, screen, &dir)?;
-    let bytes = std::fs::read(file).ok()?;
-    Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    tauri::async_runtime::spawn_blocking(move || {
+        let (uri, mode) = current_wallpaper()?;
+        let file = build_from(&uri, mode, dock, screen, &dir)?;
+        let bytes = std::fs::read(file).ok()?;
+        Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[cfg(test)]

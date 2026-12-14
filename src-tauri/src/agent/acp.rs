@@ -36,15 +36,32 @@ type Sink = Arc<Mutex<Option<mpsc::UnboundedSender<AgentEvent>>>>;
 pub struct AcpBackend {
     conv_id: String,
     tx: mpsc::UnboundedSender<Cmd>,
-    task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
+/// Aborts the connection task (killing the agent) if start is abandoned.
+struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(t) = self.0.take() {
+            t.abort();
+        }
+    }
+}
+
+/// Look in PATH plus the usual per-user bin dirs (apps started from the desktop menu
+/// often get a PATH without ~/.local/bin).
 fn find_program(p: &str) -> Option<PathBuf> {
     let path = PathBuf::from(p);
     if path.components().count() > 1 {
         return path.is_file().then_some(path);
     }
-    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(p)).find(|f| f.is_file()))
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
+    if let Some(h) = dirs::home_dir() {
+        dirs.extend([h.join(".local/bin"), h.join(".cargo/bin"), h.join(".npm-global/bin"), h.join("bin")]);
+    }
+    dirs.extend([PathBuf::from("/usr/local/bin"), PathBuf::from("/opt/homebrew/bin")]);
+    dirs.into_iter().map(|d| d.join(p)).find(|f| f.is_file())
 }
 
 fn map_tool(k: &AcpToolKind) -> ToolKind {
@@ -73,7 +90,7 @@ fn snake(v: impl serde::Serialize) -> String {
 impl AcpBackend {
     /// Spawn the agent, initialize, and open a session in `cwd`.
     pub async fn spawn(cmd: AcpCommand, conv_id: String, cwd: PathBuf) -> anyhow::Result<AcpBackend> {
-        let program = find_program(&cmd.program).ok_or_else(|| anyhow::anyhow!("{} not found in PATH", cmd.program))?;
+        let program = find_program(&cmd.program).ok_or_else(|| anyhow::anyhow!("{} not found (looked in PATH and ~/.local/bin); install the CLI first", cmd.program))?;
         let config = AcpAgentConfig::new(program).args(cmd.args.clone()).envs(cmd.envs.clone());
         let agent = AcpAgent::new(config);
 
@@ -168,8 +185,9 @@ impl AcpBackend {
             }
         });
 
+        let mut guard = AbortOnDrop(Some(task));
         match ready_rx.await {
-            Ok(Ok(())) => Ok(AcpBackend { conv_id, tx, task: tokio::sync::Mutex::new(Some(task)) }),
+            Ok(Ok(())) => Ok(AcpBackend { conv_id, tx, task: Mutex::new(guard.0.take()) }),
             Ok(Err(e)) => Err(e),
             Err(_) => Err(anyhow::anyhow!("agent task ended during start")),
         }
@@ -198,8 +216,13 @@ impl AgentBackend for AcpBackend {
 
     async fn shutdown(&self) {
         let _ = self.tx.send(Cmd::Shutdown);
-        if let Some(t) = self.task.lock().await.take() {
+        let t = self.task.lock().unwrap().take();
+        if let Some(t) = t {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(3), t).await;
         }
+    }
+
+    fn is_alive(&self) -> bool {
+        self.task.lock().unwrap().as_ref().is_some_and(|t| !t.is_finished())
     }
 }

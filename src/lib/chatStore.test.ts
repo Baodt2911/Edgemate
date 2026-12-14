@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { applyEvent, createChat, userMessage } from "./chatStore";
+import { applyEvent, canChangeFolder, createChat, userMessage } from "./chatStore";
 import { summarizeActivity } from "./activity";
 
 const d = (text: string) => ({ type: "text_delta", conv_id: "c1", text }) as const;
@@ -38,4 +38,10 @@ test("tool events counted on the message", () => {
 test("events for another conversation are ignored", () => {
   const s = userMessage(createChat("c1"), "hi");
   expect(applyEvent(s, { type: "text_delta", conv_id: "other", text: "x" })).toBe(s);
+});
+
+test("folder can only change before the first message", () => {
+  const s = createChat("c1");
+  expect(canChangeFolder(s)).toBe(true);
+  expect(canChangeFolder(userMessage(s, "hi"))).toBe(false);
 });

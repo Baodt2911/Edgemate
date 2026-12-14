@@ -10,6 +10,7 @@ let pendingPrompt = null;
 createInterface({ input: process.stdin }).on("line", (line) => {
   if (!line.trim()) return;
   const m = JSON.parse(line);
+  if (m.method === "initialize" && process.env.FAKE_HANG_INIT === "1") return;
   if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } });
   if (m.method === "session/new") return send({ id: m.id, result: { sessionId: "s1" } });
   if (m.method === "session/prompt") {

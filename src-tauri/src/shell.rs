@@ -8,6 +8,24 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 pub const DOCK: &str = "dock";
 
+/// Last hotkey registration result, read by the UI once it has loaded.
+#[derive(Default)]
+pub struct HotkeyStatus(std::sync::Mutex<Option<String>>);
+
+impl HotkeyStatus {
+    pub fn record(&self, r: &Result<(), String>) {
+        *self.0.lock().unwrap() = r.as_ref().err().cloned();
+    }
+    pub fn error(&self) -> Option<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[tauri::command]
+pub fn hotkey_error(status: tauri::State<HotkeyStatus>) -> Option<String> {
+    status.error()
+}
+
 /// Parse "Super+A", "Ctrl+Alt+A", "Alt+Space" (case-insensitive) into a Shortcut.
 pub fn parse_hotkey(s: &str) -> Result<Shortcut, String> {
     let s = s.trim();
@@ -108,6 +126,9 @@ pub fn register_hotkey(app: &AppHandle, spec: &str) -> Result<(), String> {
         eprintln!("edgemate: hotkey registration failed: {msg}");
         let _ = app.emit("hotkey-error", serde_json::json!({ "message": msg }));
     }
+    if let Some(s) = app.try_state::<HotkeyStatus>() {
+        s.record(&res);
+    }
     res
 }
 
@@ -123,6 +144,15 @@ pub fn on_second_instance(app: &AppHandle, args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hotkey_status_keeps_the_last_error() {
+        let s = HotkeyStatus::default();
+        s.record(&Err("taken".into()));
+        assert_eq!(s.error(), Some("taken".to_string()));
+        s.record(&Ok(()));
+        assert_eq!(s.error(), None);
+    }
 
     #[test]
     fn parses_super_a() {
