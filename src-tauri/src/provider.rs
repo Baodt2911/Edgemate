@@ -5,20 +5,33 @@
 //! --status` gives an exit code, Codex's state arrives with its account probe (`CodexExtras`).
 //! Nothing a CLI prints is logged or forwarded. One-shot commands run outside `MAX_LIVE` (they hold
 //! no `probe_permit`), in their own process group, and are cut off after a few seconds.
-use crate::agent::catalog::AccountInfo;
-use crate::agent::launch::{resolve, LaunchSpec};
+use crate::agent::catalog::{account_from, AccountInfo, CatalogStore};
+use crate::agent::jsonl::Child;
+use crate::agent::launch::{default_spec, find_program, resolve, LaunchSpec};
+use crate::agent::manager::SessionManager;
+use crate::agent::probe::ProbeHub;
 use crate::config::AgentKind;
+use crate::quota::QuotaStore;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
+use tokio::sync::Notify;
 
 /// A one-shot command is cut off after this long.
 pub const ONESHOT_LIMIT: Duration = Duration::from_secs(5);
 /// A Codex status that has not arrived by now is shown as unknown (it may still arrive later).
 pub const CODEX_WAIT: Duration = Duration::from_secs(25);
+/// A sign-in is waited for this long (the user is in a browser or a terminal).
+pub const LOGIN_LIMIT: Duration = Duration::from_secs(600);
+/// A sign-in command that fails within this long is run in a terminal instead.
+pub const FAST_FAIL: Duration = Duration::from_secs(10);
+/// How often the sign-in state is read while a terminal is open.
+pub const TERMINAL_POLL: Duration = Duration::from_secs(3);
 /// At most this much of a command's output is read.
 const MAX_OUT: u64 = 64 * 1024;
 
@@ -112,6 +125,23 @@ fn codex_plan(a: &AccountInfo) -> Option<String> {
         Some("chatgpt") => a.plan_type.clone(),
         Some(k) => plan_of_method(&k.to_ascii_lowercase()),
         None => None,
+    }
+}
+
+/// The URL a Codex sign-in asks us to open: only `https` (any case of the scheme), with no
+/// whitespace or control character, and a host. Anything else is refused.
+pub fn validate_auth_url(s: &str) -> Option<String> {
+    if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (scheme, rest) = s.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    // A host must follow (not an empty one, not a path or query straight away).
+    match rest.chars().next() {
+        None | Some('/') | Some('?') | Some('#') | Some('@') => None,
+        Some(_) => Some(s.to_string()),
     }
 }
 
@@ -221,6 +251,87 @@ pub struct Hooks {
     pub plan_of: Option<Arc<dyn Fn(AgentKind) -> Option<String> + Send + Sync>>,
     /// Ask for a Codex account probe (its answer comes back through `on_codex_account`).
     pub probe_codex: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// A sign-in or sign-out finished: the catalog and the quota of that agent should be read again.
+    pub changed: Option<Arc<dyn Fn(AgentKind) + Send + Sync>>,
+}
+
+/// What a sign-out has to stop and erase besides the CLI's own state.
+pub struct AgentControl {
+    pub mgr: Arc<SessionManager>,
+    pub hub: Arc<ProbeHub>,
+    pub catalogs: Arc<CatalogStore>,
+    pub quotas: Arc<QuotaStore>,
+    /// How long the chats of the agent get to stop (None: the manager's own limit).
+    pub stop_wait: Option<Duration>,
+    /// The quota of the agent is gone (the dock is told with an empty `quota-updated`).
+    pub on_cleared: Arc<dyn Fn(AgentKind) + Send + Sync>,
+}
+
+impl AgentControl {
+    /// No new send for `agent`, its chats and probes stopped. False (and sending open again) when
+    /// the chats did not stop in time.
+    async fn stop(&self, agent: AgentKind) -> bool {
+        self.mgr.block_agent(agent);
+        let stopped = match self.stop_wait {
+            Some(w) => self.mgr.discard_agent_within(agent, w).await,
+            None => self.mgr.discard_agent(agent).await,
+        };
+        if !stopped {
+            self.mgr.unblock_agent(agent);
+            return false;
+        }
+        self.hub.cancel_agent(agent);
+        self.catalogs.forget_agent(agent).await;
+        true
+    }
+
+    /// The account is gone: nothing of it stays.
+    async fn clear(&self, agent: AgentKind) {
+        self.quotas.clear(agent);
+        self.catalogs.forget_agent(agent).await;
+        (self.on_cleared)(agent);
+    }
+
+    fn resume(&self, agent: AgentKind) {
+        self.mgr.unblock_agent(agent);
+    }
+}
+
+type Opener = Arc<dyn Fn(&str) + Send + Sync>;
+type Terminal = Arc<dyn Fn(&Path, &[String]) -> bool + Send + Sync>;
+type CodexSpec = Arc<dyn Fn() -> LaunchSpec + Send + Sync>;
+
+/// What sign-in uses (all replaceable by tests).
+#[derive(Clone)]
+struct Auth {
+    opener: Opener,
+    terminal: Terminal,
+    codex_spec: CodexSpec,
+    limit: Duration,
+    fast_fail: Duration,
+    poll: Duration,
+    control: Option<Arc<AgentControl>>,
+}
+
+impl Default for Auth {
+    fn default() -> Self {
+        Auth {
+            opener: Arc::new(|_| {}),
+            terminal: Arc::new(crate::terminal::launch),
+            codex_spec: Arc::new(|| default_spec(AgentKind::Codex)),
+            limit: LOGIN_LIMIT,
+            fast_fail: FAST_FAIL,
+            poll: TERMINAL_POLL,
+            control: None,
+        }
+    }
+}
+
+/// One running sign-in of an agent.
+struct Flow {
+    id: u64,
+    cancel: Arc<Notify>,
+    handle: tauri::async_runtime::JoinHandle<()>,
 }
 
 pub struct ProviderManager {
@@ -230,6 +341,13 @@ pub struct ProviderManager {
     state: Mutex<HashMap<AgentKind, ProviderStatus>>,
     hooks: Mutex<Hooks>,
     refreshing: Mutex<HashSet<AgentKind>>,
+    auth: Mutex<Auth>,
+    flows: Mutex<HashMap<AgentKind, Flow>>,
+    logging_out: Mutex<HashSet<AgentKind>>,
+    /// Pids of sign-in processes that are ours to stop at Quit.
+    live: Arc<Mutex<HashSet<u32>>>,
+    closing: AtomicBool,
+    next_flow: AtomicU64,
 }
 
 impl ProviderManager {
@@ -239,7 +357,7 @@ impl ProviderManager {
 
     pub fn with_limits(oneshot: OneShotFor, limit: Duration, codex_wait: Duration) -> Arc<Self> {
         let state = [AgentKind::Agy, AgentKind::Codex, AgentKind::Claude].into_iter().map(|a| (a, ProviderStatus::new(a))).collect();
-        Arc::new(Self { oneshot, limit, codex_wait, state: Mutex::new(state), hooks: Mutex::default(), refreshing: Mutex::default() })
+        Arc::new(Self { oneshot, limit, codex_wait, state: Mutex::new(state), hooks: Mutex::default(), refreshing: Mutex::default(), auth: Mutex::default(), flows: Mutex::default(), logging_out: Mutex::default(), live: Default::default(), closing: AtomicBool::new(false), next_flow: AtomicU64::new(1) })
     }
 
     /// Replace the hooks that are set in `h` (the others stay).
@@ -254,6 +372,44 @@ impl ProviderManager {
         if h.probe_codex.is_some() {
             cur.probe_codex = h.probe_codex;
         }
+        if h.changed.is_some() {
+            cur.changed = h.changed;
+        }
+    }
+
+    fn tune(self: Arc<Self>, f: impl FnOnce(&mut Auth)) -> Arc<Self> {
+        f(&mut self.auth.lock().unwrap());
+        self
+    }
+
+    /// How a sign-in URL is opened (production: the OS browser, from Rust only).
+    pub fn with_opener(self: Arc<Self>, f: Arc<dyn Fn(&str) + Send + Sync>) -> Arc<Self> {
+        self.tune(|a| a.opener = f)
+    }
+
+    /// How a terminal is opened for a sign-in command that needs one.
+    pub fn with_terminal(self: Arc<Self>, f: Arc<dyn Fn(&Path, &[String]) -> bool + Send + Sync>) -> Arc<Self> {
+        self.tune(|a| a.terminal = f)
+    }
+
+    /// The Codex app-server that signs in and out.
+    pub fn with_codex_spec(self: Arc<Self>, f: Arc<dyn Fn() -> LaunchSpec + Send + Sync>) -> Arc<Self> {
+        self.tune(|a| a.codex_spec = f)
+    }
+
+    /// How long a sign-in is waited for, how soon a failure counts as "needs a terminal", and how
+    /// often the state is read while a terminal is open.
+    pub fn with_login_timing(self: Arc<Self>, limit: Duration, fast_fail: Duration, poll: Duration) -> Arc<Self> {
+        self.tune(|a| {
+            a.limit = limit;
+            a.fast_fail = fast_fail;
+            a.poll = poll;
+        })
+    }
+
+    /// What a sign-out stops and erases.
+    pub fn set_control(&self, c: Arc<AgentControl>) {
+        self.auth.lock().unwrap().control = Some(c);
     }
 
     pub fn status(&self, agent: AgentKind) -> ProviderStatus {
@@ -314,26 +470,7 @@ impl ProviderManager {
                 _ => None,
             }
         };
-        let auth = async {
-            let spec = (self.oneshot)(agent, OneShot::AuthStatus);
-            match agent {
-                AgentKind::Claude => match run_oneshot(&spec, self.limit, true).await {
-                    OneShotResult::Stdout(s) => match serde_json::from_str::<Value>(s.trim()).ok().and_then(|v| claude_account(&v)) {
-                        Some((true, plan)) => (AuthStatus::SignedIn, plan),
-                        Some((false, _)) => (AuthStatus::SignedOut, None),
-                        None => (AuthStatus::Unknown, None),
-                    },
-                    OneShotResult::NotFound => (AuthStatus::NotFound, None),
-                    _ => (AuthStatus::Unknown, None),
-                },
-                _ => match run_oneshot(&spec, self.limit, false).await {
-                    OneShotResult::Exit(0) => (AuthStatus::SignedIn, None),
-                    OneShotResult::Exit(1) => (AuthStatus::SignedOut, None),
-                    OneShotResult::NotFound => (AuthStatus::NotFound, None),
-                    _ => (AuthStatus::Unknown, None),
-                },
-            }
-        };
+        let auth = self.read_auth(agent);
         let (version, (auth_status, mut plan)) = tokio::join!(version, auth);
         if agent == AgentKind::Agy && auth_status == AuthStatus::SignedIn {
             let plan_of = self.hooks.lock().unwrap().plan_of.clone();
@@ -345,6 +482,28 @@ impl ProviderManager {
             s.version = version;
             s.plan = plan;
         })
+    }
+
+    /// The sign-in state of a Claude or agy CLI (one short command) and the plan Claude names.
+    async fn read_auth(&self, agent: AgentKind) -> (AuthStatus, Option<String>) {
+        let spec = (self.oneshot)(agent, OneShot::AuthStatus);
+        match agent {
+            AgentKind::Claude => match run_oneshot(&spec, self.limit, true).await {
+                OneShotResult::Stdout(s) => match serde_json::from_str::<Value>(s.trim()).ok().and_then(|v| claude_account(&v)) {
+                    Some((true, plan)) => (AuthStatus::SignedIn, plan),
+                    Some((false, _)) => (AuthStatus::SignedOut, None),
+                    None => (AuthStatus::Unknown, None),
+                },
+                OneShotResult::NotFound => (AuthStatus::NotFound, None),
+                _ => (AuthStatus::Unknown, None),
+            },
+            _ => match run_oneshot(&spec, self.limit, false).await {
+                OneShotResult::Exit(0) => (AuthStatus::SignedIn, None),
+                OneShotResult::Exit(1) => (AuthStatus::SignedOut, None),
+                OneShotResult::NotFound => (AuthStatus::NotFound, None),
+                _ => (AuthStatus::Unknown, None),
+            },
+        }
     }
 
     async fn refresh_codex(&self) -> ProviderStatus {
@@ -399,6 +558,300 @@ impl ProviderManager {
     }
 }
 
+
+/// A Codex app-server spoken to for a sign-in or sign-out: requests with ids, and the one
+/// notification we care about (`account/login/completed`) kept when it comes early.
+struct CodexRpc {
+    child: Child,
+    rx: tokio::sync::mpsc::UnboundedReceiver<Value>,
+    completed: Option<(Option<String>, bool)>,
+}
+
+fn completed_of(v: &Value) -> Option<(Option<String>, bool)> {
+    if v.get("method").and_then(Value::as_str) != Some("account/login/completed") {
+        return None;
+    }
+    let p = v.get("params")?;
+    Some((p.get("loginId").and_then(Value::as_str).map(String::from), p.get("success").and_then(Value::as_bool).unwrap_or(false)))
+}
+
+impl CodexRpc {
+    /// Start the server and do the handshake. None when it cannot be started or does not answer.
+    async fn open(spec: &LaunchSpec, live: &Mutex<HashSet<u32>>) -> Option<CodexRpc> {
+        let (program, args) = resolve(spec).ok()?;
+        let (child, rx) = Child::spawn(&program, &args, &spec.envs, &std::env::temp_dir()).await.ok()?;
+        if let Some(pid) = child.pid() {
+            live.lock().unwrap().insert(pid);
+        }
+        let mut me = CodexRpc { child, rx, completed: None };
+        me.request(1, "initialize", json!({ "clientInfo": { "name": "edgemate", "version": env!("CARGO_PKG_VERSION") }, "capabilities": null })).await?;
+        me.child.send(&json!({ "method": "initialized" })).await.ok()?;
+        Some(me)
+    }
+
+    /// The result of request `id` (None for an error answer or when the process ends).
+    async fn request(&mut self, id: u64, method: &str, params: Value) -> Option<Value> {
+        self.child.send(&json!({ "id": id, "method": method, "params": params })).await.ok()?;
+        loop {
+            let v = self.rx.recv().await?;
+            if let Some(c) = completed_of(&v) {
+                self.completed = Some(c);
+                continue;
+            }
+            if v.get("method").is_none() && v.get("id").and_then(Value::as_u64) == Some(id) {
+                return v.get("result").cloned();
+            }
+        }
+    }
+
+    async fn close(self, live: &Mutex<HashSet<u32>>) {
+        self.child.kill_and_wait().await;
+        if let Some(pid) = self.child.pid() {
+            live.lock().unwrap().remove(&pid);
+        }
+    }
+}
+
+enum CodexEnd {
+    Completed(bool),
+    Cancelled,
+    TimedOut,
+    BadUrl,
+    Died,
+}
+
+/// Ends a flow's entry however its task ends, and gives its sign-in state.
+impl ProviderManager {
+    fn auth(&self) -> Auth {
+        self.auth.lock().unwrap().clone()
+    }
+
+    fn changed(&self, agent: AgentKind) {
+        let f = self.hooks.lock().unwrap().changed.clone();
+        if let Some(f) = f {
+            f(agent);
+        }
+    }
+
+    /// Start signing in to `agent`. Errors: `busy` (signing out, or Quit), `not_found` (no CLI),
+    /// `already_waiting` (a sign-in of this agent is running; it is kept).
+    pub fn login(self: &Arc<Self>, agent: AgentKind) -> Result<(), String> {
+        if self.closing.load(SeqCst) || self.logging_out.lock().unwrap().contains(&agent) {
+            return Err("busy".into());
+        }
+        let auth = self.auth();
+        let spec = match agent {
+            AgentKind::Codex => (auth.codex_spec)(),
+            _ => (self.oneshot)(agent, OneShot::Login),
+        };
+        if find_program(&spec.program).is_none() {
+            return Err("not_found".into());
+        }
+        // Held until the flow is registered, so a flow that ends at once finds its entry.
+        let mut flows = self.flows.lock().unwrap();
+        if flows.contains_key(&agent) {
+            return Err("already_waiting".into());
+        }
+        self.update(agent, |s| s.login = LoginState::Waiting);
+        let id = self.next_flow.fetch_add(1, SeqCst);
+        let cancel = Arc::new(Notify::new());
+        let (me, c2) = (self.clone(), cancel.clone());
+        let handle = tauri::async_runtime::spawn(async move {
+            let end = match agent {
+                AgentKind::Codex => me.codex_login(spec, c2).await,
+                _ => me.cli_login(agent, spec, c2).await,
+            };
+            me.update(agent, |s| s.login = end);
+            let mut flows = me.flows.lock().unwrap();
+            if flows.get(&agent).is_some_and(|f| f.id == id) {
+                flows.remove(&agent);
+            }
+        });
+        flows.insert(agent, Flow { id, cancel, handle });
+        Ok(())
+    }
+
+    /// Stop waiting for a sign-in (nothing to cancel is fine). Returns once the flow has ended.
+    pub async fn cancel_login(&self, agent: AgentKind) -> Result<(), String> {
+        let cancel = self.flows.lock().unwrap().get(&agent).map(|f| f.cancel.clone());
+        let Some(c) = cancel else { return Ok(()) };
+        c.notify_one();
+        for _ in 0..300 {
+            if !self.flows.lock().unwrap().contains_key(&agent) {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(())
+    }
+
+    /// Claude or agy: their sign-in command (stdin null, output dropped; it opens the browser
+    /// itself). A quick failure means it needs a terminal.
+    async fn cli_login(&self, agent: AgentKind, spec: LaunchSpec, cancel: Arc<Notify>) -> LoginState {
+        let auth = self.auth();
+        let started = tokio::time::Instant::now();
+        let res = tokio::select! {
+            r = run_oneshot(&spec, auth.limit, false) => r,
+            _ = cancel.notified() => return LoginState::Idle,
+        };
+        match res {
+            OneShotResult::Exit(0) => {
+                self.refresh_now(agent).await;
+                self.changed(agent);
+                LoginState::Idle
+            }
+            OneShotResult::Exit(_) if started.elapsed() < auth.fast_fail => self.in_terminal(agent, &spec, &auth, cancel).await,
+            _ => LoginState::Failed,
+        }
+    }
+
+    /// Run the sign-in command in a terminal and read the sign-in state until it says signed in
+    /// (the terminal's own exit code is not trusted).
+    async fn in_terminal(&self, agent: AgentKind, spec: &LaunchSpec, auth: &Auth, cancel: Arc<Notify>) -> LoginState {
+        let Some(bin) = find_program(&spec.program) else { return LoginState::Failed };
+        if !(auth.terminal)(&bin, &spec.args) {
+            return LoginState::ManualRequired;
+        }
+        let deadline = tokio::time::Instant::now() + auth.limit;
+        loop {
+            tokio::select! {
+                _ = cancel.notified() => return LoginState::Idle,
+                _ = tokio::time::sleep(auth.poll) => {}
+            }
+            if self.read_auth(agent).await.0 == AuthStatus::SignedIn {
+                self.refresh_now(agent).await;
+                self.changed(agent);
+                return LoginState::Idle;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return LoginState::Failed;
+            }
+        }
+    }
+
+    /// Codex: `account/login/start` on an app-server of its own; the `https` URL it names is
+    /// opened from here; then wait for `account/login/completed`.
+    async fn codex_login(&self, spec: LaunchSpec, cancel: Arc<Notify>) -> LoginState {
+        let auth = self.auth();
+        let Some(mut rpc) = CodexRpc::open(&spec, &self.live).await else { return LoginState::Failed };
+        let login_id: Mutex<Option<String>> = Mutex::new(None);
+        let work = async {
+            let r = rpc.request(2, "account/login/start", json!({ "type": "chatgpt" })).await;
+            let Some(r) = r else { return CodexEnd::Died };
+            *login_id.lock().unwrap() = r.get("loginId").and_then(Value::as_str).map(String::from);
+            // The URL goes to the opener and nowhere else.
+            match r.get("authUrl").and_then(Value::as_str).and_then(validate_auth_url) {
+                Some(url) => (auth.opener)(&url),
+                None => return CodexEnd::BadUrl,
+            }
+            loop {
+                if let Some((_, ok)) = rpc.completed.take() {
+                    return CodexEnd::Completed(ok);
+                }
+                match rpc.rx.recv().await {
+                    None => return CodexEnd::Died,
+                    Some(v) => rpc.completed = completed_of(&v),
+                }
+            }
+        };
+        let end = tokio::select! {
+            e = work => e,
+            _ = cancel.notified() => CodexEnd::Cancelled,
+            _ = tokio::time::sleep(auth.limit) => CodexEnd::TimedOut,
+        };
+        let id = login_id.lock().unwrap().clone();
+        let (state, account) = match end {
+            CodexEnd::Completed(true) => {
+                // Same process, nothing else to start: read who is signed in now.
+                let acct = tokio::time::timeout(Duration::from_secs(5), rpc.request(3, "account/read", json!({}))).await.ok().flatten();
+                (LoginState::Idle, acct.map(|a| account_from(&a)))
+            }
+            CodexEnd::Completed(false) | CodexEnd::Died => (LoginState::Failed, None),
+            other => {
+                // Not finished: tell the server so the pending sign-in does not stay open.
+                if let Some(id) = id {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), rpc.request(4, "account/login/cancel", json!({ "loginId": id }))).await;
+                }
+                (if matches!(other, CodexEnd::Cancelled) { LoginState::Idle } else { LoginState::Failed }, None)
+            }
+        };
+        rpc.close(&self.live).await;
+        if let Some(a) = account {
+            self.on_codex_account(&a);
+        }
+        if state == LoginState::Idle && !matches!(self.status(AgentKind::Codex).auth_status, AuthStatus::Unknown | AuthStatus::Loading) {
+            self.changed(AgentKind::Codex);
+        }
+        state
+    }
+
+    /// Sign out of `agent`: sending is blocked and its chats stopped (not stopped in time: `busy`,
+    /// nothing changed), then the CLI signs out, then its quota and catalog are erased and sending
+    /// is open again. Errors: `busy`, `failed`.
+    pub async fn logout(self: &Arc<Self>, agent: AgentKind) -> Result<(), String> {
+        if self.closing.load(SeqCst) || !self.logging_out.lock().unwrap().insert(agent) {
+            return Err("busy".into());
+        }
+        let _done = Done(&self.logging_out, agent);
+        self.cancel_login(agent).await?;
+        let auth = self.auth();
+        self.update(agent, |s| s.login = LoginState::LoggingOut);
+        if let Some(c) = &auth.control {
+            if !c.stop(agent).await {
+                self.update(agent, |s| s.login = LoginState::Idle);
+                return Err("busy".into());
+            }
+        }
+        let signed_out = match agent {
+            AgentKind::Codex => match CodexRpc::open(&(auth.codex_spec)(), &self.live).await {
+                Some(mut rpc) => {
+                    let ok = tokio::time::timeout(self.limit.max(Duration::from_secs(5)), rpc.request(2, "account/logout", Value::Null)).await.ok().flatten().is_some();
+                    rpc.close(&self.live).await;
+                    ok
+                }
+                None => false,
+            },
+            _ => matches!(run_oneshot(&(self.oneshot)(agent, OneShot::Logout), self.limit.max(Duration::from_secs(5)), false).await, OneShotResult::Exit(0)),
+        };
+        if signed_out {
+            if let Some(c) = &auth.control {
+                c.clear(agent).await;
+            }
+        }
+        if let Some(c) = &auth.control {
+            c.resume(agent);
+        }
+        self.update(agent, |s| s.login = if signed_out { LoginState::Idle } else { LoginState::Failed });
+        if agent == AgentKind::Codex && signed_out {
+            self.on_codex_account(&AccountInfo { signed_in: false, kind: None, plan_type: None });
+        } else {
+            self.refresh_now(agent).await;
+        }
+        self.changed(agent);
+        if signed_out { Ok(()) } else { Err("failed".into()) }
+    }
+
+    /// Quit: no sign-in or sign-out starts; running ones are stopped and their processes are gone
+    /// when this returns.
+    pub async fn shutdown(&self) {
+        self.closing.store(true, SeqCst);
+        let flows: Vec<Flow> = self.flows.lock().unwrap().drain().map(|(_, f)| f).collect();
+        for f in &flows {
+            f.handle.abort();
+        }
+        for f in flows {
+            let _ = f.handle.await;
+        }
+        let pids: Vec<u32> = self.live.lock().unwrap().drain().collect();
+        for _ in 0..100 {
+            if !pids.iter().any(|p| crate::agent::catalog::process_running(*p)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
 /// Clears an agent's "refreshing" mark however its refresh ends.
 struct Done<'a>(&'a Mutex<HashSet<AgentKind>>, AgentKind);
 
@@ -437,5 +890,28 @@ mod tests {
         assert_eq!(claude_account(&json!({"loggedIn": false})), Some((false, None)));
         assert_eq!(claude_account(&json!({"hello": 1})), None, "no loggedIn: not understood");
         assert_eq!(claude_account(&json!("text")), None);
+    }
+
+    #[test]
+    fn auth_url_accepts_only_https() {
+        assert_eq!(validate_auth_url("https://auth.example/oauth?a=1&b=2#x").as_deref(), Some("https://auth.example/oauth?a=1&b=2#x"));
+        assert_eq!(validate_auth_url("HTTPS://auth.example/x").as_deref(), Some("HTTPS://auth.example/x"));
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "http://auth.example/x",
+            "HTTPS ://x",
+            "https://a.example/x\ny",
+            "https://a.example/x y",
+            " https://a.example/",
+            "https://a.example/\u{7}",
+            "https://",
+            "https:///path",
+            "ftp://a.example",
+            "data:text/html,hi",
+            "",
+        ] {
+            assert_eq!(validate_auth_url(bad), None, "{bad:?}");
+        }
     }
 }

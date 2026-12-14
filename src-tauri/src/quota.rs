@@ -312,6 +312,8 @@ impl QuotaStore {
         if m.remove(&agent).is_some() {
             self.save(&m);
         }
+        // The next account is read at once, not after the 60 s rule of the old one.
+        self.last_read.lock().unwrap().remove(&agent);
     }
 
     /// Whether a read should happen now: the last one is 60 s old or more, or `force`.

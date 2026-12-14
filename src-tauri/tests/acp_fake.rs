@@ -1123,3 +1123,52 @@ async fn load_replay_keeps_only_last_usage() {
     assert_eq!(t.try_recv().ok(), None, "the replay's earlier readings are not sent");
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn discard_agent_stops_idle_chats_of_that_agent_only() {
+    let log = tmp();
+    let m = Arc::new(SessionManager::new(factory(vec![("FAKE_LOG", log.path().display().to_string())])).with_cancel_grace(Duration::from_millis(300)));
+    turn(&m, "c1", AgentKind::Agy).await;
+    turn(&m, "c1", AgentKind::Codex).await;
+    turn(&m, "c2", AgentKind::Codex).await;
+    assert_eq!(m.live().await, 3);
+    assert!(m.discard_agent(AgentKind::Codex).await);
+    assert_eq!(m.live().await, 1, "only the agy process is left");
+    assert!(!m.at_capacity());
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn discard_agent_stops_running_chats_of_that_agent() {
+    let log = tmp();
+    let m = Arc::new(SessionManager::new(factory(vec![("FAKE_HANG_PROMPT", "1".into()), ("FAKE_IGNORE_EOF", "1".into()), ("FAKE_LOG", log.path().display().to_string())])).with_cancel_grace(Duration::from_millis(300)));
+    m.reserve_for("c1", AgentKind::Agy).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let m2 = m.clone();
+    let t = tokio::spawn(async move { m2.run_reserved("c1", AgentKind::Agy, std::env::temp_dir(), Prompt::text("hi"), tx).await });
+    wait_for(log.path(), "prompt").await;
+    let pid = pid_from(log.path()).await;
+    m.block_agent(AgentKind::Agy);
+    assert!(m.discard_agent(AgentKind::Agy).await);
+    t.await.unwrap();
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
+    assert_eq!(m.live().await, 0);
+    assert!(!alive(pid));
+}
+
+#[tokio::test]
+async fn discard_agent_gives_up_when_a_chat_does_not_stop() {
+    let log = tmp();
+    // The turn never ends on its own and the process ignores the cancel, so the wait runs out.
+    let m = Arc::new(SessionManager::new(factory(vec![("FAKE_HANG_PROMPT", "1".into()), ("FAKE_IGNORE_EOF", "1".into()), ("FAKE_LOG", log.path().display().to_string())])).with_cancel_grace(Duration::from_secs(30)));
+    m.reserve_for("c1", AgentKind::Agy).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let m2 = m.clone();
+    let t = tokio::spawn(async move { m2.run_reserved("c1", AgentKind::Agy, std::env::temp_dir(), Prompt::text("hi"), tx).await });
+    wait_for(log.path(), "prompt").await;
+    let started = std::time::Instant::now();
+    assert!(!m.discard_agent_within(AgentKind::Agy, Duration::from_millis(300)).await);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    t.abort();
+    m.shutdown_all().await;
+}

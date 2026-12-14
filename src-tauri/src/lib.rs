@@ -12,6 +12,7 @@ pub mod provider;
 pub mod quota;
 pub mod recorder;
 pub mod shell;
+pub mod terminal;
 
 use config::AppConfig;
 use std::sync::Mutex;
@@ -139,15 +140,33 @@ pub fn run() {
             app.manage(commands::Quotas(quotas));
             app.manage(commands::Probes(hub));
             {
-                let (emit_app, plan_catalogs, probe_app) = (app.handle().clone(), catalogs.clone(), app.handle().clone());
+                let (emit_app, plan_catalogs, probe_app, changed_app) = (app.handle().clone(), catalogs.clone(), app.handle().clone(), app.handle().clone());
                 providers.set_hooks(provider::Hooks {
                     emit: Some(std::sync::Arc::new(move |s| {
                         let _ = emit_app.emit("provider-updated", s);
                     })),
                     plan_of: Some(std::sync::Arc::new(move |a| plan_catalogs.plan_of(a))),
                     probe_codex: Some(std::sync::Arc::new(move || commands::request_codex_probe(&probe_app))),
+                    changed: Some(std::sync::Arc::new(move |a| commands::agent_changed(&changed_app, a))),
                 });
             }
+            // Sign-in URLs are opened from here only, and only after the provider checked them.
+            let (open_app, clear_app) = (app.handle().clone(), app.handle().clone());
+            let providers = providers.with_opener(std::sync::Arc::new(move |url: &str| {
+                use tauri_plugin_opener::OpenerExt;
+                let _ = open_app.opener().open_url(url, None::<&str>);
+            }));
+            providers.set_control(std::sync::Arc::new(provider::AgentControl {
+                mgr: app.state::<commands::Agents>().0.clone(),
+                hub: app.state::<commands::Probes>().0.clone(),
+                catalogs: catalogs.clone(),
+                quotas: app.state::<commands::Quotas>().0.clone(),
+                stop_wait: None,
+                on_cleared: std::sync::Arc::new(move |a| {
+                    let q = clear_app.state::<commands::Quotas>().0.get(a, 0);
+                    let _ = clear_app.emit("quota-updated", q);
+                }),
+            }));
             app.manage(commands::Providers(providers));
             commands::start_quota_timer(app.handle().clone());
             commands::refresh_all_catalogs(app.handle());
@@ -183,7 +202,7 @@ pub fn run() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![get_config, set_config, set_last_agent, set_agent_choice, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quota_state, commands::quota_states, commands::refresh_quota, commands::provider_status, commands::refresh_provider, commands::quit_app])
+        .invoke_handler(tauri::generate_handler![get_config, set_config, set_last_agent, set_agent_choice, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quota_state, commands::quota_states, commands::refresh_quota, commands::provider_status, commands::refresh_provider, commands::login, commands::cancel_login, commands::logout, commands::quit_app])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

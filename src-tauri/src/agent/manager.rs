@@ -131,6 +131,8 @@ struct Inner {
     /// Conversations being deleted (counted: overlapping deletes), and delete-all.
     blocked: HashMap<String, usize>,
     block_all: usize,
+    /// Agents being signed out (counted): no new turn or process of theirs.
+    blocked_agents: HashMap<AgentKind, usize>,
     /// Agent sessions lost without a way back; a fresh start without `resume` gets a context_lost notice.
     reset: HashSet<Key>,
     /// Admitted work (turns from reservation to their end, and backends being stopped): Quit waits for zero.
@@ -176,6 +178,14 @@ impl Inner {
     /// Whether a key's process is busy with a turn (a turn whose agent is not known yet busies its whole conversation).
     fn busy(&self, k: &Key) -> bool {
         self.turns.get(&k.0).is_some_and(|t| t.agent.is_none_or(|a| a == k.1))
+    }
+
+    fn agent_refused(&self, agent: AgentKind) -> bool {
+        self.blocked_agents.contains_key(&agent)
+    }
+
+    fn retiring_agent(&self, agent: AgentKind) -> bool {
+        self.retiring.iter().any(|(k, n)| k.1 == agent && *n > 0)
     }
 
     fn refused(&self, conv_id: &str) -> bool {
@@ -451,6 +461,22 @@ impl SessionManager {
         }
     }
 
+    /// No new turn and no new process of `agent` until `unblock_agent` (it is being signed out).
+    /// Counted, so overlapping sign-outs each keep their gate.
+    pub fn block_agent(&self, agent: AgentKind) {
+        *self.lock().blocked_agents.entry(agent).or_default() += 1;
+    }
+
+    pub fn unblock_agent(&self, agent: AgentKind) {
+        let mut g = self.lock();
+        if let Some(n) = g.blocked_agents.get_mut(&agent) {
+            *n -= 1;
+            if *n == 0 {
+                g.blocked_agents.remove(&agent);
+            }
+        }
+    }
+
     /// Whether every process slot is in use by a running turn or a probe (nothing can make room).
     pub fn at_capacity(&self) -> bool {
         let g = self.lock();
@@ -511,7 +537,7 @@ impl SessionManager {
     /// free slot, else the idle process unused the longest); Limit when every slot answers.
     pub fn reserve_for(&self, conv_id: &str, agent: AgentKind) -> Result<u64, Reject> {
         let mut g = self.lock();
-        if self.closing.load(SeqCst) || g.refused(conv_id) || g.turns.contains_key(conv_id) {
+        if self.closing.load(SeqCst) || g.refused(conv_id) || g.agent_refused(agent) || g.turns.contains_key(conv_id) {
             return Err(Reject::Busy);
         }
         let key = (conv_id.to_string(), agent);
@@ -919,6 +945,48 @@ impl SessionManager {
         true
     }
 
+    /// Stop every turn and process of `agent` (sign-out) and wait until they are gone; false when
+    /// that did not happen in time (some may still run). The caller blocks the agent first.
+    pub async fn discard_agent(&self, agent: AgentKind) -> bool {
+        self.discard_agent_within(agent, self.opts.cancel_grace + Duration::from_secs(8)).await
+    }
+
+    pub async fn discard_agent_within(&self, agent: AgentKind, wait: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + wait;
+        let convs: Vec<String> = self.lock().turns.iter().filter(|(_, t)| t.agent == Some(agent)).map(|(c, _)| c.clone()).collect();
+        for c in convs {
+            self.stop(&c, None).await;
+        }
+        while self.lock().turns.values().any(|t| t.agent == Some(agent)) {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let batch = {
+            let mut g = self.lock();
+            let keys: Vec<Key> = g.sessions.keys().filter(|k| k.1 == agent).cloned().collect();
+            let mut out = vec![];
+            for k in keys {
+                if let Some(e) = g.sessions.remove(&k) {
+                    out.push((k, e.backend));
+                }
+            }
+            g.mark_retiring(&out);
+            out
+        };
+        self.retire_counted(batch).await;
+        // Processes of this agent stopped by someone else (eviction, reap) must be gone too.
+        while self.lock().retiring_agent(agent) {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            let changed = self.shared.changed.notified();
+            let _ = tokio::time::timeout(Duration::from_millis(100), changed).await;
+        }
+        true
+    }
+
     /// Stop agents with no turn whose last turn ended more than `idle` ago.
     pub async fn reap_idle(&self, idle: Duration) {
         if self.closing.load(SeqCst) {
@@ -1061,6 +1129,25 @@ mod tests {
         let m = SessionManager::new(missing);
         let tx = m.telemetry_for("c1", AgentKind::Agy);
         assert!(tx.send(Telemetry::Compacted).is_err());
+    }
+
+    #[test]
+    fn block_agent_refuses_new_sends_for_that_agent_only() {
+        let m = SessionManager::new(missing);
+        m.block_agent(AgentKind::Codex);
+        assert_eq!(m.reserve_for("c1", AgentKind::Codex), Err(Reject::Busy));
+        let t = m.reserve_for("c1", AgentKind::Claude).expect("another agent is not affected");
+        m.release("c1", t);
+        // Counted: two blocks need two unblocks.
+        m.block_agent(AgentKind::Codex);
+        m.unblock_agent(AgentKind::Codex);
+        assert_eq!(m.reserve_for("c1", AgentKind::Codex), Err(Reject::Busy));
+        m.unblock_agent(AgentKind::Codex);
+        assert!(m.reserve_for("c1", AgentKind::Codex).is_ok());
+        // An extra unblock does not go below zero.
+        m.unblock_agent(AgentKind::Codex);
+        m.block_agent(AgentKind::Codex);
+        assert_eq!(m.reserve_for("c2", AgentKind::Codex), Err(Reject::Busy));
     }
 
     #[tokio::test]

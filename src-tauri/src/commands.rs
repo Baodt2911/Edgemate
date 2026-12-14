@@ -647,6 +647,33 @@ pub async fn refresh_provider(providers: State<'_, Providers>, agent: AgentKind)
     Ok(providers.0.refresh_now(agent).await)
 }
 
+/// Start signing in to a CLI (its browser or terminal opens; progress arrives as `provider-updated`).
+/// Errors: `busy`, `not_found`, `already_waiting`.
+#[tauri::command]
+pub fn login(providers: State<Providers>, agent: AgentKind) -> Result<(), String> {
+    providers.0.login(agent)
+}
+
+/// Stop waiting for a sign-in (a terminal the user opened stays theirs to close).
+#[tauri::command]
+pub async fn cancel_login(providers: State<'_, Providers>, agent: AgentKind) -> Result<(), String> {
+    providers.0.cancel_login(agent).await
+}
+
+/// Sign out. The dock asks the user first. Errors: `busy` (chats did not stop), `failed`.
+#[tauri::command]
+pub async fn logout(providers: State<'_, Providers>, agent: AgentKind) -> Result<(), String> {
+    providers.0.logout(agent).await
+}
+
+/// A sign-in or sign-out finished: the catalog (models, commands) and Codex's quota are read again.
+pub fn agent_changed(app: &AppHandle, agent: AgentKind) {
+    refresh(app, agent, allowed_dir(app, None));
+    if agent == AgentKind::Codex {
+        request_quota_read(app, agent, true);
+    }
+}
+
 /// Background quota read: every 10 minutes while the dock is visible, and when the dock is shown
 /// with an expired Codex window. Claude's numbers cannot be read without a turn; agy has none.
 pub fn start_quota_timer(app: AppHandle) {
@@ -1002,6 +1029,7 @@ pub fn quit(app: &AppHandle, force: bool) {
     let app = app.clone();
     let catalogs = app.state::<Catalogs>().0.clone();
     let probes = app.state::<Probes>().0.clone();
+    let providers = app.state::<Providers>().0.clone();
     tauri::async_runtime::spawn(async move {
         if !mgr.shutdown_all().await {
             // Some turn or process did not stop in time: its running answer is marked interrupted
@@ -1027,6 +1055,7 @@ pub fn quit(app: &AppHandle, force: bool) {
         if left > 0 {
             eprintln!("edgemate: quit without {left} unsaved history write(s), as asked");
         }
+        providers.shutdown().await;
         probes.shutdown().await;
         catalogs.shutdown().await;
         app.exit(0);

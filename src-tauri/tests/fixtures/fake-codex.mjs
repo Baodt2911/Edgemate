@@ -144,7 +144,30 @@ rl.on("line", (line) => {
         { name: "deploy", description: "Ship it", path: "/s/deploy/SKILL.md", scope: "user", enabled: true, pluginId: null },
         { name: "off", description: "Disabled", path: "/s/off/SKILL.md", scope: "user", enabled: false, pluginId: null },
       ] }] } });
-    case "account/read":
+    case "account/login/start":
+      log("login-start:" + JSON.stringify(m.params));
+      out({ id: m.id, result: { type: "chatgpt", loginId: "login-1", authUrl: env.FAKE_AUTH_URL ?? "https://auth.example/oauth?state=secret-state" } });
+      // FAKE_LOGIN_DONE_MS: the browser step finishes after this long (FAKE_LOGIN_OK=0: it fails).
+      if (env.FAKE_LOGIN_DONE_MS) setTimeout(() => {
+        const ok = env.FAKE_LOGIN_OK !== "0";
+        if (ok && env.FAKE_STATE) fs.writeFileSync(env.FAKE_STATE, "in");
+        out({ method: "account/login/completed", params: { loginId: "login-1", success: ok, error: ok ? null : "denied" } });
+      }, Number(env.FAKE_LOGIN_DONE_MS));
+      return;
+    case "account/login/cancel":
+      log("login-cancel:" + JSON.stringify(m.params));
+      return out({ id: m.id, result: { status: "canceled" } });
+    case "account/logout":
+      log("logout:" + JSON.stringify(m.params));
+      if (env.FAKE_STATE) fs.writeFileSync(env.FAKE_STATE, "out");
+      return out({ id: m.id, result: {} });
+    case "account/read": {
+      const st = env.FAKE_STATE && fs.existsSync(env.FAKE_STATE) ? fs.readFileSync(env.FAKE_STATE, "utf8").trim() : null;
+      if (st === "out") return out({ id: m.id, result: { account: null, requiresOpenaiAuth: true } });
+      if (st === "in") return out({ id: m.id, result: { account: { type: "chatgpt", email: "someone@example.com", planType: "pro" }, requiresOpenaiAuth: true } });
+    }
+    // falls through
+    case "account/read:env":
       return out({ id: m.id, result: env.FAKE_SIGNED_OUT === "1" ? { account: null, requiresOpenaiAuth: true } : { account: { type: env.FAKE_ACCOUNT_TYPE || "chatgpt", email: "someone@example.com", planType: "pro" }, requiresOpenaiAuth: true } });
     case "account/rateLimits/read":
       log("rate-limits-read:" + JSON.stringify(m.params));

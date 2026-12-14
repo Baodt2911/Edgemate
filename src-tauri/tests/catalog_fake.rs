@@ -313,3 +313,39 @@ fn an_old_catalog_file_without_plan_still_loads() {
     let c = store.get(AgentKind::Agy, "/w").0;
     assert_eq!((c.status, c.plan), (CatalogStatus::Ready, None));
 }
+
+#[tokio::test]
+async fn forget_agent_erases_only_that_agent_and_stops_its_probe() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(CatalogStore::new(dir.path().to_path_buf(), || 1_000));
+    for a in [AgentKind::Codex, AgentKind::Claude] {
+        store.put(edgemate_lib::agent::catalog::Catalog { fetched_at: 1_000, ..edgemate_lib::agent::catalog::Catalog::empty(a, CatalogStatus::Ready) });
+    }
+    let s = spec(AgentKind::Codex, &[("FAKE_HANG_INIT", "1".into()), ("FAKE_LOG", log.path().display().to_string())]);
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let r2 = ran.clone();
+    assert!(store.refresh(s, std::env::temp_dir(), Duration::from_secs(60), move |_| r2.store(true, std::sync::atomic::Ordering::SeqCst)));
+    let mut pid = None;
+    for _ in 0..100 {
+        pid = std::fs::read_to_string(log.path()).unwrap().lines().find(|l| l.starts_with("pid:")).map(|l| l[4..].trim().parse::<u32>().unwrap());
+        if pid.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let pid = pid.expect("probe never started");
+    store.forget_agent(AgentKind::Codex).await;
+    let alive = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
+    assert!(!alive, "the probe of the signed-out agent is still running");
+    assert!(!store.probing(AgentKind::Codex));
+    assert!(!ran.load(std::sync::atomic::Ordering::SeqCst), "a cancelled probe reports nothing");
+    assert_eq!(store.get(AgentKind::Codex, "").0.status, CatalogStatus::Loading, "its cache is gone");
+    assert_eq!(store.get(AgentKind::Claude, "").0.status, CatalogStatus::Ready, "other agents untouched");
+    // Gone from disk too.
+    let again = CatalogStore::new(dir.path().to_path_buf(), || 1_000);
+    assert_eq!(again.get(AgentKind::Codex, "").0.status, CatalogStatus::Loading);
+    assert_eq!(again.get(AgentKind::Claude, "").0.status, CatalogStatus::Ready);
+    // A new probe can start afterwards.
+    assert!(store.refresh(spec(AgentKind::Codex, &[]), std::env::temp_dir(), T, |_| {}));
+}

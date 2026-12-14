@@ -1,7 +1,11 @@
 use edgemate_lib::agent::catalog::AccountInfo;
 use edgemate_lib::agent::launch::LaunchSpec;
 use edgemate_lib::config::AgentKind;
-use edgemate_lib::provider::{AuthStatus, Hooks, LoginState, OneShot, OneShotFor, ProviderManager, ProviderStatus};
+use edgemate_lib::agent::catalog::{Catalog, CatalogStatus, CatalogStore};
+use edgemate_lib::agent::manager::{Reject, SessionManager};
+use edgemate_lib::agent::Prompt;
+use edgemate_lib::provider::{AgentControl, AuthStatus, Hooks, LoginState, OneShot, OneShotFor, ProviderManager, ProviderStatus};
+use edgemate_lib::quota::{QuotaState, QuotaStore};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -19,6 +23,10 @@ fn fake(envs: &[(&str, String)]) -> OneShotFor {
             (_, OneShot::Version) => &["--version"],
             (AgentKind::Claude, OneShot::AuthStatus) => &["auth", "status"],
             (AgentKind::Agy, OneShot::AuthStatus) => &["login", "--status"],
+            (AgentKind::Claude, OneShot::Login) => &["auth", "login", "--claudeai"],
+            (AgentKind::Claude, OneShot::Logout) => &["auth", "logout"],
+            (AgentKind::Agy, OneShot::Login) => &["login"],
+            (AgentKind::Agy, OneShot::Logout) => &["logout"],
             _ => &["unused"],
         };
         let mut a = vec![fixture()];
@@ -195,4 +203,441 @@ async fn one_refresh_per_agent_at_a_time() {
     let _ = (a, b);
     let runs = std::fs::read_to_string(log.path()).unwrap().lines().filter(|l| l.starts_with("pid:")).count();
     assert_eq!(runs, 2, "one version and one status run, not four");
+}
+
+// ---- sign in and out ----
+
+fn fixture_of(name: &str) -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name).display().to_string()
+}
+
+fn codex_spec(envs: &[(&str, String)]) -> Arc<dyn Fn() -> LaunchSpec + Send + Sync> {
+    let envs: Vec<(String, String)> = envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    Arc::new(move || LaunchSpec { kind: AgentKind::Codex, program: "node".into(), args: vec![fixture_of("fake-codex.mjs")], envs: envs.clone() })
+}
+
+/// A state file the fakes share ("in" / "out").
+fn state_file(initial: &str) -> tempfile::NamedTempFile {
+    let f = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(f.path(), initial).unwrap();
+    f
+}
+
+fn st(f: &tempfile::NamedTempFile) -> (&'static str, String) {
+    ("FAKE_STATE", f.path().display().to_string())
+}
+
+fn lg(f: &tempfile::NamedTempFile) -> (&'static str, String) {
+    ("FAKE_LOG", f.path().display().to_string())
+}
+
+fn logged(f: &tempfile::NamedTempFile) -> String {
+    std::fs::read_to_string(f.path()).unwrap_or_default()
+}
+
+async fn until(what: &str, mut cond: impl FnMut() -> bool) {
+    for _ in 0..400 {
+        if cond() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+type Opened = Arc<Mutex<Vec<String>>>;
+
+/// A manager whose Codex sign-in runs the fake app-server and whose browser is recorded.
+fn login_manager(oneshot: OneShotFor, codex_envs: &[(&str, String)]) -> (Arc<ProviderManager>, Opened, Arc<Mutex<Vec<ProviderStatus>>>) {
+    let (pm, events) = manager(oneshot, LIMIT);
+    let opened: Opened = Default::default();
+    let o = opened.clone();
+    let pm = pm
+        .with_opener(Arc::new(move |u: &str| o.lock().unwrap().push(u.to_string())))
+        .with_codex_spec(codex_spec(codex_envs))
+        .with_login_timing(Duration::from_secs(30), Duration::from_secs(10), Duration::from_millis(50));
+    (pm, opened, events)
+}
+
+fn login_of(pm: &ProviderManager, a: AgentKind) -> LoginState {
+    pm.status(a).login
+}
+
+#[tokio::test]
+async fn codex_login_opens_https_auth_url_from_rust_only() {
+    let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (pm, opened, events) = login_manager(fake(&[]), &[st(&state), lg(&log), ("FAKE_LOGIN_DONE_MS", "300".into())]);
+    pm.login(AgentKind::Codex).unwrap();
+    assert_eq!(login_of(&pm, AgentKind::Codex), LoginState::Waiting, "waiting at once");
+    until("signed in", || pm.status(AgentKind::Codex).auth_status == AuthStatus::SignedIn && login_of(&pm, AgentKind::Codex) == LoginState::Idle).await;
+    assert_eq!(*opened.lock().unwrap(), ["https://auth.example/oauth?state=secret-state"]);
+    assert!(logged(&log).contains(r#"login-start:{"type":"chatgpt"}"#), "{}", logged(&log));
+    assert_eq!(pm.status(AgentKind::Codex).plan.as_deref(), Some("pro"), "the account is read before the process ends");
+    let text = serde_json::to_string(&*events.lock().unwrap()).unwrap();
+    for secret in ["auth.example", "secret-state", "login-1", "someone@example.com"] {
+        assert!(!text.contains(secret), "{secret} reached an event: {text}");
+    }
+}
+
+#[tokio::test]
+async fn codex_login_rejects_non_https_url() {
+    for url in ["http://auth.example/x", "file:///etc/passwd", "javascript:alert(1)"] {
+        let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+        let (pm, opened, _) = login_manager(fake(&[]), &[st(&state), lg(&log), ("FAKE_AUTH_URL", url.into())]);
+        pm.login(AgentKind::Codex).unwrap();
+        until("failed", || login_of(&pm, AgentKind::Codex) == LoginState::Failed).await;
+        assert!(opened.lock().unwrap().is_empty(), "{url} was opened");
+        // The pending sign-in is cancelled on the server, and a new one may start.
+        until("cancel sent", || logged(&log).contains("login-cancel:")).await;
+        assert!(pm.login(AgentKind::Codex).is_ok());
+        pm.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn login_completed_updates_status() {
+    // A refusal in the browser: failed, still signed out.
+    let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (pm, _, _) = login_manager(fake(&[]), &[st(&state), lg(&log), ("FAKE_LOGIN_DONE_MS", "100".into()), ("FAKE_LOGIN_OK", "0".into())]);
+    pm.login(AgentKind::Codex).unwrap();
+    until("failed", || login_of(&pm, AgentKind::Codex) == LoginState::Failed).await;
+    assert_ne!(pm.status(AgentKind::Codex).auth_status, AuthStatus::SignedIn);
+    // The same manager can try again.
+    assert!(pm.login(AgentKind::Codex).is_ok());
+    pm.shutdown().await;
+}
+
+#[tokio::test]
+async fn second_login_returns_already_waiting() {
+    let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (pm, opened, _) = login_manager(fake(&[]), &[st(&state), lg(&log)]);
+    pm.login(AgentKind::Codex).unwrap();
+    until("url opened", || !opened.lock().unwrap().is_empty()).await;
+    assert_eq!(pm.login(AgentKind::Codex), Err("already_waiting".to_string()));
+    assert_eq!(login_of(&pm, AgentKind::Codex), LoginState::Waiting, "the first flow is kept");
+    assert_eq!(logged(&log).matches("login-start:").count(), 1);
+    pm.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancel_login_sends_account_login_cancel() {
+    let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (pm, opened, _) = login_manager(fake(&[]), &[st(&state), lg(&log)]);
+    pm.login(AgentKind::Codex).unwrap();
+    until("url opened", || !opened.lock().unwrap().is_empty()).await;
+    pm.cancel_login(AgentKind::Codex).await.unwrap();
+    assert!(logged(&log).contains(r#"login-cancel:{"loginId":"login-1"}"#), "{}", logged(&log));
+    assert_eq!(login_of(&pm, AgentKind::Codex), LoginState::Idle);
+    // Cancelling nothing is fine, and sign-in can start again.
+    pm.cancel_login(AgentKind::Codex).await.unwrap();
+    assert!(pm.login(AgentKind::Codex).is_ok());
+    pm.shutdown().await;
+}
+
+#[tokio::test]
+async fn login_times_out_after_the_limit() {
+    let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (pm, _, _) = login_manager(fake(&[]), &[st(&state), lg(&log)]);
+    let pm = pm.with_login_timing(Duration::from_millis(700), Duration::from_secs(10), Duration::from_millis(50));
+    pm.login(AgentKind::Codex).unwrap();
+    until("failed", || login_of(&pm, AgentKind::Codex) == LoginState::Failed).await;
+    assert!(logged(&log).contains("login-cancel:"), "the pending sign-in is cancelled: {}", logged(&log));
+    let pid: u32 = logged(&log).lines().find(|l| l.starts_with("pid:")).unwrap()[4..].trim().parse().unwrap();
+    until("process gone", || !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))).await;
+}
+
+#[tokio::test]
+async fn claude_login_exit_zero_rereads_status() {
+    let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (pm, opened, _) = login_manager(fake(&[st(&state), lg(&log)]), &[]);
+    assert_eq!(pm.refresh_now(AgentKind::Claude).await.auth_status, AuthStatus::SignedOut);
+    pm.login(AgentKind::Claude).unwrap();
+    until("signed in", || pm.status(AgentKind::Claude).auth_status == AuthStatus::SignedIn && login_of(&pm, AgentKind::Claude) == LoginState::Idle).await;
+    assert!(logged(&log).contains(r#"argv:["#) && logged(&log).contains("login:auth login --claudeai"), "{}", logged(&log));
+    assert!(opened.lock().unwrap().is_empty(), "the CLI opens its own browser");
+    assert_eq!(pm.status(AgentKind::Claude).plan.as_deref(), Some("team"));
+    // agy too: exit code only.
+    let (pm, _, _) = login_manager(fake(&[("FAKE_STATE", state.path().display().to_string())]), &[]);
+    std::fs::write(state.path(), "out").unwrap();
+    pm.login(AgentKind::Agy).unwrap();
+    until("agy signed in", || pm.status(AgentKind::Agy).auth_status == AuthStatus::SignedIn && login_of(&pm, AgentKind::Agy) == LoginState::Idle).await;
+}
+
+#[tokio::test]
+async fn claude_login_fast_failure_opens_terminal_and_polls_status() {
+    let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (pm, _, _) = login_manager(fake(&[st(&state), lg(&log), ("FAKE_LOGIN_EXIT", "1".into())]), &[]);
+    let launched: Arc<Mutex<Vec<(PathBuf, Vec<String>)>>> = Default::default();
+    let (l2, path) = (launched.clone(), state.path().to_path_buf());
+    let pm = pm.with_terminal(Arc::new(move |bin: &std::path::Path, args: &[String]| {
+        l2.lock().unwrap().push((bin.to_path_buf(), args.to_vec()));
+        // The user signs in in the terminal a moment later.
+        let p = path.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::write(p, "in").unwrap();
+        });
+        true
+    }));
+    pm.login(AgentKind::Claude).unwrap();
+    until("terminal", || !launched.lock().unwrap().is_empty()).await;
+    assert_eq!(login_of(&pm, AgentKind::Claude), LoginState::Waiting, "still waiting while the terminal is open");
+    until("signed in", || pm.status(AgentKind::Claude).auth_status == AuthStatus::SignedIn && login_of(&pm, AgentKind::Claude) == LoginState::Idle).await;
+    let (bin, args) = launched.lock().unwrap()[0].clone();
+    assert!(bin.is_absolute() && bin.ends_with("node"), "{bin:?}");
+    assert_eq!(&args[1..], ["auth", "login", "--claudeai"], "the same command runs in the terminal");
+}
+
+#[tokio::test]
+async fn no_terminal_gives_manual_required() {
+    let (state, _log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (pm, _, _) = login_manager(fake(&[st(&state), ("FAKE_LOGIN_EXIT", "1".into())]), &[]);
+    let pm = pm.with_terminal(Arc::new(|_: &std::path::Path, _: &[String]| false));
+    pm.login(AgentKind::Claude).unwrap();
+    until("manual", || login_of(&pm, AgentKind::Claude) == LoginState::ManualRequired).await;
+    // Not waiting any more: another try is allowed.
+    assert!(pm.login(AgentKind::Claude).is_ok());
+    pm.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_slow_failure_is_failed_not_a_terminal() {
+    let (state, _log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (pm, _, _) = login_manager(fake(&[st(&state), ("FAKE_LOGIN_EXIT", "1".into()), ("FAKE_DELAY", "400".into())]), &[]);
+    let pm = pm.with_login_timing(Duration::from_secs(30), Duration::from_millis(100), Duration::from_millis(50));
+    let called = Arc::new(Mutex::new(0));
+    let c = called.clone();
+    let pm = pm.with_terminal(Arc::new(move |_: &std::path::Path, _: &[String]| {
+        *c.lock().unwrap() += 1;
+        true
+    }));
+    pm.login(AgentKind::Claude).unwrap();
+    until("failed", || login_of(&pm, AgentKind::Claude) == LoginState::Failed).await;
+    assert_eq!(*called.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn login_for_a_missing_cli_is_not_found() {
+    let (pm, _, _) = login_manager(missing(), &[]);
+    assert_eq!(pm.login(AgentKind::Claude), Err("not_found".to_string()));
+    assert_eq!(pm.login(AgentKind::Agy), Err("not_found".to_string()));
+    let pm = pm.with_codex_spec(Arc::new(|| LaunchSpec { kind: AgentKind::Codex, program: "cli-does-not-exist".into(), args: vec![], envs: vec![] }));
+    assert_eq!(pm.login(AgentKind::Codex), Err("not_found".to_string()));
+    assert_eq!(login_of(&pm, AgentKind::Codex), LoginState::Idle);
+}
+
+struct World {
+    mgr: Arc<SessionManager>,
+    catalogs: Arc<CatalogStore>,
+    quotas: Arc<QuotaStore>,
+    cleared: Arc<Mutex<Vec<AgentKind>>>,
+    _dir: tempfile::TempDir,
+}
+
+fn chat_fixture() -> LaunchSpec {
+    chat_of(AgentKind::Agy)
+}
+
+/// The fake chat process of each agent.
+fn chat_of(kind: AgentKind) -> LaunchSpec {
+    let file = match kind {
+        AgentKind::Agy => "fake-acp-agent.mjs",
+        AgentKind::Codex => "fake-codex.mjs",
+        AgentKind::Claude => "fake-claude.mjs",
+    };
+    LaunchSpec { kind, program: "node".into(), args: vec![fixture_of(file)], envs: vec![] }
+}
+
+fn world(chat_envs: Vec<(String, String)>, stop_wait: Option<Duration>) -> (World, Arc<AgentControl>) {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = Arc::new(
+        SessionManager::new(move |kind| {
+            let mut s = chat_of(kind);
+            s.envs = chat_envs.clone();
+            s
+        })
+        .with_cancel_grace(Duration::from_millis(300)),
+    );
+    let catalogs = Arc::new(CatalogStore::new(dir.path().to_path_buf(), || 1_000));
+    let quotas = Arc::new(QuotaStore::new(dir.path().to_path_buf()));
+    let hub = edgemate_lib::agent::probe::ProbeHub::new(Arc::new(|| None), catalogs.clone());
+    let cleared: Arc<Mutex<Vec<AgentKind>>> = Default::default();
+    let c2 = cleared.clone();
+    let ctl = Arc::new(AgentControl { mgr: mgr.clone(), hub, catalogs: catalogs.clone(), quotas: quotas.clone(), stop_wait, on_cleared: Arc::new(move |a| c2.lock().unwrap().push(a)) });
+    (World { mgr, catalogs, quotas, cleared, _dir: dir }, ctl)
+}
+
+fn some_quota(agent: AgentKind) -> QuotaState {
+    let mut q = QuotaState::empty(agent);
+    q.plan = Some("team".into());
+    q
+}
+
+#[tokio::test]
+async fn logout_stops_chats_clears_quota_and_catalog() {
+    let (state, log) = (state_file("in"), tempfile::NamedTempFile::new().unwrap());
+    let (w, ctl) = world(vec![], None);
+    let (pm, _, events) = login_manager(fake(&[st(&state), lg(&log), ("FAKE_DELAY", "400".into())]), &[]);
+    pm.set_control(ctl);
+    for a in [AgentKind::Claude, AgentKind::Agy] {
+        w.quotas.put(some_quota(a));
+        w.catalogs.put(Catalog { fetched_at: 1_000, ..Catalog::empty(a, CatalogStatus::Ready) });
+    }
+    // One idle chat on each agent.
+    for (conv, a) in [("c1", AgentKind::Claude), ("c2", AgentKind::Agy)] {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        w.mgr.send(conv, a, std::env::temp_dir(), "hi".into(), tx).await;
+    }
+    assert_eq!(w.mgr.live().await, 2);
+    pm.refresh_now(AgentKind::Claude).await;
+    let pm2 = pm.clone();
+    let out = tokio::spawn(async move { pm2.logout(AgentKind::Claude).await });
+    until("logging out", || login_of(&pm, AgentKind::Claude) == LoginState::LoggingOut).await;
+    // Meanwhile: no new send for Claude (and a second sign-in is refused), but agy is free.
+    assert_eq!(w.mgr.reserve_for("c9", AgentKind::Claude), Err(Reject::Busy));
+    assert_eq!(pm.login(AgentKind::Claude), Err("busy".to_string()));
+    assert!(w.mgr.reserve_for("c9", AgentKind::Agy).is_ok());
+    out.await.unwrap().unwrap();
+    // The chat of Claude is gone, agy's stays; quota and catalog of Claude only are gone.
+    assert_eq!(w.mgr.live().await, 1);
+    assert_eq!(w.quotas.get(AgentKind::Claude, 0).plan, None);
+    assert_eq!(w.quotas.get(AgentKind::Agy, 0).plan, None, "agy has no quota store entry by design");
+    assert_eq!(w.catalogs.get(AgentKind::Claude, "").0.status, CatalogStatus::Loading);
+    assert_eq!(w.catalogs.get(AgentKind::Agy, "").0.status, CatalogStatus::Ready);
+    assert_eq!(*w.cleared.lock().unwrap(), [AgentKind::Claude], "the dock hears of the empty quota");
+    assert!(logged(&log).contains("logout:auth logout"));
+    // Sending is open again, and the status is read again.
+    assert!(w.mgr.reserve_for("c1", AgentKind::Claude).is_ok());
+    let s = pm.status(AgentKind::Claude);
+    assert_eq!((s.auth_status, s.login, s.plan), (AuthStatus::SignedOut, LoginState::Idle, None));
+    assert!(events.lock().unwrap().iter().any(|e| e.login == LoginState::LoggingOut));
+}
+
+#[tokio::test]
+async fn logout_of_one_agent_keeps_the_quota_of_another() {
+    let (state, log) = (state_file("in"), tempfile::NamedTempFile::new().unwrap());
+    let (w, ctl) = world(vec![], None);
+    let (pm, _, _) = login_manager(fake(&[st(&state), lg(&log)]), &[]);
+    pm.set_control(ctl);
+    w.quotas.put(some_quota(AgentKind::Claude));
+    w.quotas.put(some_quota(AgentKind::Codex));
+    pm.logout(AgentKind::Claude).await.unwrap();
+    assert_eq!(w.quotas.get(AgentKind::Codex, 0).plan.as_deref(), Some("team"));
+    assert_eq!(w.quotas.get(AgentKind::Claude, 0).plan, None);
+}
+
+#[tokio::test]
+async fn logout_busy_when_chat_does_not_stop() {
+    let (state, log) = (state_file("in"), tempfile::NamedTempFile::new().unwrap());
+    // A turn that never ends and ignores the interrupt; the cancel grace is longer than the wait.
+    let hang: Vec<(String, String)> = ["FAKE_HANG_TURN", "FAKE_IGNORE_INTERRUPT", "FAKE_IGNORE_EOF"].iter().map(|k| (k.to_string(), "1".to_string())).collect();
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = Arc::new(
+        SessionManager::new(move |kind| LaunchSpec { envs: hang.clone(), ..chat_of(kind) }).with_cancel_grace(Duration::from_secs(2)),
+    );
+    let catalogs = Arc::new(CatalogStore::new(dir.path().to_path_buf(), || 1_000));
+    let quotas = Arc::new(QuotaStore::new(dir.path().to_path_buf()));
+    let hub = edgemate_lib::agent::probe::ProbeHub::new(Arc::new(|| None), catalogs.clone());
+    let ctl = Arc::new(AgentControl { mgr: mgr.clone(), hub, catalogs: catalogs.clone(), quotas: quotas.clone(), stop_wait: Some(Duration::from_millis(300)), on_cleared: Arc::new(|_| {}) });
+    let (pm, _, _) = login_manager(fake(&[st(&state), lg(&log)]), &[]);
+    pm.set_control(ctl);
+    quotas.put(some_quota(AgentKind::Claude));
+    catalogs.put(Catalog { fetched_at: 1_000, ..Catalog::empty(AgentKind::Claude, CatalogStatus::Ready) });
+    mgr.reserve_for("c1", AgentKind::Claude).unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let m2 = mgr.clone();
+    let t = tokio::spawn(async move { m2.run_reserved("c1", AgentKind::Claude, std::env::temp_dir(), Prompt::text("hi"), tx).await });
+    for _ in 0..100 {
+        if mgr.live().await == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(pm.logout(AgentKind::Claude).await, Err("busy".to_string()));
+    assert!(!logged(&log).contains("logout:"), "the CLI was not asked to sign out");
+    assert_eq!(quotas.get(AgentKind::Claude, 0).plan.as_deref(), Some("team"), "nothing erased");
+    assert_eq!(catalogs.get(AgentKind::Claude, "").0.status, CatalogStatus::Ready);
+    assert_eq!(login_of(&pm, AgentKind::Claude), LoginState::Idle);
+    // Not blocked any more.
+    assert_ne!(mgr.reserve_for("c2", AgentKind::Claude), Err(Reject::Busy));
+    t.abort();
+    mgr.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn logout_failure_is_reported_and_keeps_the_data_until_status_says_otherwise() {
+    let (state, log) = (state_file("in"), tempfile::NamedTempFile::new().unwrap());
+    let (w, ctl) = world(vec![], None);
+    let (pm, _, _) = login_manager(fake(&[st(&state), lg(&log), ("FAKE_LOGOUT_EXIT", "1".into())]), &[]);
+    pm.set_control(ctl);
+    w.quotas.put(some_quota(AgentKind::Claude));
+    assert_eq!(pm.logout(AgentKind::Claude).await, Err("failed".to_string()));
+    assert_eq!(login_of(&pm, AgentKind::Claude), LoginState::Failed);
+    assert!(w.mgr.reserve_for("c1", AgentKind::Claude).is_ok(), "sending is open again");
+}
+
+#[tokio::test]
+async fn codex_logout_sends_account_logout_with_null_params() {
+    let (state, log) = (state_file("in"), tempfile::NamedTempFile::new().unwrap());
+    let (w, ctl) = world(vec![], None);
+    let (pm, _, _) = login_manager(fake(&[]), &[st(&state), lg(&log)]);
+    pm.set_control(ctl);
+    w.quotas.put(some_quota(AgentKind::Codex));
+    pm.logout(AgentKind::Codex).await.unwrap();
+    assert!(logged(&log).contains("logout:null"), "{}", logged(&log));
+    assert_eq!(w.quotas.get(AgentKind::Codex, 0).plan, None);
+    assert_eq!(pm.status(AgentKind::Codex).auth_status, AuthStatus::SignedOut);
+    assert_eq!(login_of(&pm, AgentKind::Codex), LoginState::Idle);
+}
+
+#[tokio::test]
+async fn logout_cancels_a_waiting_login_first() {
+    let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (w, ctl) = world(vec![], None);
+    let (pm, opened, _) = login_manager(fake(&[]), &[st(&state), lg(&log)]);
+    pm.set_control(ctl);
+    pm.login(AgentKind::Codex).unwrap();
+    until("url opened", || !opened.lock().unwrap().is_empty()).await;
+    pm.logout(AgentKind::Codex).await.unwrap();
+    assert!(logged(&log).contains("login-cancel:"));
+    assert_eq!(login_of(&pm, AgentKind::Codex), LoginState::Idle);
+    let _ = w;
+}
+
+#[tokio::test]
+async fn quit_cancels_pending_login() {
+    let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let (pm, opened, _) = login_manager(fake(&[]), &[st(&state), lg(&log)]);
+    pm.login(AgentKind::Codex).unwrap();
+    until("url opened", || !opened.lock().unwrap().is_empty()).await;
+    let pid: u32 = logged(&log).lines().find(|l| l.starts_with("pid:")).unwrap()[4..].trim().parse().unwrap();
+    assert!(std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z ")));
+    tokio::time::timeout(Duration::from_secs(5), pm.shutdown()).await.expect("shutdown hung");
+    assert!(!std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z ")), "the login process outlived Quit");
+    assert_eq!(pm.login(AgentKind::Codex), Err("busy".to_string()), "no sign-in after Quit");
+    // A Claude sign-in that waits is stopped too.
+    let (pm, _, _) = login_manager(fake(&[st(&state), lg(&log), ("FAKE_HANG_LOGIN", "1".into())]), &[]);
+    pm.login(AgentKind::Claude).unwrap();
+    until("claude login started", || logged(&log).contains("login:auth login --claudeai")).await;
+    let pids: Vec<u32> = logged(&log).lines().filter(|l| l.starts_with("pid:")).map(|l| l[4..].trim().parse().unwrap()).collect();
+    tokio::time::timeout(Duration::from_secs(5), pm.shutdown()).await.expect("shutdown hung");
+    for p in pids {
+        until("claude login gone", || !std::fs::read_to_string(format!("/proc/{p}/stat")).is_ok_and(|s| !s.contains(") Z "))).await;
+    }
+}
+
+#[tokio::test]
+async fn login_never_holds_a_probe_permit() {
+    let (state, log) = (state_file("out"), tempfile::NamedTempFile::new().unwrap());
+    let mgr = Arc::new(SessionManager::new(chat_of).with_max_live(1));
+    let (pm, opened, _) = login_manager(fake(&[st(&state), lg(&log), ("FAKE_HANG_LOGIN", "1".into())]), &[st(&state), lg(&log)]);
+    assert!(!mgr.at_capacity());
+    pm.login(AgentKind::Codex).unwrap();
+    pm.login(AgentKind::Claude).unwrap();
+    until("both waiting", || !opened.lock().unwrap().is_empty() && logged(&log).contains("login:auth login")).await;
+    assert!(!mgr.at_capacity(), "a sign-in does not use a chat slot");
+    let permit = mgr.probe_permit();
+    assert!(permit.is_some(), "the only slot is still free for a probe");
+    drop(permit);
+    pm.shutdown().await;
 }

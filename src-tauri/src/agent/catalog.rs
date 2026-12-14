@@ -101,16 +101,21 @@ pub(crate) async fn codex_handshake(p: &mut Probe) -> Option<()> {
     p.send(json!({ "method": "initialized" })).await
 }
 
+/// The account behind an `account/read` result: only its kind and plan are kept.
+pub(crate) fn account_from(result: &Value) -> AccountInfo {
+    let account = result.get("account").filter(|a| a.is_object());
+    AccountInfo {
+        signed_in: account.is_some(),
+        kind: account.and_then(|a| a.get("type")).and_then(Value::as_str).map(String::from),
+        plan_type: account.and_then(|a| a.get("planType")).and_then(Value::as_str).map(String::from),
+    }
+}
+
 /// The account and, if signed in, the rate limits (ids 2 and 3). A refused limits read is just
 /// absent. The flag is the server's `requiresOpenaiAuth`. None only when the process stops answering.
 pub(crate) async fn codex_extras(p: &mut Probe) -> Option<(CodexExtras, bool)> {
     let acct = p.rpc(2, "account/read", json!({}), false).await?;
-    let account = acct.get("account").filter(|a| a.is_object());
-    let info = AccountInfo {
-        signed_in: account.is_some(),
-        kind: account.and_then(|a| a.get("type")).and_then(Value::as_str).map(String::from),
-        plan_type: account.and_then(|a| a.get("planType")).and_then(Value::as_str).map(String::from),
-    };
+    let info = account_from(&acct);
     let rate_limits = if info.signed_in {
         let r = p.call(3, "account/rateLimits/read", json!({ "excludeResetCreditDetails": true }), false).await?;
         r.get("result").cloned()
@@ -368,6 +373,8 @@ pub struct CatalogStore {
     /// By agent and folder: project commands and skills differ between folders.
     map: Mutex<HashMap<(AgentKind, String), Catalog>>,
     inflight: Mutex<HashSet<AgentKind>>,
+    /// The running probe of each agent (so a sign-out can stop it).
+    aborts: Mutex<HashMap<AgentKind, tokio::task::AbortHandle>>,
     /// Last probe started per agent: when, and in which folder (the folder results must match).
     tries: Mutex<HashMap<AgentKind, (u64, String)>>,
     closing: std::sync::atomic::AtomicBool,
@@ -399,6 +406,7 @@ impl CatalogStore {
             dir,
             map: Mutex::new(map),
             inflight: Mutex::new(HashSet::new()),
+            aborts: Mutex::new(HashMap::new()),
             tries: Mutex::new(HashMap::new()),
             closing: Default::default(),
             tasks: Mutex::new(vec![]),
@@ -571,8 +579,42 @@ impl CatalogStore {
             me.kick();
         });
         tasks.retain(|t| !t.inner().is_finished());
+        self.aborts.lock().unwrap().insert(agent, h.inner().abort_handle());
         tasks.push(h);
         true
+    }
+
+    /// Sign-out: stop the probe of `agent` and drop what waits, and erase every catalog of that
+    /// agent (memory and disk) so nothing of the old account stays. Other agents are untouched.
+    pub async fn forget_agent(&self, agent: AgentKind) {
+        self.pending.lock().unwrap().retain(|(a, _), _| *a != agent);
+        let running = self.aborts.lock().unwrap().remove(&agent);
+        if let Some(h) = running {
+            h.abort();
+            // Its process group is killed when the probe is dropped, which happens as it ends.
+            for _ in 0..100 {
+                if h.is_finished() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        self.end(agent);
+        self.tries.lock().unwrap().remove(&agent);
+        let _disk = self.disk.lock().unwrap();
+        let all: Vec<Catalog> = {
+            let mut m = self.map.lock().unwrap();
+            m.retain(|(a, _), _| *a != agent);
+            m.values().cloned().collect()
+        };
+        if std::fs::create_dir_all(&self.dir).is_ok() {
+            if let Ok(b) = serde_json::to_vec(&all) {
+                let tmp = self.dir.join(format!(".{FILE}.tmp"));
+                if std::fs::write(&tmp, b).is_ok() {
+                    let _ = std::fs::rename(tmp, self.dir.join(FILE));
+                }
+            }
+        }
     }
 
     /// Quit: no new probes; running ones are stopped (their process group is killed on drop).
