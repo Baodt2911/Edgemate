@@ -211,5 +211,5 @@ test('tool events counted on the message', ...);                      // two Too
 ```
 - [ ] **Step 2: Run** `npx vitest run src/lib/chatStore.test.ts` → FAIL.
 - [ ] **Step 3: Implement** reducer + wiring: Send → `send_prompt` with a new conv id (uuid) per "new chat", default agent from config, cwd from the 📁 chip (`pick_folder`) else `default_cwd`. Send button becomes Stop while running (`cancel_prompt`). Error card shows message + hint command with Copy.
-- [ ] **Step 4: Run** the same vitest command → PASS. Manual on Mint with agy signed in: Super+A, ask "liệt kê file trong thư mục này", see streamed answer and "Đã chạy N lệnh"; rename agy temporarily → hint card appears; hide/show keeps the conversation.
+- [ ] **Step 4: Run** the same vitest command → PASS. Manual on Mint with agy signed in: Super+A, ask "liệt kê file trong thư mục này", see streamed answer and "Đã chạy N lệnh"; rename agy temporarily → hint card appears; hide the dock **while an answer is streaming**, wait, show again → the answer kept streaming and is complete (hiding never cancels).
 - [ ] **Step 5: Commit** `"chat end to end with agy"`.

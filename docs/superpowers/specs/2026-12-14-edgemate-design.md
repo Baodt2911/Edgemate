@@ -138,6 +138,7 @@ Các phím tắt (đổi được) · hiện quota · độ trong suốt kính �
 - **Context**: CLI chỉ báo tổng token, nên popup context chỉ hiện tổng đã dùng / cửa sổ, còn lại, ghi chú tự nén, nút Hội thoại mới. **Bỏ thanh chia phần** trong mockup (không ước lượng).
 - **Nút "Dùng agent khác" khi hết quota**: mở hội thoại mới với agent đó và chuyển sang **chỉ câu đang gõ dở**, không chuyển lịch sử.
 - **Đăng nhập cần dán mã** (device code / headless): Edgemate không nhận mã; mở terminal của hệ thống chạy đúng lệnh đăng nhập của CLI để người dùng làm bước đó. Luồng mặc định qua trình duyệt thì làm ngay trong app.
+- **Ẩn dock không dừng gì cả**: ẩn chỉ là ẩn cửa sổ; webview, tiến trình CLI và các câu trả lời đang chạy vẫn tiếp tục, hiện lại là thấy phần đã chạy thêm. Chỉ có Thoát (tray) mới dừng mọi tiến trình. Hẹn giờ tắt agent rảnh 10 phút tính từ lúc agent trả lời xong, không tính từ lúc ẩn dock.
 - **Nhiều hội thoại chạy cùng lúc** (chủ dự án chọn): mỗi hội thoại có tiến trình CLI riêng; chuyển sang hội thoại khác thì câu trả lời đang chạy vẫn tiếp tục ngầm và ghi vào SQLite; danh sách lịch sử có dấu "đang chạy" và dấu "có trả lời mới chưa xem"; có thể chạy đồng thời với agent khác nhau. Giới hạn mềm số tiến trình sống (ví dụ 4); vượt thì tắt tiến trình rảnh lâu nhất (resume lại khi cần). Thoát app thì dừng mọi tiến trình.
 - **Nhiều màn hình**: bản đầu dock luôn nằm ở **màn hình chính**, giới hạn 50% tính theo màn hình đó; README ghi rõ. Chọn màn hình để sau.
 
