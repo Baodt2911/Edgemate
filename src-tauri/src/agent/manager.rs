@@ -1,8 +1,9 @@
 //! One agent backend per conversation; spawned on first message, reaped when idle.
 //! A conversation has at most one turn at a time; the turn slot is reserved before the
 //! command returns so Stop can always reach it.
-use super::acp::{AcpBackend, AcpCommand, SpawnOpts, StartError};
-use super::{error_event, AgentEvent, ErrorCode, EventTx};
+use super::acp::{AcpBackend, SpawnOpts, StartError};
+use super::launch::LaunchSpec;
+use super::{error_event, AgentEvent, ErrorCode, EventTx, Prompt};
 use crate::config::AgentKind;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -15,7 +16,7 @@ use tokio::sync::{oneshot, Mutex, Notify};
 pub trait AgentBackend: Send + Sync {
     /// Run one turn; every outcome is reported as events on `tx`.
     /// `cancelled` is the turn's Stop flag; a Stop before dispatch ends the turn without running it.
-    async fn prompt(&self, text: String, tx: EventTx, cancelled: Arc<AtomicBool>);
+    async fn prompt(&self, p: Prompt, tx: EventTx, cancelled: Arc<AtomicBool>);
     /// Stop the turn whose Stop flag is `turn` (ignored if that turn is no longer running).
     async fn cancel(&self, turn: Arc<AtomicBool>);
     /// Returns once the agent process is gone.
@@ -23,7 +24,7 @@ pub trait AgentBackend: Send + Sync {
     fn is_alive(&self) -> bool;
 }
 
-pub type CommandFor = Arc<dyn Fn(AgentKind) -> AcpCommand + Send + Sync>;
+pub type CommandFor = Arc<dyn Fn(AgentKind) -> LaunchSpec + Send + Sync>;
 
 struct Entry {
     backend: Arc<dyn AgentBackend>,
@@ -54,9 +55,12 @@ pub struct SessionManager {
     idle: Notify,
 }
 
-/// Command for each agent in plan 1 (only agy speaks ACP here).
-pub fn default_command(_agent: AgentKind) -> AcpCommand {
-    AcpCommand::agy()
+/// Start the backend that speaks `spec.kind`'s protocol.
+async fn backend_for(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, _first: &Prompt) -> Result<Arc<dyn AgentBackend>, StartError> {
+    match spec.kind {
+        AgentKind::Agy => Ok(Arc::new(AcpBackend::spawn(spec, conv_id, cwd, opts, cancel).await?)),
+        AgentKind::Codex | AgentKind::Claude => Err(StartError::Failed(ErrorCode::StartFailed)),
+    }
 }
 
 struct ActiveGuard<'a>(&'a SessionManager, String);
@@ -70,7 +74,7 @@ impl Drop for ActiveGuard<'_> {
 }
 
 impl SessionManager {
-    pub fn new(command_for: impl Fn(AgentKind) -> AcpCommand + Send + Sync + 'static) -> Self {
+    pub fn new(command_for: impl Fn(AgentKind) -> LaunchSpec + Send + Sync + 'static) -> Self {
         Self {
             command_for: Arc::new(command_for),
             opts: SpawnOpts::default(),
@@ -131,7 +135,7 @@ impl SessionManager {
             let _ = tx.send(error_event(conv_id, agent, ErrorCode::Busy));
             return;
         }
-        self.run_reserved(conv_id, agent, cwd, text, tx).await;
+        self.run_reserved(conv_id, agent, cwd, Prompt::text(text), tx).await;
     }
 
     fn cancelled(&self, conv_id: &str) -> bool {
@@ -144,13 +148,13 @@ impl SessionManager {
 
     /// Run a turn whose slot was reserved with `reserve`. The turn's terminal event (TurnEnd or
     /// Error) is sent only after the slot is free, so a follow-up sent on it is accepted.
-    pub async fn run_reserved(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, text: String, tx: EventTx) {
+    pub async fn run_reserved(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, prompt: Prompt, tx: EventTx) {
         self.active.fetch_add(1, SeqCst);
         let held = Arc::new(std::sync::Mutex::new(None::<AgentEvent>));
         {
             let _guard = ActiveGuard(self, conv_id.to_string());
             let (hold_tx, fwd) = Self::holding(tx.clone(), held.clone());
-            self.run_inner(conv_id, agent, cwd, text, hold_tx).await;
+            self.run_inner(conv_id, agent, cwd, prompt, hold_tx).await;
             let _ = fwd.await; // every event of the turn has been forwarded or held
         }
         if let Some(ev) = held.lock().unwrap().take() {
@@ -175,7 +179,7 @@ impl SessionManager {
         (h_tx, fwd)
     }
 
-    async fn run_inner(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, text: String, tx: EventTx) {
+    async fn run_inner(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, prompt: Prompt, tx: EventTx) {
         if self.closing.load(SeqCst) || self.cancelled(conv_id) {
             return Self::end_cancelled(conv_id, &tx);
         }
@@ -205,9 +209,8 @@ impl SessionManager {
                 if self.cancelled(conv_id) || self.closing.load(SeqCst) {
                     return Self::end_cancelled(conv_id, &tx);
                 }
-                match AcpBackend::spawn((self.command_for)(agent), conv_id.to_string(), cwd, self.opts, cancel_rx).await {
+                match backend_for((self.command_for)(agent), conv_id.to_string(), cwd, self.opts, cancel_rx, &prompt).await {
                     Ok(b) => {
-                        let b: Arc<dyn AgentBackend> = Arc::new(b);
                         if self.closing.load(SeqCst) || self.cancelled(conv_id) {
                             self.retire(b).await;
                             return Self::end_cancelled(conv_id, &tx);
@@ -248,7 +251,7 @@ impl SessionManager {
                 let _ = out.send(ev);
             }
         });
-        backend.prompt(text, inner_tx, turn_flag).await;
+        backend.prompt(prompt, inner_tx, turn_flag).await;
         let _ = fwd.await;
         if let Some(e) = self.sessions.lock().await.get_mut(conv_id) {
             e.last_used = Instant::now();
@@ -378,8 +381,8 @@ impl SessionManager {
 mod tests {
     use super::*;
 
-    fn missing(_: AgentKind) -> AcpCommand {
-        AcpCommand { program: "agy-does-not-exist".into(), args: vec![], envs: vec![] }
+    fn missing(kind: AgentKind) -> LaunchSpec {
+        LaunchSpec { kind, program: "agy-does-not-exist".into(), args: vec![], envs: vec![] }
     }
 
     #[tokio::test]

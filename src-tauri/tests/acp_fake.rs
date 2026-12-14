@@ -1,4 +1,6 @@
-use edgemate_lib::agent::acp::{AcpBackend, AcpCommand, SpawnOpts, StartError};
+use edgemate_lib::agent::acp::{AcpBackend, SpawnOpts, StartError};
+use edgemate_lib::agent::launch::LaunchSpec;
+use edgemate_lib::agent::Prompt;
 use edgemate_lib::agent::manager::{AgentBackend, SessionManager};
 use edgemate_lib::agent::{AgentEvent, ErrorCode, ToolKind};
 use edgemate_lib::config::AgentKind;
@@ -12,11 +14,11 @@ fn fixture() -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-acp-agent.mjs").display().to_string()
 }
 
-fn cmd(envs: &[(&str, String)]) -> AcpCommand {
-    AcpCommand { program: "node".into(), args: vec![fixture()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
+fn cmd(envs: &[(&str, String)]) -> LaunchSpec {
+    LaunchSpec { kind: AgentKind::Agy, program: "node".into(), args: vec![fixture()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
 }
 
-fn factory(envs: Vec<(&'static str, String)>) -> impl Fn(AgentKind) -> AcpCommand + Send + Sync + 'static {
+fn factory(envs: Vec<(&'static str, String)>) -> impl Fn(AgentKind) -> LaunchSpec + Send + Sync + 'static {
     move |_| cmd(&envs)
 }
 
@@ -73,7 +75,7 @@ async fn streams_text_tools_and_allows_permission() {
     let (_c, rx_cancel) = oneshot::channel();
     let b = AcpBackend::spawn(cmd(&[("FAKE_LOG", log.path().display().to_string())]), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx_cancel).await.expect("spawn");
     let (tx, mut rx) = mpsc::unbounded_channel();
-    b.prompt("hi".into(), tx, Arc::new(AtomicBool::new(false))).await;
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
     b.shutdown().await;
     assert_eq!(
         drain(&mut rx),
@@ -89,7 +91,7 @@ async fn streams_text_tools_and_allows_permission() {
 
 #[tokio::test]
 async fn missing_binary_is_not_found() {
-    let c = AcpCommand { program: "agy-does-not-exist".into(), args: vec![], envs: vec![] };
+    let c = LaunchSpec { kind: AgentKind::Agy, program: "agy-does-not-exist".into(), args: vec![], envs: vec![] };
     let (_c, rx_cancel) = oneshot::channel();
     let r = AcpBackend::spawn(c, "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx_cancel).await;
     assert_eq!(r.err(), Some(StartError::NotFound));
@@ -143,7 +145,7 @@ async fn stop_right_after_reserve_ends_the_turn_without_starting() {
     m.reserve("c1").unwrap();
     m.cancel("c1").await;
     let (tx, mut rx) = mpsc::unbounded_channel();
-    m.run_reserved("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await;
+    m.run_reserved("c1", AgentKind::Agy, std::env::temp_dir(), Prompt::text("hi"), tx).await;
     assert!(matches!(drain(&mut rx).as_slice(), [AgentEvent::TurnEnd { stop_reason, .. }] if stop_reason == "cancelled"));
     assert!(std::fs::read_to_string(log.path()).unwrap_or_default().is_empty(), "agent should not have started");
 }
@@ -384,7 +386,7 @@ async fn a_stale_stop_does_not_cancel_the_next_turn() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let running_turn = tokio::spawn({
         let (b, f) = (b.clone(), new_turn.clone());
-        async move { b.prompt("next".into(), tx, f).await }
+        async move { b.prompt(Prompt::text("next"), tx, f).await }
     });
     wait_for(log.path(), "prompt").await;
     b.cancel(old_turn).await; // the late Stop arrives

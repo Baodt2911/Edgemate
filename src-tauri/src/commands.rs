@@ -1,5 +1,6 @@
 //! Chat commands: prompts go to the SessionManager, events come back as `agent-event`.
 use crate::agent::manager::SessionManager;
+use crate::agent::{Prompt, SkillRef};
 use crate::config::AgentKind;
 use crate::AppState;
 use std::path::PathBuf;
@@ -9,7 +10,27 @@ use tauri::{AppHandle, Emitter, Manager, State};
 pub struct Agents(pub Arc<SessionManager>);
 
 #[tauri::command]
-pub fn send_prompt(app: AppHandle, agents: State<Agents>, state: State<AppState>, conv_id: String, agent: AgentKind, text: String, cwd: Option<String>) -> Result<u64, String> {
+#[allow(clippy::too_many_arguments)]
+pub fn send_prompt(
+    app: AppHandle,
+    agents: State<Agents>,
+    state: State<AppState>,
+    conv_id: String,
+    agent: AgentKind,
+    text: String,
+    cwd: Option<String>,
+    images: Option<Vec<String>>,
+    skills: Option<Vec<SkillRef>>,
+    model: Option<String>,
+    effort: Option<String>,
+) -> Result<u64, String> {
+    let prompt = Prompt {
+        text,
+        images: images.unwrap_or_default().into_iter().map(PathBuf::from).collect(),
+        skills: skills.unwrap_or_default(),
+        model,
+        effort,
+    };
     let cwd = cwd.map(PathBuf::from).unwrap_or_else(|| state.config.lock().unwrap().default_cwd.clone());
     let mgr = agents.0.clone();
     // Reserve the turn before returning so Stop can always reach it.
@@ -27,7 +48,7 @@ pub fn send_prompt(app: AppHandle, agents: State<Agents>, state: State<AppState>
                 }
             })
         };
-        mgr.run_reserved(&conv_id, agent, cwd, text, tx).await;
+        mgr.run_reserved(&conv_id, agent, cwd, prompt, tx).await;
         let _ = forward.await;
     });
     Ok(turn)

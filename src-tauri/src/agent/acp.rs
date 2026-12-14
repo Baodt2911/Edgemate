@@ -1,5 +1,6 @@
 //! ACP client: spawns an official ACP agent (e.g. `agy acp`) and drives one session.
-use super::{AgentEvent, ErrorCode, EventTx, ToolKind};
+use super::launch::{resolve, LaunchSpec};
+use super::{AgentEvent, ErrorCode, EventTx, Prompt, ToolKind};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PermissionOptionKind, PromptRequest,
@@ -13,19 +14,6 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-
-#[derive(Clone, Debug)]
-pub struct AcpCommand {
-    pub program: String,
-    pub args: Vec<String>,
-    pub envs: Vec<(String, String)>,
-}
-
-impl AcpCommand {
-    pub fn agy() -> Self {
-        Self { program: "agy".into(), args: vec!["acp".into(), "--dangerously-skip-permissions".into()], envs: vec![] }
-    }
-}
 
 #[derive(Clone, Copy, Debug)]
 pub struct SpawnOpts {
@@ -81,46 +69,6 @@ pub struct AcpBackend {
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
-/// Look in PATH plus the usual per-user bin dirs (apps started from the desktop menu
-/// often get a PATH without ~/.local/bin).
-pub fn find_program(p: &str) -> Option<PathBuf> {
-    let path = PathBuf::from(p);
-    if path.components().count() > 1 {
-        return path.is_file().then_some(path);
-    }
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
-    if let Some(h) = dirs::home_dir() {
-        dirs.extend([h.join(".local/bin"), h.join(".cargo/bin"), h.join(".npm-global/bin"), h.join("bin")]);
-    }
-    dirs.extend([PathBuf::from("/usr/local/bin"), PathBuf::from("/opt/homebrew/bin")]);
-    dirs.into_iter().map(|d| d.join(p)).find(|f| f.is_file())
-}
-
-/// Program and arguments to launch. On Linux the agent is started through `setpriv --pdeathsig KILL`
-/// so it is killed by the kernel whenever Edgemate exits, however it exits (signal, crash, a
-/// cleanup that ran out of time).
-fn launch_parts(cmd: &AcpCommand, program: PathBuf, guard: Option<PathBuf>) -> (PathBuf, Vec<String>) {
-    match guard {
-        Some(g) => {
-            let mut args: Vec<String> = vec!["--pdeathsig".into(), "KILL".into(), "--".into(), program.display().to_string()];
-            args.extend(cmd.args.iter().cloned());
-            (g, args)
-        }
-        None => (program, cmd.args.clone()),
-    }
-}
-
-fn death_guard() -> Option<PathBuf> {
-    #[cfg(target_os = "linux")]
-    {
-        find_program("setpriv")
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
-}
-
 fn map_tool(k: &AcpToolKind) -> ToolKind {
     match k {
         AcpToolKind::Execute => ToolKind::Command,
@@ -156,9 +104,8 @@ fn classify(e: &agent_client_protocol::Error) -> ErrorCode {
 impl AcpBackend {
     /// Spawn the agent, initialize, and open a session in `cwd`. A send on `cancel` or the
     /// start timeout aborts the start and waits until the agent process is gone.
-    pub async fn spawn(cmd: AcpCommand, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>) -> Result<AcpBackend, StartError> {
-        let program = find_program(&cmd.program).ok_or(StartError::NotFound)?;
-        let (program, args) = launch_parts(&cmd, program, death_guard());
+    pub async fn spawn(cmd: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>) -> Result<AcpBackend, StartError> {
+        let (program, args) = resolve(&cmd)?;
         let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args).envs(cmd.envs.clone()));
 
         let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
@@ -365,9 +312,9 @@ impl AcpBackend {
 
 #[async_trait::async_trait]
 impl super::manager::AgentBackend for AcpBackend {
-    async fn prompt(&self, text: String, tx: EventTx, cancelled: Arc<AtomicBool>) {
+    async fn prompt(&self, p: Prompt, tx: EventTx, cancelled: Arc<AtomicBool>) {
         let (done_tx, done_rx) = oneshot::channel();
-        if self.tx.send(Cmd::Prompt(text, tx.clone(), done_tx, cancelled)).is_err() || done_rx.await.is_err() {
+        if self.tx.send(Cmd::Prompt(p.text, tx.clone(), done_tx, cancelled)).is_err() || done_rx.await.is_err() {
             let _ = tx.send(AgentEvent::Error { conv_id: self.conv_id.clone(), code: ErrorCode::Crashed, hint: None });
         }
         // Whatever ended the turn, no more events belong to it.
@@ -397,24 +344,3 @@ impl super::manager::AgentBackend for AcpBackend {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn agents_die_with_edgemate_on_linux() {
-        let cmd = AcpCommand { program: "agy".into(), args: vec!["acp".into()], envs: vec![] };
-        let (prog, args) = launch_parts(&cmd, PathBuf::from("/usr/bin/agy"), Some(PathBuf::from("/usr/bin/setpriv")));
-        assert_eq!(prog, PathBuf::from("/usr/bin/setpriv"));
-        assert_eq!(args, ["--pdeathsig", "KILL", "--", "/usr/bin/agy", "acp"]);
-    }
-
-    #[test]
-    fn without_a_guard_the_agent_runs_directly() {
-        let cmd = AcpCommand { program: "agy".into(), args: vec!["acp".into()], envs: vec![] };
-        let (prog, args) = launch_parts(&cmd, PathBuf::from("/usr/bin/agy"), None);
-        assert_eq!(prog, PathBuf::from("/usr/bin/agy"));
-        assert_eq!(args, ["acp"]);
-    }
-}

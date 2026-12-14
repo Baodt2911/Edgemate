@@ -1,9 +1,11 @@
 //! Agent layer: one backend per conversation, events streamed to the UI.
 pub mod acp;
+pub mod launch;
 pub mod manager;
 
 use crate::config::AgentKind;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use tokio::sync::mpsc;
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +43,30 @@ pub enum AgentEvent {
 }
 
 pub type EventTx = mpsc::UnboundedSender<AgentEvent>;
+
+/// A Codex skill named in the message (`$name`), sent alongside the text.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkillRef {
+    pub name: String,
+    pub path: String,
+}
+
+/// One user turn: text (with `[Image #n]` tokens), images in token order, skills, and the
+/// model/effort chosen for this turn (None = keep the session's current one).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Prompt {
+    pub text: String,
+    pub images: Vec<PathBuf>,
+    pub skills: Vec<SkillRef>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl Prompt {
+    pub fn text(s: impl Into<String>) -> Self {
+        Prompt { text: s.into(), ..Default::default() }
+    }
+}
 
 /// The fixed hint shown for an error code (never derived from CLI output).
 pub fn hint_for(agent: AgentKind, code: ErrorCode) -> Option<String> {

@@ -54,7 +54,7 @@ pub fn run() {
             shell::setup_tray(app.handle(), &cfg)?;
             let _ = shell::register_hotkey(app.handle(), &cfg.hotkey_toggle);
             app.manage(AppState { config: Mutex::new(cfg) });
-            let mgr = std::sync::Arc::new(agent::manager::SessionManager::new(agent::manager::default_command));
+            let mgr = std::sync::Arc::new(agent::manager::SessionManager::new(agent::launch::default_spec));
             commands::start_reaper(mgr.clone());
             commands::quit_on_signal(app.handle());
             app.manage(commands::Agents(mgr));
