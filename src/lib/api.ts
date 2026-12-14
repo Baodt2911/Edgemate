@@ -98,8 +98,9 @@ export const switchAgent = (id: string, choice: ConvChoice) => invoke<void>("swi
 export const setChoice = (id: string, choice: ConvChoice) => invoke<void>("set_choice", { id, choice });
 export const deleteConversation = (id: string) => invoke<void>("delete_conversation", { id });
 export const deleteAllConversations = () => invoke<void>("delete_all_conversations");
-/** A saved image of a conversation as a data URL. */
-export const imageData = (path: string) => invoke<string>("image_data", { path });
+/** A saved image of a conversation as a data URL; with `max`, a copy at most that many pixels
+ *  wide and high. Errors: not_found, read_failed (try again later), bad_attachment. */
+export const imageData = (path: string, max?: number) => invoke<string>("image_data", { path, max: max ?? null });
 export const onConversationUpdated = (f: (s: ConvSummary) => void): Promise<UnlistenFn> => listen<ConvSummary>("conversation-updated", (e) => f(e.payload));
 /** A conversation was deleted ("*": all of them). */
 export const onConversationDeleted = (f: (id: string) => void): Promise<UnlistenFn> => listen<string>("conversation-deleted", (e) => f(e.payload));

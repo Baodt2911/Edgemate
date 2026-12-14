@@ -37,6 +37,8 @@ const fake = {
   imageReads: 0,
   unsaved: false,
   quitApp: vi.fn(),
+  imageArgs: [] as [string, number | undefined][],
+  imageFail: null as string | null,
 };
 /** A saved chat as Rust returns it. */
 function stored(id: string, running: boolean, answer: string) {
@@ -81,8 +83,10 @@ vi.mock("$lib/api", async () => {
     setChoice: () => Promise.resolve(),
     deleteConversation: (...a: unknown[]) => { fake.deleteConversation(...a); return fake.deleteFail ? Promise.reject("busy") : Promise.resolve(); },
     deleteAllConversations: (...a: unknown[]) => { fake.deleteAllConversations(...a); return fake.deleteFail ? Promise.reject("delete_partial") : Promise.resolve(); },
-    imageData: (p: string) => {
+    imageData: (p: string, max?: number) => {
       fake.imageReads++;
+      fake.imageArgs.push([p, max]);
+      if (fake.imageFail) return Promise.reject(fake.imageFail);
       if (fake.imageGate) { const d = deferred<string>(); fake.imageGate.push(d); return d.promise; }
       return p.includes("missing") ? Promise.reject("bad_attachment") : Promise.resolve("data:" + p);
     },
@@ -129,6 +133,8 @@ beforeEach(() => {
   fake.imageGate = null;
   fake.imageReads = 0;
   fake.unsaved = false;
+  fake.imageArgs = [];
+  fake.imageFail = null;
   fake.quitApp.mockClear();
   fake.agentCatalog.mockClear();
   for (const f of [fake.sendPrompt, fake.listConversations, fake.loadConversation, fake.openConversation, fake.switchAgent, fake.deleteConversation, fake.deleteAllConversations, fake.cancelPrompt]) f.mockClear();
@@ -823,5 +829,40 @@ describe("fourth review", () => {
     enter();
     await settle();
     expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("a transcript shows small copies; the lightbox reads the original", async () => {
+    fake.userImages = ["/d/attachments/one.png"];
+    await launch();
+    await openRow();
+    expect(fake.imageArgs).toEqual([["/d/attachments/one.png", 480]]);
+    (document.querySelector(".imgbtn") as HTMLButtonElement).click();
+    await settle();
+    expect(fake.imageArgs.at(-1)).toEqual(["/d/attachments/one.png", undefined]);
+  });
+
+  it("an image that could not be read for now is read again next time", async () => {
+    fake.userImages = ["/d/attachments/one.png"];
+    fake.imageFail = "read_failed";
+    await launch();
+    await openRow();
+    btn("New chat").click();
+    await settle();
+    fake.imageFail = null;
+    await openRow();
+    expect(fake.imageReads).toBe(2);
+  });
+
+  it("reads still waiting for a chat that was left are dropped", async () => {
+    fake.userImages = Array.from({ length: 20 }, (_, i) => "/d/attachments/i" + i + ".png");
+    fake.imageGate = [];
+    await launch();
+    await openRow();
+    expect(fake.imageReads).toBe(4);
+    btn("New chat").click();
+    await settle();
+    for (const d of fake.imageGate) d.resolve("data:x");
+    await settle();
+    expect(fake.imageReads).toBe(4);
   });
 });

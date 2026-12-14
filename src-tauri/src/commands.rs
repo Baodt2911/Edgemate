@@ -676,15 +676,48 @@ pub async fn delete_all_conversations(app: AppHandle) -> Result<(), String> {
     }
 }
 
-/// A saved image of a conversation, as a data URL (only files Edgemate saved itself).
-#[tauri::command]
-pub fn image_data(app: AppHandle, path: String) -> Result<String, String> {
+/// A saved image as a data URL (only files Edgemate saved itself); with `max`, a copy at most
+/// `max` pixels wide and high (what the transcript shows; the original is read for the lightbox).
+/// Errors: "not_found" (the file is gone), "read_failed" (could not be read now: try again
+/// later), "bad_attachment" (not an image Edgemate saved).
+pub fn image_url(data_dir: &Path, path: &Path, max: Option<u32>) -> Result<String, String> {
+    use crate::attachments::{classify, sniff, Owned};
     use base64::Engine;
-    let data_dir = app.path().app_data_dir().map_err(|_| "bad_attachment".to_string())?;
-    let p = crate::attachments::validate(&[PathBuf::from(path)], &data_dir).map_err(String::from)?;
-    let bytes = std::fs::read(&p[0]).map_err(|_| "bad_attachment".to_string())?;
-    let mime = crate::attachments::sniff(&bytes).ok_or_else(|| "bad_attachment".to_string())?;
-    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)))
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let real = match classify(data_dir, path) {
+        Owned::Mine(r) => r,
+        Owned::Unknown => return Err("read_failed".into()),
+        Owned::Not => return Err(if std::fs::symlink_metadata(path).is_err_and(|e| gone(&e)) { "not_found" } else { "bad_attachment" }.into()),
+    };
+    let bytes = std::fs::read(&real).map_err(|e| if gone(&e) { "not_found" } else { "read_failed" }.to_string())?;
+    let bad = || "bad_attachment".to_string();
+    if bytes.len() > crate::attachments::MAX_BYTES {
+        return Err(bad());
+    }
+    let mime = sniff(&bytes).ok_or_else(bad)?;
+    let enc = |mime: &str, b: &[u8]| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b));
+    let Some(max) = max else { return Ok(enc(mime, &bytes)) };
+    let img = image::load_from_memory(&bytes).map_err(|_| bad())?;
+    if img.width() <= max && img.height() <= max {
+        return Ok(enc(mime, &bytes));
+    }
+    let small = img.thumbnail(max, max);
+    let mut out = std::io::Cursor::new(Vec::new());
+    if small.color().has_alpha() {
+        small.write_to(&mut out, image::ImageFormat::Png).map_err(|_| bad())?;
+        Ok(enc("image/png", out.get_ref()))
+    } else {
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&small.to_rgb8()).map_err(|_| bad())?;
+        Ok(enc("image/jpeg", out.get_ref()))
+    }
+}
+
+/// A saved image of a conversation (see `image_url`), read off the main thread.
+#[tauri::command]
+pub async fn image_data(app: AppHandle, path: String, max: Option<u32>) -> Result<String, String> {
+    let data_dir = app.path().app_data_dir().map_err(|_| "read_failed".to_string())?;
+    let max = max.map(|m| m.clamp(32, 2048));
+    tauri::async_runtime::spawn_blocking(move || image_url(&data_dir, Path::new(&path), max)).await.map_err(|_| "read_failed".to_string())?
 }
 
 #[tauri::command]
@@ -1143,6 +1176,28 @@ mod tests {
         let _g = RequestGuard::open(r.clone(), Some(3), "c");
         assert!(!r.attach(3, 4));
         assert_eq!(r.stop(3, "other"), None);
+    }
+
+    #[test]
+    fn a_shown_image_is_a_small_copy_and_errors_say_what_they_are() {
+        use base64::Engine;
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let att = d.path().join("attachments");
+        std::fs::create_dir(&att).unwrap();
+        let img = att.join("3f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.png");
+        image::RgbaImage::from_pixel(2000, 1000, image::Rgba([200, 30, 30, 255])).save(&img).unwrap();
+        let full = image_url(d.path(), &img, None).unwrap();
+        let small = image_url(d.path(), &img, Some(320)).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(small.split_once(',').unwrap().1).unwrap();
+        let t = image::load_from_memory(&bytes).unwrap();
+        assert!(t.width() <= 320 && t.height() <= 320, "{}x{}", t.width(), t.height());
+        assert!(small.len() < full.len());
+        assert_eq!(image_url(d.path(), &att.join("6f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.png"), Some(320)), Err("not_found".to_string()));
+        std::fs::set_permissions(&img, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let r = image_url(d.path(), &img, Some(320));
+        std::fs::set_permissions(&img, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(r, Err("read_failed".to_string()), "worth trying again later");
     }
 
     #[test]

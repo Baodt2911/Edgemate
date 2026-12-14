@@ -198,6 +198,7 @@
     un.push(api.onConversationDeleted((id) => {
       convs = removeSummary(convs, id);
       imageUrls.clear();
+      thumbPaths.clear();
       imageBytes = 0;
       if (id === "*" || id === opening) { openSeq++; opening = null; }
       if (id === "*") saved.clear();
@@ -416,6 +417,7 @@
    *  as soon as it is read. */
   function loadImages(id: string) {
     const want = [...new Set(chat.messages.flatMap((m) => m.imagePaths ?? []))];
+    trimImages(); // another chat's images may go now
     const got = new Map<string, string>();
     const v = view;
     const apply = () => {
@@ -435,10 +437,11 @@
       });
     }
   }
-  /** At most four reads at once. */
-  function limited<T>(job: () => Promise<T>): Promise<T> {
-    return new Promise<T>((resolve) => {
+  /** At most four reads at once; a read no longer wanted when its turn comes is skipped (null). */
+  function limited<T>(job: () => Promise<T>, wanted: () => boolean): Promise<T | null> {
+    return new Promise<T | null>((resolve) => {
       const run = () => {
+        if (!wanted()) { resolve(null); imageQueue.shift()?.(); return; }
         imagesReading++;
         job().then(resolve).finally(() => {
           imagesReading--;
@@ -449,23 +452,31 @@
       else imageQueue.push(run);
     });
   }
-  /** One read per image at a time; "" when the file could not be read (only a missing file is
-   *  remembered as missing; another failure is tried again next time). */
+  /** Transcript images are small copies (the lightbox reads the original). */
+  const THUMB = 480;
+  /** Which file a shown small copy is (to read its original for the lightbox). */
+  const thumbPaths = new Map<string, string>();
+  /** One read per image at a time; "" when the file could not be read. A missing or foreign file
+   *  is remembered as such; a read that failed for now is tried again next time. */
   function imageUrl(p: string): Promise<string> {
     const have = imageUrls.get(p);
     if (have !== undefined) return Promise.resolve(have);
     let r = imageReads.get(p);
     if (!r) {
       const gen = imgGen;
-      r = limited(() =>
-        api.imageData(p).then(
-          (u) => ({ url: u ?? "", keep: true }),
-          (e) => ({ url: "", keep: String(e).includes("bad_attachment") }),
-        ),
-      ).then(({ url, keep }) => {
+      const wanted = () => chat.messages.some((m) => m.imagePaths?.includes(p));
+      r = limited(
+        () =>
+          api.imageData(p, THUMB).then(
+            (u) => ({ url: u ?? "", keep: true }),
+            (e) => ({ url: "", keep: /not_found|bad_attachment/.test(String(e)) }),
+          ),
+        wanted,
+      ).then((got) => {
         imageReads.delete(p);
-        if (keep && gen === imgGen) remember(p, url);
-        return url;
+        if (!got) return "";
+        if (got.keep && gen === imgGen) remember(p, got.url);
+        return got.url;
       });
       imageReads.set(p, r);
     }
@@ -473,16 +484,29 @@
   }
   function remember(p: string, url: string) {
     imageUrls.set(p, url);
+    if (url) thumbPaths.set(url, p);
     imageBytes += url.length;
+    trimImages();
+  }
+  /** Keep the cache within its bounds, never dropping an image of the chat on screen. */
+  function trimImages() {
     if (imageUrls.size <= IMAGE_CACHE && imageBytes <= IMAGE_BYTES) return;
     const shown = new Set(chat.messages.flatMap((m) => m.imagePaths ?? []));
     for (const [k, v] of imageUrls) {
       if (imageUrls.size <= IMAGE_CACHE && imageBytes <= IMAGE_BYTES) break;
       if (!shown.has(k)) {
         imageUrls.delete(k);
+        thumbPaths.delete(v);
         imageBytes -= v.length;
       }
     }
+  }
+  /** The lightbox shows the small copy at once and the original once it is read. */
+  function openLightbox(url: string, label: string) {
+    lightbox = { url, label };
+    const p = thumbPaths.get(url);
+    if (!p) return;
+    api.imageData(p).then((full) => { if (lightbox?.url === url) lightbox = { url: full, label }; }, () => {});
   }
   /** "Codex · GPT-6.2-Sol": who gave an answer (the model by its catalog name when known). */
   function answerLabel(m: (typeof chat.messages)[number]): string {
@@ -542,7 +566,7 @@
       // Nothing of it is lost: this send's own message is undone and its text and images go
       // back to its chat's draft, before whatever was typed there since.
       const e = String(err);
-      const why: MsgKey = e.includes("busy") ? "err_busy" : e.includes("slot_soon") ? "err_slot_soon" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : e.includes("history_failed") ? "err_history" : e.includes("storage_unavailable") ? "err_storage" : e.includes("catalog_unknown") || e.includes("skill_unknown") ? "catalogLoading" : e.includes("not_found") ? "err_gone" : e.includes("stopped") ? "stopped" : e.includes("use_switch") ? "err_use_switch" : "err_send";
+      const why: MsgKey | "stopped" = e.includes("busy") ? "err_busy" : e.includes("slot_soon") ? "err_slot_soon" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : e.includes("history_failed") ? "err_history" : e.includes("storage_unavailable") ? "err_storage" : e.includes("catalog_unknown") || e.includes("skill_unknown") ? "catalogLoading" : e.includes("not_found") ? "err_gone" : e.includes("stopped") ? "stopped" : e.includes("use_switch") ? "err_use_switch" : "err_send";
       if (e.includes("catalog_unknown") || e.includes("skill_unknown")) loadCatalog(ctx.agent);
       const unsaved = !saved.has(convId);
       if (chat.convId === convId) {
@@ -690,7 +714,7 @@
       <div class="empty"><img class="agico big" class:inv={meta.invert} src={meta.icon} alt="" /><div>{t("newChatWith", lang, { agent: agentName })}</div></div>
     {/if}
     {#each chat.messages as m, i (i)}
-      <Message role={m.role} text={m.text} agentName={answerLabel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} onimage={(url, label) => (lightbox = { url, label })} />
+      <Message role={m.role} text={m.text} agentName={answerLabel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} onimage={openLightbox} />
     {/each}
     {#if chat.error}
       <div class="err">
