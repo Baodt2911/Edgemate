@@ -16,6 +16,7 @@ const fake = {
   switchAgent: vi.fn(),
   switchResult: "ok" as "ok" | "busy",
   hideDock: vi.fn(),
+  setHotkey: vi.fn(),
   login: vi.fn(),
   cancelLogin: vi.fn(),
 };
@@ -27,6 +28,7 @@ vi.mock("$lib/api", async () => {
     onConfigUpdated: listen("config"),
     chooseDefaultFolder: () => Promise.resolve(null),
     setAutostart: () => Promise.resolve(config),
+    setHotkey: (...a: unknown[]) => { fake.setHotkey(...a); return Promise.resolve(config); },
     setLastAgent: (a: string) => { config = { ...config, last_agent: a }; return Promise.resolve(config); },
     setAgentChoice: () => Promise.resolve(config),
     hotkeyError: () => Promise.resolve(null),
@@ -100,7 +102,7 @@ beforeEach(() => {
   fake.providers = [];
   fake.catalogs = catalogs as typeof fake.catalogs;
   fake.switchResult = "ok";
-  fake.sendPrompt.mockClear(); fake.hideDock.mockClear(); fake.switchAgent.mockClear(); fake.login.mockClear(); fake.cancelLogin.mockClear();
+  fake.sendPrompt.mockClear(); fake.hideDock.mockClear(); fake.setHotkey.mockClear(); fake.switchAgent.mockClear(); fake.login.mockClear(); fake.cancelLogin.mockClear();
 });
 
 async function launch(agent = "codex", extra: Record<string, unknown> = {}) {
@@ -171,5 +173,81 @@ describe("settings panel in the dock", () => {
     handlers.config({ ...config, language: "vi" });
     await settle();
     expect(document.querySelector("textarea")!.getAttribute("placeholder")).toContain("Hỏi");
+  });
+});
+
+const key = (o: Record<string, unknown>) => {
+  const e = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...o });
+  document.body.dispatchEvent(e);
+  flushSync();
+  return e;
+};
+const CTRL_N = { code: "KeyN", key: "n", ctrlKey: true };
+const CTRL_SHIFT_M = { code: "KeyM", key: "M", ctrlKey: true, shiftKey: true };
+const typeAndSend = async () => {
+  type("hello");
+  (document.querySelector(".send") as HTMLButtonElement).click();
+  await settle();
+};
+
+describe("in-dock hotkeys", () => {
+  it("ctrl_n_opens_new_chat_when_focused", async () => {
+    await launch();
+    await typeAndSend();
+    expect(document.querySelectorAll(".msg, .me").length).toBeGreaterThan(0);
+    const e = key(CTRL_N);
+    expect(e.defaultPrevented).toBe(true);
+    expect(document.querySelector(".empty")).not.toBeNull();
+  });
+  it("ctrl_shift_m_opens_picker", async () => {
+    await launch();
+    key(CTRL_SHIFT_M);
+    expect(document.querySelector(".picker")).not.toBeNull();
+  });
+  it("model_key_ignored_while_running", async () => {
+    await launch();
+    await typeAndSend();
+    key(CTRL_SHIFT_M);
+    expect(document.querySelector(".picker")).toBeNull();
+  });
+  it("hotkeys_ignored_while_recording_or_settings_open", async () => {
+    await launch();
+    handlers.settings(undefined);
+    await settle();
+    key(CTRL_SHIFT_M);
+    expect(document.querySelector(".picker")).toBeNull();
+    byText(".stabs button", "Shortcuts")!.click();
+    flushSync();
+    (document.querySelector("button.hkfield") as HTMLButtonElement).click();
+    flushSync();
+    key({ code: "KeyK", key: "k", ctrlKey: true });
+    expect(fake.setHotkey).toHaveBeenCalledWith("toggle", "Ctrl+K");
+  });
+  it("escape_while_recording_does_not_close_settings", async () => {
+    await launch();
+    handlers.settings(undefined);
+    await settle();
+    byText(".stabs button", "Shortcuts")!.click();
+    flushSync();
+    (document.querySelector("button.hkfield") as HTMLButtonElement).click();
+    flushSync();
+    key({ code: "Escape", key: "Escape" });
+    expect(document.querySelector(".settings")).not.toBeNull();
+    expect(fake.hideDock).not.toHaveBeenCalled();
+    esc(); // not recording any more: Esc now closes the panel
+    expect(document.querySelector(".settings")).toBeNull();
+  });
+  it("dock_hidden_cancels_recording", async () => {
+    await launch();
+    handlers.settings(undefined);
+    await settle();
+    byText(".stabs button", "Shortcuts")!.click();
+    flushSync();
+    const f = () => document.querySelector("button.hkfield") as HTMLButtonElement;
+    f().click(); flushSync();
+    expect(f().textContent).toContain("Press");
+    handlers.hidden(undefined);
+    await settle();
+    expect(f().textContent).not.toContain("Press");
   });
 });

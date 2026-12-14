@@ -1,20 +1,23 @@
 <script lang="ts">
   import { t, type Lang, type MsgKey } from "$lib/i18n";
   import { AGENTS, agentMeta } from "$lib/agents";
+  import HotkeyField from "./HotkeyField.svelte";
   import * as api from "$lib/api";
   import type { AgentKind, AppConfig, ProviderStatus } from "$lib/api";
 
   /** The settings panel (over the chat). Every change is saved at once; the page shows the config Rust returns. */
-  let { lang, cfg, providers, bounds, glassAvailable, confirming = $bindable(null), onclose, onconfig, onprovider, onlogin, oncancel, ontoast }: {
+  let { lang, cfg, providers, bounds, glassAvailable, confirming = $bindable(null), resetTick = 0, onrecording, onclose, onconfig, onprovider, onlogin, oncancel, ontoast }: {
     lang: Lang; cfg: AppConfig; providers: ProviderStatus[];
     bounds: { min_width: number; max_width: number } | null; glassAvailable: boolean;
     /** The agent whose sign-out question is open (the dock's Esc closes it first). */
     confirming?: AgentKind | null;
+    /** Changes when the dock is hidden: a shortcut being recorded is cancelled. */
+    resetTick?: number; onrecording: (on: boolean) => void;
     onclose: () => void; onconfig: (c: AppConfig) => void; onprovider: (p: ProviderStatus) => void;
     onlogin: (a: AgentKind) => void; oncancel: (a: AgentKind) => void; ontoast: (msg: string) => void;
   } = $props();
 
-  let tab = $state<"general" | "provider">("general");
+  let tab = $state<"general" | "provider" | "shortcuts">("general");
   // What the controls show: the stored value, until the user changes it (then Rust's answer or the old value again).
   let autostart = $derived(cfg.autostart);
   let glass = $derived(cfg.glass_opacity);
@@ -46,6 +49,14 @@
       default: return t("provLoading", lang);
     }
   }
+  const HOTKEYS = [
+    { action: "toggle", label: "hkToggle", field: "hotkey_toggle", def: "Ctrl+Alt+A" },
+    { action: "new_chat", label: "hkNewChat", field: "hotkey_new_chat", def: "Ctrl+N" },
+    { action: "model", label: "hkModel", field: "hotkey_model", def: "Ctrl+Shift+M" },
+  ] as const;
+  /** Rust checks the key (and the system may refuse it); an error code comes back, the new config on success. */
+  const saveHotkey = (action: (typeof HOTKEYS)[number]["action"]) => (spec: string) =>
+    api.setHotkey(action, spec).then((c) => { onconfig(c); return null; }, (e) => String(e));
   async function copy(text: string) {
     try { await navigator.clipboard.writeText(text); ontoast(t("copied", lang)); } catch { failed("copyFailed"); }
   }
@@ -68,6 +79,7 @@
   <div class="stabs" role="tablist">
     <button type="button" role="tab" class:on={tab === "general"} aria-selected={tab === "general"} onclick={() => (tab = "general")}>{t("tabGeneral", lang)}</button>
     <button type="button" role="tab" class:on={tab === "provider"} aria-selected={tab === "provider"} onclick={() => (tab = "provider")}>{t("tabProvider", lang)}</button>
+    <button type="button" role="tab" class:on={tab === "shortcuts"} aria-selected={tab === "shortcuts"} onclick={() => (tab = "shortcuts")}>{t("tabShortcuts", lang)}</button>
   </div>
   <div class="sbody">
     {#if tab === "general"}
@@ -98,6 +110,10 @@
       <label class="srow"><span>{t("setAutostart", lang)}</span>
         <input type="checkbox" class="autostart" checked={autostart} onchange={(e) => toggleAutostart(e.currentTarget.checked)} />
       </label>
+    {:else if tab === "shortcuts"}
+      {#each HOTKEYS as h (h.action)}
+        <HotkeyField {lang} label={t(h.label, lang)} value={cfg[h.field]} defaultValue={h.def} {resetTick} {onrecording} onsave={saveHotkey(h.action)} />
+      {/each}
     {:else}
       {#each AGENTS as a (a.kind)}
         {@const p = statusOf(a.kind)}

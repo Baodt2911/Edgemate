@@ -15,6 +15,7 @@
   import Picker from "./Picker.svelte";
   import Settings from "./Settings.svelte";
   import { handleEscape } from "$lib/escChain";
+  import { matchesEvent } from "$lib/hotkeys";
   import ContextRing from "./ContextRing.svelte";
   import QuotaRing from "./QuotaRing.svelte";
   import QuotaBanner from "./QuotaBanner.svelte";
@@ -39,6 +40,10 @@
   const catKey = (a: api.AgentKind, dir: string | null) => a + "|" + (dir ?? "");
   let pickerOpen = $state(false);
   let settingsOpen = $state(false);
+  /** A shortcut is being recorded in the settings (in-dock hotkeys pause). */
+  let recording = $state(false);
+  /** Bumped when the dock hides: a recording in progress is cancelled. */
+  let hideTick = $state(0);
   /** The agent whose sign-out question is open in the settings panel. */
   let logoutAsk = $state<api.AgentKind | null>(null);
   let dragging = $state(false);
@@ -247,7 +252,7 @@
     // Kept until dismissed: the dock may first be opened from the tray long after startup.
     api.hotkeyError().then((m) => { if (m) hotkeyWarn = m; }).catch(() => {});
     un.push(api.onDockShown(onShown));
-    un.push(api.onDockHidden(() => (away = true)));
+    un.push(api.onDockHidden(() => { away = true; hideTick++; recording = false; }));
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(arrive));
     un.push(api.onCatalogUpdated(keepCatalog));
@@ -294,16 +299,24 @@
       if (!handleEscape(escLayers)) api.hideDock().catch((err) => showToast(String(err)));
     };
     window.addEventListener("keydown", esc);
+    // The dock's own shortcuts (only while it has the keyboard); never while recording one, in the panel or over the viewer.
+    const hot = (e: KeyboardEvent) => {
+      if (e.key === "Escape" || recording || settingsOpen || lightbox || !cfg) return;
+      if (matchesEvent(cfg.hotkey_new_chat, e)) { e.preventDefault(); newChat(); }
+      else if (matchesEvent(cfg.hotkey_model, e)) { e.preventDefault(); openPicker(); }
+    };
+    window.addEventListener("keydown", hot);
     // Clicking into the dock must give it the keyboard (the WM will not do it for a dock window).
     const grabFocus = () => { if (!document.hasFocus()) api.focusDock().catch(() => {}); };
     window.addEventListener("pointerdown", grabFocus, true);
-    return () => { ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
+    return () => { ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); un.forEach((p) => p.then((f) => f())); };
   });
 
   /** What Esc closes, in order: the first open one only; none open hides the dock.
    *  (Autocomplete and the image viewer take Esc themselves before it gets here.) */
   const escLayers: { open: () => boolean; close: () => void }[] = [
     { open: () => !!lightbox, close: () => (lightbox = null) },
+    { open: () => recording, close: () => (recording = false) },
     { open: () => logoutAsk !== null, close: () => (logoutAsk = null) },
     { open: () => quitBlocked !== null, close: () => (quitBlocked = null) },
     { open: () => ringOpen !== null, close: () => (ringOpen = null) },
@@ -858,7 +871,7 @@
     <History {lang} items={convs} current={chat.convId} query={histQuery} onquery={searchList} onopen={openConv} ondelete={removeConv} ondeleteall={removeAll} onmore={moreList} />
   {/if}
   {#if settingsOpen && cfg}
-    <Settings {lang} {cfg} {providers} bounds={null} glassAvailable={bg !== null} bind:confirming={logoutAsk} onclose={() => (settingsOpen = false)} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} />
+    <Settings {lang} {cfg} {providers} bounds={null} glassAvailable={bg !== null} bind:confirming={logoutAsk} resetTick={hideTick} onrecording={(on) => (recording = on)} onclose={() => (settingsOpen = false)} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} />
   {/if}
   <Lightbox url={lightbox?.url ?? null} label={lightbox?.label ?? ""} {lang} onclose={() => (lightbox = null)} />
 </div>

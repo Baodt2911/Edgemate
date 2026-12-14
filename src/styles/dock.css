@@ -217,3 +217,7 @@ button{font:inherit;color:inherit}
 .pcard .hintcmd{margin-top:4px}
 .pconfirm{margin-top:6px;font-size:12.5px}
 @media (prefers-reduced-motion: reduce){.stabs button{transition:none}}
+.hkctl{display:flex;align-items:center;gap:6px}
+.hkfield{min-width:104px;border:1px solid var(--edge);background:rgba(255,255,255,.08);color:var(--txt);border-radius:9px;padding:5px 10px;font:12.5px ui-monospace,monospace;cursor:pointer;transition:background .15s,border-color .15s}
+.hkfield:hover{background:var(--g3)}.hkfield.rec{border-color:var(--acc);background:rgba(79,143,247,.16);font-family:inherit}
+.hkerr{margin:-4px 0 6px;color:#ff9b9b;font-size:12px}

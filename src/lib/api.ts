@@ -34,6 +34,8 @@ export const onConfigUpdated = (f: (c: AppConfig) => void): Promise<UnlistenFn> 
 export const chooseDefaultFolder = () => invoke<AppConfig | null>("choose_default_folder");
 /** Rejects when the system refused; the setting is then unchanged. */
 export const setAutostart = (enabled: boolean) => invoke<AppConfig>("set_autostart", { enabled });
+/** `action`: "toggle" | "new_chat" | "model". Rejects with "invalid", "duplicate", "taken" (or "save"); nothing changes then. */
+export const setHotkey = (action: "toggle" | "new_chat" | "model", spec: string) => invoke<AppConfig>("set_hotkey", { action, spec });
 export const hideDock = () => invoke<void>("hide_dock");
 export const focusDock = () => invoke<void>("focus_dock");
 export const hotkeyError = () => invoke<string | null>("hotkey_error");

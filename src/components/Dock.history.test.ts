@@ -81,6 +81,7 @@ vi.mock("$lib/api", async () => {
     onConfigUpdated: listen("config"),
     chooseDefaultFolder: () => Promise.resolve(null),
     setAutostart: () => Promise.resolve(config),
+    setHotkey: () => Promise.resolve(config),
     onHotkeyError: listen("hotkey"),
     onFilesDropping: listen("dropping"),
     onDragState: listen("drag"),
