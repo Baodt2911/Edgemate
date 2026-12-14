@@ -50,6 +50,46 @@ pub fn import_file(data_dir: &Path, src: &Path) -> Result<(PathBuf, &'static str
     Ok((store(data_dir, &bytes, mime)?, mime))
 }
 
+/// An image from the clipboard (raw RGBA) as a file: PNG, or JPEG when the PNG is over the limit.
+pub fn encode_clipboard(width: u32, height: u32, rgba: &[u8]) -> Result<(Vec<u8>, &'static str), &'static str> {
+    let img = image::RgbaImage::from_raw(width, height, rgba.to_vec()).ok_or("unsupported")?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img.clone()).write_to(&mut png, image::ImageFormat::Png).map_err(|_| "unsupported")?;
+    if png.get_ref().len() <= MAX_BYTES {
+        return Ok((png.into_inner(), "image/png"));
+    }
+    let mut jpg = std::io::Cursor::new(Vec::new());
+    let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 85).encode_image(&rgb).map_err(|_| "unsupported")?;
+    if jpg.get_ref().len() <= MAX_BYTES {
+        Ok((jpg.into_inner(), "image/jpeg"))
+    } else {
+        Err("too_large")
+    }
+}
+
+/// Ctrl+V with an image: WebKitGTK does not hand clipboard images to the page, so Rust reads the
+/// system clipboard. None when it holds no image.
+#[tauri::command]
+pub async fn paste_image(app: tauri::AppHandle) -> Result<Option<Dropped>, String> {
+    use base64::Engine;
+    use tauri::Manager;
+    let dir = app.path().app_data_dir().map_err(|_| "write_failed".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(mut cb) = arboard::Clipboard::new() else { return Ok(None) };
+        let Ok(img) = cb.get_image() else { return Ok(None) };
+        let (bytes, mime) = match encode_clipboard(img.width as u32, img.height as u32, &img.bytes) {
+            Ok(x) => x,
+            Err(e) => return Ok(Some(Dropped { path: None, url: None, error: Some(e.into()) })),
+        };
+        let path = store(&dir, &bytes, mime).map_err(String::from)?;
+        let url = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
+        Ok(Some(Dropped { path: Some(path.display().to_string()), url: Some(url), error: None }))
+    })
+    .await
+    .map_err(|_| "write_failed".to_string())?
+}
+
 /// What the dock receives for each dropped file: the saved path and a data URL to show, or why not.
 #[derive(serde::Serialize, Clone, Debug)]
 pub struct Dropped {
@@ -186,6 +226,35 @@ mod tests {
         let big = d.path().join("big.png");
         std::fs::write(&big, vec![0u8; MAX_BYTES + 1]).unwrap();
         assert_eq!(import_file(d.path(), &big).err(), Some("too_large"));
+    }
+
+    #[test]
+    fn clipboard_image_becomes_a_png() {
+        let rgba: Vec<u8> = (0..4 * 4 * 4).map(|i| (i * 7) as u8).collect();
+        let (bytes, mime) = encode_clipboard(4, 4, &rgba).unwrap();
+        assert_eq!(mime, "image/png");
+        let back = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((back.width(), back.height()), (4, 4));
+    }
+
+    #[test]
+    fn a_huge_clipboard_image_falls_back_to_jpeg_or_is_refused() {
+        // Noise compresses badly: as PNG it is far over the limit.
+        let (w, h) = (2000u32, 1500u32);
+        let mut x: u32 = 1;
+        let rgba: Vec<u8> = (0..w * h * 4).map(|_| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x as u8 }).collect();
+        match encode_clipboard(w, h, &rgba) {
+            Ok((bytes, mime)) => {
+                assert_eq!(mime, "image/jpeg");
+                assert!(bytes.len() <= MAX_BYTES);
+            }
+            Err(e) => assert_eq!(e, "too_large"),
+        }
+    }
+
+    #[test]
+    fn bad_clipboard_data_is_refused() {
+        assert_eq!(encode_clipboard(10, 10, &[0u8; 3]).err(), Some("unsupported"));
     }
 
     #[test]

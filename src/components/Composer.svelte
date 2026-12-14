@@ -175,9 +175,17 @@
     }
   }
 
+  /** Images the page receives are used directly; WebKitGTK usually hands none over, so when the
+   *  clipboard holds no text Rust reads the image from the system clipboard. */
   function paste(e: ClipboardEvent) {
-    const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
-    if (files.length) { e.preventDefault(); addFiles(files); }
+    const dt = e.clipboardData;
+    const fromItems = [...(dt?.items ?? [])].filter((i) => i.kind === "file" && i.type.startsWith("image/")).map((i) => i.getAsFile()).filter((f): f is File => !!f);
+    const files = [...(dt?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+    const images = files.length ? files : fromItems;
+    if (images.length) { e.preventDefault(); addFiles(images); return; }
+    if (dt && dt.getData("text/plain")) return; // ordinary text paste
+    e.preventDefault();
+    api.pasteImage().then((r) => { if (r) addDropped([r]); }).catch(() => onerror("imageUnsupported"));
   }
   function drop(e: DragEvent) {
     const files = [...(e.dataTransfer?.files ?? [])];

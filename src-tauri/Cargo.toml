@@ -32,6 +32,7 @@ async-trait = "0.1"
 anyhow = "1"
 uuid = { version = "1", features = ["v4"] }
 ignore = "0.4"
+arboard = { version = "3", default-features = false, features = ["image-data"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-global-shortcut = "2"

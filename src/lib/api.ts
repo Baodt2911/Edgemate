@@ -42,6 +42,8 @@ export interface DroppedFile { path: string | null; url: string | null; error: s
 /** Image files dropped on the dock (already copied into the attachments folder). */
 export const onFilesDropped = (f: (files: DroppedFile[]) => void): Promise<UnlistenFn> => listen<DroppedFile[]>("files-dropped", (e) => f(e.payload));
 export const onDragState = (f: (over: boolean) => void): Promise<UnlistenFn> => listen<boolean>("drag-state", (e) => f(e.payload));
+/** Ctrl+V: the image on the system clipboard, saved (null when it holds no image). */
+export const pasteImage = () => invoke<DroppedFile | null>("paste_image");
 /** Save a pasted image (base64 without the data: prefix); returns its file path. */
 export const saveAttachment = (data: string, mime: string) => invoke<string>("save_attachment", { data, mime });
 /** Stop the turn `turnId` (from sendPrompt); null stops whatever turn the chat is running. */
