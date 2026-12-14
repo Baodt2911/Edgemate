@@ -1,0 +1,100 @@
+use edgemate_lib::agent::catalog::{fetch, CatalogStatus};
+use edgemate_lib::agent::launch::LaunchSpec;
+use edgemate_lib::config::AgentKind;
+use std::path::PathBuf;
+use std::time::Duration;
+
+fn fixture(name: &str) -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name).display().to_string()
+}
+
+fn spec(kind: AgentKind, envs: &[(&str, String)]) -> LaunchSpec {
+    let file = match kind {
+        AgentKind::Agy => "fake-acp-agent.mjs",
+        AgentKind::Codex => "fake-codex.mjs",
+        AgentKind::Claude => "fake-claude.mjs",
+    };
+    LaunchSpec { kind, program: "node".into(), args: vec![fixture(file)], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
+}
+
+const T: Duration = Duration::from_secs(10);
+
+#[tokio::test]
+async fn codex_catalog_lists_visible_models_with_efforts() {
+    let c = fetch(&spec(AgentKind::Codex, &[]), &std::env::temp_dir(), T).await;
+    assert_eq!(c.status, CatalogStatus::Ready);
+    let ids: Vec<_> = c.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["gpt-a", "gpt-b"]);
+    assert_eq!(c.models[0].name, "GPT-A");
+    assert_eq!(c.models[0].efforts, ["low", "max"]);
+    assert_eq!(c.models[0].default_effort.as_deref(), Some("low"));
+    assert!(c.models[0].images && !c.models[1].images);
+    assert!(c.models[1].is_default && !c.models[0].is_default);
+}
+
+#[tokio::test]
+async fn codex_catalog_lists_enabled_skills() {
+    let c = fetch(&spec(AgentKind::Codex, &[]), &std::env::temp_dir(), T).await;
+    let names: Vec<_> = c.skills.iter().map(|s| (s.name.as_str(), s.path.as_str())).collect();
+    assert_eq!(names, [("deploy", "/s/deploy/SKILL.md")]);
+    assert!(c.commands.is_empty());
+}
+
+#[tokio::test]
+async fn claude_catalog_reads_models_and_commands() {
+    let c = fetch(&spec(AgentKind::Claude, &[]), &std::env::temp_dir(), T).await;
+    assert_eq!(c.status, CatalogStatus::Ready);
+    let ids: Vec<_> = c.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["default", "sonnet"], "overflow models are hidden");
+    assert_eq!(c.models[0].name, "Default (recommended)");
+    assert!(c.models[0].is_default);
+    assert_eq!(c.models[1].efforts, ["low", "high"]);
+    assert_eq!(c.commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["review"]);
+}
+
+#[tokio::test]
+async fn agy_catalog_reads_config_options_and_commands() {
+    let c = fetch(&spec(AgentKind::Agy, &[]), &std::env::temp_dir(), T).await;
+    assert_eq!(c.status, CatalogStatus::Ready);
+    let ids: Vec<_> = c.models.iter().map(|m| (m.id.as_str(), m.name.as_str(), m.is_default)).collect();
+    assert_eq!(ids, [("gemini-4-neon", "Gemini 4 Neon", true), ("claude-opus-5-5", "Claude Opus 5.5", false)]);
+    assert_eq!(c.models[0].efforts, ["low", "high"]);
+    assert_eq!(c.models[0].default_effort.as_deref(), Some("high"));
+    assert!(c.models[0].images);
+    assert_eq!(c.commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["plan", "goal"]);
+}
+
+#[tokio::test]
+async fn signed_out_cli_is_reported() {
+    let c = fetch(&spec(AgentKind::Codex, &[("FAKE_SIGNED_OUT", "1".into())]), &std::env::temp_dir(), T).await;
+    assert_eq!(c.status, CatalogStatus::SignedOut);
+    let c = fetch(&spec(AgentKind::Claude, &[("FAKE_SIGNED_OUT", "1".into())]), &std::env::temp_dir(), T).await;
+    assert_eq!(c.status, CatalogStatus::SignedOut);
+}
+
+#[tokio::test]
+async fn missing_cli_is_not_found() {
+    let s = LaunchSpec { kind: AgentKind::Codex, program: "codex-does-not-exist".into(), args: vec![], envs: vec![] };
+    assert_eq!(fetch(&s, &std::env::temp_dir(), T).await.status, CatalogStatus::NotFound);
+}
+
+#[tokio::test]
+async fn hung_probe_times_out_and_is_killed() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    for kind in [AgentKind::Codex, AgentKind::Claude, AgentKind::Agy] {
+        std::fs::write(log.path(), "").unwrap();
+        let s = spec(kind, &[("FAKE_HANG_INIT", "1".into()), ("FAKE_LOG", log.path().display().to_string())]);
+        let c = fetch(&s, &std::env::temp_dir(), Duration::from_millis(500)).await;
+        assert_eq!(c.status, CatalogStatus::Failed, "{kind:?}");
+        let pid: u32 = std::fs::read_to_string(log.path()).unwrap().lines().find(|l| l.starts_with("pid:")).unwrap()[4..].trim().parse().unwrap();
+        let mut gone = false;
+        for _ in 0..40 {
+            if !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z ")) {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(gone, "{kind:?} probe {pid} still running");
+    }
+}

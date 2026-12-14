@@ -1,5 +1,7 @@
 //! Chat commands: prompts go to the SessionManager, events come back as `agent-event`.
 use crate::agent::manager::SessionManager;
+use crate::agent::catalog::{self, Catalog, CatalogStore};
+use crate::agent::launch::default_spec;
 use crate::agent::{Prompt, SkillRef};
 use crate::config::AgentKind;
 use crate::AppState;
@@ -8,6 +10,44 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 pub struct Agents(pub Arc<SessionManager>);
+pub struct Catalogs(pub Arc<CatalogStore>);
+
+/// Probe `agent`'s CLI in the background (one probe per agent at a time); emits `catalog-updated`.
+fn refresh(app: &AppHandle, agent: AgentKind) {
+    let store = app.state::<Catalogs>().0.clone();
+    if !store.begin(agent) {
+        return;
+    }
+    let cwd = app.state::<AppState>().config.lock().unwrap().default_cwd.clone();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let c = catalog::fetch(&default_spec(agent), &cwd, std::time::Duration::from_secs(20)).await;
+        store.put(c);
+        store.end(agent);
+        let _ = app.emit("catalog-updated", agent);
+    });
+}
+
+pub fn refresh_all_catalogs(app: &AppHandle) {
+    for a in [AgentKind::Agy, AgentKind::Codex, AgentKind::Claude] {
+        refresh(app, a);
+    }
+}
+
+/// The cached catalog (Loading at first); a stale or failed one is refreshed in the background.
+#[tauri::command]
+pub fn agent_catalog(app: AppHandle, catalogs: State<Catalogs>, agent: AgentKind) -> Catalog {
+    let (c, due) = catalogs.0.get(agent);
+    if due {
+        refresh(&app, agent);
+    }
+    c
+}
+
+#[tauri::command]
+pub fn refresh_catalog(app: AppHandle, agent: AgentKind) {
+    refresh(&app, agent);
+}
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]

@@ -58,6 +58,8 @@ pub fn run() {
             commands::start_reaper(mgr.clone());
             commands::quit_on_signal(app.handle());
             app.manage(commands::Agents(mgr));
+            app.manage(commands::Catalogs(std::sync::Arc::new(agent::catalog::CatalogStore::new(config_dir(app.handle()), agent::catalog::now_secs))));
+            commands::refresh_all_catalogs(app.handle());
             Ok(())
         })
         .on_window_event(|win, ev| {
@@ -67,7 +69,7 @@ pub fn run() {
                 shell::hide(win.app_handle());
             }
         })
-        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::close_conversation, commands::pick_folder, commands::quit_app])
+        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::close_conversation, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, commands::quit_app])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

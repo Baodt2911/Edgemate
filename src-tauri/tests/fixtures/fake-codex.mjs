@@ -74,6 +74,20 @@ rl.on("line", (line) => {
       if (env.FAKE_IGNORE_INTERRUPT === "1") return;
       out({ id: m.id, result: {} });
       return completeTurn("interrupted");
+    case "model/list":
+      return out({ id: m.id, result: { nextCursor: null, data: [
+        { id: "gpt-a", displayName: "GPT-A", hidden: false, isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: "low", description: "" }, { reasoningEffort: "max", description: "" }], defaultReasoningEffort: "low", inputModalities: ["text", "image"] },
+        { id: "gpt-b", displayName: "GPT-B", hidden: false, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "" }], defaultReasoningEffort: "medium", inputModalities: ["text"] },
+        { id: "gpt-hidden", displayName: "Hidden", hidden: true, isDefault: false, supportedReasoningEfforts: [], defaultReasoningEffort: "low", inputModalities: ["text"] },
+      ] } });
+    case "skills/list":
+      log("skills-cwds:" + JSON.stringify(m.params.cwds));
+      return out({ id: m.id, result: { data: [{ cwd: m.params.cwds[0], skills: [
+        { name: "deploy", description: "Ship it", path: "/s/deploy/SKILL.md", scope: "user", enabled: true, pluginId: null },
+        { name: "off", description: "Disabled", path: "/s/off/SKILL.md", scope: "user", enabled: false, pluginId: null },
+      ] }] } });
+    case "account/read":
+      return out({ id: m.id, result: env.FAKE_SIGNED_OUT === "1" ? { account: null, requiresOpenaiAuth: true } : { account: { type: "chatgpt" }, requiresOpenaiAuth: true } });
     default:
       return out({ id: m.id, error: { code: -32601, message: "unknown method" } });
   }

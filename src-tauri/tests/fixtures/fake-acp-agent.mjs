@@ -23,7 +23,10 @@ rl.on("line", (line) => {
     return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: env.FAKE_NO_IMAGE !== "1" } }, authMethods: [] } });
   }
   if (m.method === "session/new") {
-    send({ id: m.id, result: { sessionId: "s1" } });
+    send({ id: m.id, result: { sessionId: "s1", configOptions: [
+      { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }, { value: "claude-opus-5-5", name: "Claude Opus 5.5" }] },
+      { id: "thought_level", name: "Thinking Level", category: "thought_level", type: "select", currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
+    ] } });
     return update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "plan", description: "Plan first" }, { name: "goal", description: "Run until done" }] });
   }
   if (m.method === "session/set_config_option") {
