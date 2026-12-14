@@ -5,6 +5,7 @@ pub mod config;
 pub mod files;
 pub mod dock;
 pub mod glass;
+pub mod handoff;
 pub mod history;
 pub mod shell;
 
