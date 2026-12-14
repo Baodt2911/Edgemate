@@ -25,6 +25,13 @@ pub enum AgentKind {
     Claude,
 }
 
+/// The model and thinking level last chosen for an agent.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub model: String,
+    pub effort: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct AppConfig {
@@ -33,6 +40,9 @@ pub struct AppConfig {
     pub language: Language,
     pub default_agent: AgentKind,
     pub default_cwd: PathBuf,
+    /// The agent used last; the dock opens with it.
+    pub last_agent: AgentKind,
+    pub choices: std::collections::HashMap<AgentKind, Choice>,
 }
 
 impl Default for AppConfig {
@@ -45,6 +55,8 @@ impl Default for AppConfig {
             language: Language::System,
             default_agent: AgentKind::Agy,
             default_cwd: home.join(".edgemate").join("work"),
+            last_agent: AgentKind::Agy,
+            choices: Default::default(),
         }
     }
 }
@@ -81,6 +93,28 @@ mod tests {
         assert_eq!(c.language, Language::System);
         assert_eq!(c.default_agent, AgentKind::Agy);
         assert!(c.default_cwd.ends_with(".edgemate/work"));
+    }
+
+    #[test]
+    fn old_config_files_still_load() {
+        let d = tempfile::tempdir().unwrap();
+        let plan1 = r#"{"hotkey_toggle":"Ctrl+Alt+A","dock_width":420,"language":"vi","default_agent":"agy","default_cwd":"/tmp/w"}"#;
+        std::fs::write(d.path().join("config.json"), plan1).unwrap();
+        let c = load(d.path());
+        assert_eq!(c.language, Language::Vi);
+        assert_eq!(c.last_agent, AgentKind::Agy);
+        assert!(c.choices.is_empty());
+    }
+
+    #[test]
+    fn choices_roundtrip_per_agent() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = AppConfig::default();
+        c.last_agent = AgentKind::Codex;
+        c.choices.insert(AgentKind::Codex, Choice { model: "gpt-a".into(), effort: Some("max".into()) });
+        c.choices.insert(AgentKind::Claude, Choice { model: "sonnet".into(), effort: None });
+        save(d.path(), &c).unwrap();
+        assert_eq!(load(d.path()), c);
     }
 
     #[test]

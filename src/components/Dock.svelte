@@ -11,15 +11,22 @@
   import * as api from "$lib/api";
   import { createGlass } from "$lib/glass";
   import { whenSubscribed } from "$lib/ready";
+  import Picker from "./Picker.svelte";
+  import { agentMeta } from "$lib/agents";
+  import { canSwitchAgent, chipLabel, imagesAllowed, resolveChoice, effortsFor, type Choice } from "$lib/picker";
+  import { skillRefs } from "$lib/autocomplete";
 
   let lang = $state<Lang>(detectLanguage(navigator.language));
   let cfg = $state<api.AppConfig | null>(null);
   let bg = $state<string | null>(null);
   let toast = $state<string | null>(null);
   let lightbox = $state<{ url: string; label: string } | null>(null);
-  let catalog = $state<api.Catalog | null>(null);
+  let catalogs = $state<Record<api.AgentKind, api.Catalog | null>>({ agy: null, codex: null, claude: null });
   let pickerOpen = $state(false);
-  const loadCatalog = () => api.agentCatalog("agy").then((c) => (catalog = c)).catch(() => {});
+  let agent = $state<api.AgentKind>("agy");
+  const loadCatalog = (a: api.AgentKind) => api.agentCatalog(a).then((c) => (catalogs[a] = c)).catch(() => {});
+  const catalog = $derived(catalogs[agent]);
+  const choice = $derived<Choice | null>(resolveChoice(catalog, cfg?.choices?.[agent] ?? null));
   let menuOpen = $state(false);
   let hotkeyWarn = $state<string | null>(null);
   let folder = $state<string | null>(null);
@@ -33,8 +40,8 @@
   let away = $state(true);
   let chatEl: HTMLDivElement;
 
-  // Plan 1 runs only agy; other agents arrive with plan 2.
-  const agentName = "Antigravity";
+  const meta = $derived(agentMeta(agent));
+  const agentName = $derived(meta.name);
   const folderLabel = $derived(folder ? folder.split("/").filter(Boolean).pop() ?? folder : t("folderDefault", lang));
 
   // Apply streamed events at most once per animation frame (long answers stay smooth).
@@ -62,21 +69,22 @@
 
   onMount(() => {
     const un: Promise<() => void>[] = [];
-    api.getConfig().then((c) => { cfg = c; if (c.language !== "system") lang = c.language; }).catch(() => {});
+    api.getConfig().then((c) => { cfg = c; agent = c.last_agent ?? "agy"; if (c.language !== "system") lang = c.language; }).catch(() => {});
     // Kept until dismissed: the dock may first be opened from the tray long after startup.
     api.hotkeyError().then((m) => { if (m) hotkeyWarn = m; }).catch(() => {});
     un.push(api.onDockShown(onShown));
     un.push(api.onDockHidden(() => (away = true)));
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(enqueue));
-    un.push(api.onCatalogUpdated((a) => { if (a === "agy") loadCatalog(); }));
-    loadCatalog();
+    un.push(api.onCatalogUpdated((a) => loadCatalog(a)));
+    for (const a of ["agy", "codex", "claude"] as const) loadCatalog(a);
     un.push(api.onOpenSettings(() => openSettings()));
     un.push(api.onHotkeyError((m) => (hotkeyWarn = m)));
     whenSubscribed(un, api.dockVisible, onShown).finally(() => (ready = true));
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (menuOpen) { menuOpen = false; return; }
+      if (pickerOpen) { pickerOpen = false; return; }
       api.hideDock().catch((err) => showToast(String(err)));
     };
     window.addEventListener("keydown", esc);
@@ -97,10 +105,16 @@
   }
   function send(text: string, atts: Att[] = []) {
     if (!ready) { composer?.setDraft(text, atts); return; }
+    if (atts.length && !imagesAllowed(catalog, choice)) {
+      composer?.setDraft(text, atts);
+      showToast(t("notice_images_unsupported", lang), 4000);
+      return;
+    }
     chat = userMessage(chat, text, atts.map((a) => a.url));
     const convId = chat.convId;
     turnId = null;
-    api.sendPrompt(convId, "agy", text, folder, { images: imagesInOrder(atts) }).then((id) => { if (chat.convId === convId) turnId = id; }).catch((err) => {
+    const skills = agent === "codex" ? skillRefs(text, catalog?.skills ?? []) : [];
+    api.sendPrompt(convId, agent, text, folder, { images: imagesInOrder(atts), skills, model: choice?.model ?? null, effort: choice?.effort ?? null }).then((id) => { if (chat.convId === convId) turnId = id; }).catch((err) => {
       if (chat.convId !== convId) return;
       if (String(err).includes("busy")) {
         chat = revertLastTurn(chat);
@@ -110,6 +124,33 @@
         enqueue({ type: "error", conv_id: convId, code: "start_failed" });
       }
     });
+  }
+  function saveConfig(next: api.AppConfig) {
+    cfg = next;
+    api.setConfig(next).catch(() => {});
+  }
+  function saveChoice(c: Choice) {
+    if (!cfg) return;
+    saveConfig({ ...cfg, choices: { ...cfg.choices, [agent]: c } });
+  }
+  /** Another agent always means a new chat; what was typed (and its images) stays in the composer. */
+  function pickAgent(k: api.AgentKind) {
+    if (k === agent) return;
+    if (!canSwitchAgent(chat)) { showToast(t("newChatBlocked", lang), 3000); return; }
+    newChat();
+    agent = k;
+    if (cfg) saveConfig({ ...cfg, last_agent: k });
+  }
+  function pickModel(id: string) {
+    const efforts = effortsFor(catalog, id);
+    const keep = choice?.effort && efforts.includes(choice.effort) ? choice.effort : null;
+    const def = catalog?.models.find((m) => m.id === id)?.default_effort ?? null;
+    saveChoice({ model: id, effort: keep ?? (def && efforts.includes(def) ? def : null) });
+    pickerOpen = false;
+    composer?.focus();
+  }
+  function pickEffort(e: string) {
+    if (choice) saveChoice({ model: choice.model, effort: e });
   }
   /** Edgemate's own / commands. */
   function local(cmd: string) {
@@ -155,7 +196,7 @@
   {:else if toast}<div class="toast">{toast}</div>{/if}
   <div class="chat" bind:this={chatEl}>
     {#if chat.messages.length === 0}
-      <div class="empty">{t("newChatWith", lang, { agent: agentName })}</div>
+      <div class="empty"><img class="agico big" src={meta.icon} alt="" /><div>{t("newChatWith", lang, { agent: agentName })}</div></div>
     {/if}
     {#each chat.messages as m, i (i)}
       <Message role={m.role} text={m.text} {agentName} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} onimage={(url, label) => (lightbox = { url, label })} />
@@ -170,6 +211,11 @@
       </div>
     {/if}
   </div>
-  <Composer bind:this={composer} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} commands={catalog?.commands ?? []} skills={null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
+  <Composer bind:this={composer} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen = !pickerOpen)} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
+  {#if pickerOpen}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="pickback" onclick={() => (pickerOpen = false)}></div>
+    <Picker {lang} {agent} {catalogs} {choice} onagent={pickAgent} onmodel={pickModel} oneffort={pickEffort} />
+  {/if}
   <Lightbox url={lightbox?.url ?? null} label={lightbox?.label ?? ""} {lang} onclose={() => (lightbox = null)} />
 </div>

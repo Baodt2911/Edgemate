@@ -8,6 +8,8 @@ export interface AppConfig {
   language: "system" | "vi" | "en";
   default_agent: AgentKind;
   default_cwd: string;
+  last_agent: AgentKind;
+  choices: Partial<Record<AgentKind, { model: string; effort: string | null }>>;
 }
 
 export const getConfig = () => invoke<AppConfig>("get_config");

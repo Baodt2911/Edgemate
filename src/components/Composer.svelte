@@ -7,8 +7,8 @@
   import { accept, edgemateCommands, rank, trigger, type Trigger } from "$lib/autocomplete";
   import Suggest, { type SuggestItem } from "./Suggest.svelte";
 
-  let { lang, agentName, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal }: {
-    lang: Lang; agentName: string; folderLabel: string; folderLocked?: boolean; running?: boolean;
+  let { lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal }: {
+    lang: Lang; agentName: string; chip?: string; chipLocked?: boolean; onchip?: () => void; folderLabel: string; folderLocked?: boolean; running?: boolean;
     /** The agent's `/` commands; `skills` is null for agents without `$` (all but Codex). */
     commands?: api.CommandInfo[]; skills?: api.SkillInfo[] | null; cwd?: string;
     onsend: (text: string, atts: Att[]) => void; onstop: () => void; onfolder: () => void;
@@ -204,7 +204,7 @@
   {/if}
   <textarea bind:this={ta} bind:value={text} rows="2" placeholder={t("askPlaceholderImages", lang)} onkeydown={key} onpaste={paste} oninput={input} onclick={updateAc} onblur={() => setTimeout(closeAc, 120)}></textarea>
   <div class="crow">
-    <button class="chipbtn" type="button" disabled>{agentName}</button>
+    <button class="chipbtn" type="button" title={t("chipTitle", lang)} disabled={chipLocked} onclick={(e) => { e.stopPropagation(); onchip(); }}>{chip || agentName} <span class="m">▾</span></button>
     <button class="chipbtn" type="button" title={folderLocked ? t("folderLocked", lang) : t("chooseFolder", lang)} disabled={folderLocked} onclick={onfolder}>📁 {folderLabel}</button>
     {#if running}
       <button class="send" type="button" aria-label={t("stop", lang)} onclick={onstop}>

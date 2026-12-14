@@ -78,9 +78,29 @@ button{font:inherit;color:inherit}
 
 /* / $ @ suggestions (mockup v7 #ac) */
 @keyframes up{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
-.ac{position:absolute;left:0;right:0;bottom:calc(100% + 8px);border-radius:16px;z-index:17;overflow:auto;max-height:calc(8 * 31px + 30px);background:rgba(20,23,28,.94);border:1px solid var(--edge);box-shadow:0 18px 50px rgba(0,0,0,.35);animation:up .14s ease}
+.ac{position:absolute;left:0;right:0;bottom:calc(100% + 8px);border-radius:16px;z-index:17;overflow:auto;max-height:calc(8 * 31px + 30px);background:rgba(20,23,28,.94);border:1px solid var(--edge, rgba(255,255,255,.12));box-shadow:0 18px 50px rgba(0,0,0,.35);animation:up .14s ease}
 .ach{font-size:12px;color:var(--mut);padding:9px 12px 4px}
 .aci{display:flex;align-items:baseline;gap:10px;padding:7px 12px;cursor:pointer;font-size:13px}
 .aci .k{font-family:ui-monospace,monospace;color:var(--txt);white-space:nowrap}
 .aci .d{color:var(--mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .aci.sel,.aci:hover{background:var(--g3, rgba(255,255,255,.08))}
+
+/* Agent · model · thinking level picker (mockup v7 #picker) */
+.pickback{position:fixed;inset:0;z-index:14}
+.picker{position:absolute;left:10px;right:10px;bottom:120px;border-radius:18px;z-index:15;overflow:hidden;background:rgba(20,23,28,.94);border:1px solid var(--edge, rgba(255,255,255,.12));box-shadow:0 18px 50px rgba(0,0,0,.35);animation:up .18s ease}
+.agents{display:flex;gap:4px;padding:8px;border-bottom:1px solid rgba(255,255,255,.09)}
+.ag{flex:1;display:flex;align-items:center;justify-content:center;gap:7px;border:0;background:transparent;border-radius:11px;padding:8px 6px;cursor:pointer;font-size:13px;color:var(--mut);transition:background .15s,color .15s}
+.ag:hover{background:var(--g2);color:var(--txt)}.ag.on{background:var(--g3);color:var(--txt);font-weight:600}
+.ag:disabled{opacity:.45;cursor:not-allowed}
+.agico{width:16px;height:16px;object-fit:contain;display:block}
+.agico.big{width:34px;height:34px;margin:0 auto 10px;opacity:.9}
+.models{max-height:250px;overflow:auto;padding:6px}
+.mo{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;cursor:pointer;transition:background .15s}
+.mo:hover,.mo:focus-visible{background:var(--g2);outline:none}.mo .n{font-size:13.5px}.mo .ck{margin-left:auto;color:var(--acc,#7aa2ff);opacity:0}.mo.on .ck{opacity:1}
+.eff{display:flex;align-items:center;gap:8px;padding:9px 12px 11px;border-top:1px solid rgba(255,255,255,.09);font-size:12.5px;color:var(--mut)}
+.seg{display:flex;flex-wrap:wrap;background:rgba(0,0,0,.25);border-radius:9px;padding:2px;margin-left:auto}
+.seg button{border:0;background:transparent;color:var(--mut);font-size:12px;padding:4px 8px;border-radius:7px;cursor:pointer;transition:background .15s,color .15s}
+.seg button:hover{color:var(--txt)}.seg button.on{background:var(--g3);color:var(--txt)}
+.pnote{font-size:12.5px;color:var(--mut);padding:12px}
+.pnote code{display:inline-block;margin-top:4px;padding:1px 6px;border-radius:6px;background:rgba(255,255,255,.08);color:var(--txt)}
+.chipbtn .m{color:var(--mut)}
