@@ -1,0 +1,239 @@
+use edgemate_lib::agent::codex::CodexBackend;
+use edgemate_lib::agent::acp::{SpawnOpts, StartError};
+use edgemate_lib::agent::launch::LaunchSpec;
+use edgemate_lib::agent::manager::{AgentBackend, SessionManager};
+use edgemate_lib::agent::{AgentEvent, ErrorCode, Prompt, SkillRef, ToolKind};
+use edgemate_lib::config::AgentKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+
+fn fixture() -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-codex.mjs").display().to_string()
+}
+
+fn spec(envs: &[(&str, String)]) -> LaunchSpec {
+    LaunchSpec { kind: AgentKind::Codex, program: "node".into(), args: vec![fixture()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
+}
+
+fn tmp() -> tempfile::NamedTempFile {
+    tempfile::NamedTempFile::new().unwrap()
+}
+
+fn logged(log: &Path) -> String {
+    std::fs::read_to_string(log).unwrap_or_default()
+}
+
+fn drain(rx: &mut mpsc::UnboundedReceiver<AgentEvent>) -> Vec<AgentEvent> {
+    let mut v = vec![];
+    while let Ok(e) = rx.try_recv() {
+        v.push(e);
+    }
+    v
+}
+
+fn running(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+}
+
+fn gone_soon(pid: u32) -> bool {
+    for _ in 0..40 {
+        if !running(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    false
+}
+
+async fn pid_from(log: &Path) -> u32 {
+    for _ in 0..100 {
+        if let Some(l) = logged(log).lines().find(|l| l.starts_with("pid:")) {
+            return l[4..].trim().parse().unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no pid logged");
+}
+
+async fn wait_for(log: &Path, prefix: &str) {
+    for _ in 0..100 {
+        if logged(log).lines().any(|l| l.starts_with(prefix)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{prefix} not logged");
+}
+
+async fn start(envs: &[(&str, String)], opts: SpawnOpts) -> CodexBackend {
+    let (_c, rx) = oneshot::channel();
+    std::mem::forget(_c);
+    CodexBackend::spawn(spec(envs), "c1".into(), std::env::temp_dir(), opts, rx).await.expect("spawn")
+}
+
+fn quick() -> SpawnOpts {
+    SpawnOpts { cancel_grace: Duration::from_millis(300), ..SpawnOpts::default() }
+}
+
+#[tokio::test]
+async fn streams_text_and_tools() {
+    let log = tmp();
+    let b = start(&[("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
+    assert_eq!(
+        drain(&mut rx),
+        vec![
+            AgentEvent::TextDelta { conv_id: "c1".into(), text: "Hello ".into() },
+            AgentEvent::TextDelta { conv_id: "c1".into(), text: "world".into() },
+            AgentEvent::Tool { conv_id: "c1".into(), kind: ToolKind::Command, title: "ls".into() },
+            AgentEvent::Tool { conv_id: "c1".into(), kind: ToolKind::FileEdit, title: "/tmp/notes.md".into() },
+            AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "end_turn".into() },
+        ]
+    );
+    let thread = logged(log.path()).lines().find(|l| l.starts_with("thread:")).unwrap().to_string();
+    assert!(thread.contains(r#""sandbox":"danger-full-access""#) && thread.contains(r#""approvalPolicy":"never""#), "{thread}");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn sends_images_and_skills_as_user_input() {
+    let log = tmp();
+    let b = start(&[("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let p = Prompt {
+        text: "look [Image #1] $s".into(),
+        images: vec![PathBuf::from("/tmp/a.png")],
+        skills: vec![SkillRef { name: "s".into(), path: "/p".into() }],
+        ..Default::default()
+    };
+    b.prompt(p, tx, Arc::new(AtomicBool::new(false))).await;
+    let turn = logged(log.path()).lines().find(|l| l.starts_with("turn:")).unwrap()[5..].to_string();
+    let v: serde_json::Value = serde_json::from_str(&turn).unwrap();
+    assert_eq!(
+        v["input"],
+        serde_json::json!([
+            {"type": "text", "text": "look [Image #1] $s", "text_elements": []},
+            {"type": "localImage", "path": "/tmp/a.png"},
+            {"type": "skill", "name": "s", "path": "/p"}
+        ])
+    );
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn passes_model_and_effort_per_turn() {
+    let log = tmp();
+    let b = start(&[("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let p = Prompt { text: "hi".into(), model: Some("gpt-x".into()), effort: Some("high".into()), ..Default::default() };
+    b.prompt(p, tx, Arc::new(AtomicBool::new(false))).await;
+    let turn = logged(log.path());
+    assert!(turn.contains(r#""model":"gpt-x""#) && turn.contains(r#""effort":"high""#), "{turn}");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_interrupts_the_turn() {
+    let log = tmp();
+    let b = Arc::new(start(&[("FAKE_HANG_TURN", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick()).await);
+    let flag = Arc::new(AtomicBool::new(false));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let t = tokio::spawn({
+        let (b, f) = (b.clone(), flag.clone());
+        async move { b.prompt(Prompt::text("hi"), tx, f).await }
+    });
+    wait_for(log.path(), "prompt").await;
+    flag.store(true, SeqCst);
+    b.cancel(flag).await;
+    t.await.unwrap();
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
+    assert!(logged(log.path()).contains("interrupt:tu-1"));
+    assert!(b.is_alive(), "a clean interrupt keeps the session");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_kills_a_codex_that_ignores_interrupt() {
+    let log = tmp();
+    let b = Arc::new(
+        start(&[("FAKE_HANG_TURN", "1".into()), ("FAKE_IGNORE_INTERRUPT", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick()).await,
+    );
+    let pid = pid_from(log.path()).await;
+    let flag = Arc::new(AtomicBool::new(false));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let t = tokio::spawn({
+        let (b, f) = (b.clone(), flag.clone());
+        async move { b.prompt(Prompt::text("hi"), tx, f).await }
+    });
+    wait_for(log.path(), "prompt").await;
+    flag.store(true, SeqCst);
+    let started = std::time::Instant::now();
+    b.cancel(flag).await;
+    t.await.unwrap();
+    assert!(started.elapsed() < Duration::from_millis(1300));
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
+    assert!(gone_soon(pid), "codex still running after the grace");
+    assert!(!b.is_alive());
+}
+
+#[tokio::test]
+async fn crash_mid_turn_is_crashed() {
+    let b = start(&[("FAKE_CRASH", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
+    let evs = drain(&mut rx);
+    assert_eq!(evs.first(), Some(&AgentEvent::TextDelta { conv_id: "c1".into(), text: "Hello ".into() }));
+    assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::Crashed, .. })), "{evs:?}");
+    assert!(!b.is_alive());
+}
+
+#[tokio::test]
+async fn unauthorized_turn_gets_login_hint() {
+    let m = SessionManager::new(move |_| spec(&[("FAKE_AUTH_ERR", "1".into())]));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    m.send("c1", AgentKind::Codex, std::env::temp_dir(), "hi".into(), tx).await;
+    let evs = drain(&mut rx);
+    assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::AuthRequired, hint: Some(h), .. }) if h == "codex login"), "{evs:?}");
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn approval_requests_are_accepted() {
+    let log = tmp();
+    let b = start(&[("FAKE_APPROVAL", "1".into()), ("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
+    assert!(logged(log.path()).contains(r#"approval:"accept""#), "{}", logged(log.path()));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn missing_codex_is_not_found() {
+    let m = SessionManager::new(|_| LaunchSpec { kind: AgentKind::Codex, program: "codex-does-not-exist".into(), args: vec![], envs: vec![] });
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    m.send("c1", AgentKind::Codex, std::env::temp_dir(), "hi".into(), tx).await;
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::Error { code: ErrorCode::NotFound, hint: Some(h), .. }) if h == "which codex"));
+}
+
+#[tokio::test]
+async fn hung_start_times_out_and_the_process_is_gone() {
+    let log = tmp();
+    let (_c, rx) = oneshot::channel();
+    let opts = SpawnOpts { start_timeout: Duration::from_millis(500), ..SpawnOpts::default() };
+    let r = CodexBackend::spawn(spec(&[("FAKE_HANG_INIT", "1".into()), ("FAKE_LOG", log.path().display().to_string())]), "c1".into(), std::env::temp_dir(), opts, rx).await;
+    assert_eq!(r.err(), Some(StartError::TimedOut));
+    assert!(gone_soon(pid_from(log.path()).await));
+}
+
+#[tokio::test]
+async fn shutdown_ends_the_process() {
+    let log = tmp();
+    let b = start(&[("FAKE_IGNORE_EOF", "1".into()), ("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
+    let pid = pid_from(log.path()).await;
+    b.shutdown().await;
+    assert!(gone_soon(pid));
+}

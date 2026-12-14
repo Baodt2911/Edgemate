@@ -1,5 +1,6 @@
 //! Agent layer: one backend per conversation, events streamed to the UI.
 pub mod acp;
+pub mod codex;
 pub mod jsonl;
 pub mod launch;
 pub mod manager;

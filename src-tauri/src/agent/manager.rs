@@ -2,6 +2,7 @@
 //! A conversation has at most one turn at a time; the turn slot is reserved before the
 //! command returns so Stop can always reach it.
 use super::acp::{AcpBackend, SpawnOpts, StartError};
+use super::codex::CodexBackend;
 use super::launch::LaunchSpec;
 use super::{error_event, AgentEvent, ErrorCode, EventTx, Prompt};
 use crate::config::AgentKind;
@@ -59,7 +60,8 @@ pub struct SessionManager {
 async fn backend_for(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, _first: &Prompt) -> Result<Arc<dyn AgentBackend>, StartError> {
     match spec.kind {
         AgentKind::Agy => Ok(Arc::new(AcpBackend::spawn(spec, conv_id, cwd, opts, cancel).await?)),
-        AgentKind::Codex | AgentKind::Claude => Err(StartError::Failed(ErrorCode::StartFailed)),
+        AgentKind::Codex => Ok(Arc::new(CodexBackend::spawn(spec, conv_id, cwd, opts, cancel).await?)),
+        AgentKind::Claude => Err(StartError::Failed(ErrorCode::StartFailed)),
     }
 }
 
