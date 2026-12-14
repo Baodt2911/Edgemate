@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod attachments;
+pub mod autostart;
 pub mod commands;
 pub mod config;
 pub mod context;
@@ -76,6 +77,8 @@ pub fn run() {
         .plugin(shell::nav_guard())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        // Rust-only: no webview permission is granted for it.
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .setup(|app| {
             let cfg = config::load(&config_dir(app.handle()));
             let _ = std::fs::create_dir_all(&cfg.default_cwd);
@@ -101,7 +104,13 @@ pub fn run() {
             let recorder = std::sync::Arc::new(recorder::Recorder::new(history.clone(), Default::default()));
             commands::start_flusher(app.handle().clone(), recorder.clone());
             app.manage(commands::Hist { history, recorder: recorder.clone(), degraded, files: Default::default(), requests: Default::default() });
-            app.manage(AppState { config: Mutex::new(cfg), picked: Mutex::new(Default::default()) });
+            app.manage(AppState { config: Mutex::new(cfg.clone()), picked: Mutex::new(Default::default()) });
+            // The OS may have been changed behind our back: the setting follows it. The tray follows the language.
+            let mut synced = cfg.clone();
+            if commands::sync_autostart(&mut synced, autostart::is_enabled(app.handle())) {
+                let _ = commit_config(app.handle(), |c| c.autostart = synced.autostart);
+            }
+            shell::follow_language(app.handle(), &cfg);
             // Catalog probes share the chats' process slots (and wait for one when every slot answers).
             // A Codex catalog probe also reads the account and limits (one process for all three).
             let quotas = std::sync::Arc::new(quota::QuotaStore::new(config_dir(app.handle())));
@@ -202,7 +211,7 @@ pub fn run() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![get_config, set_config, set_last_agent, set_agent_choice, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quota_state, commands::quota_states, commands::refresh_quota, commands::provider_status, commands::refresh_provider, commands::login, commands::cancel_login, commands::logout, commands::quit_app])
+        .invoke_handler(tauri::generate_handler![get_config, set_config, set_last_agent, set_agent_choice, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quota_state, commands::quota_states, commands::refresh_quota, commands::provider_status, commands::refresh_provider, commands::login, commands::cancel_login, commands::logout, commands::set_hotkey, commands::set_autostart, commands::choose_default_folder, commands::quit_app])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

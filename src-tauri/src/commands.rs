@@ -3,7 +3,8 @@ use crate::agent::manager::{Fallback, Reject, SessionManager, Start};
 use crate::agent::catalog::{Catalog, CatalogStore};
 use crate::agent::launch::default_spec;
 use crate::agent::{AgentEvent, Prompt, SkillRef};
-use crate::config::AgentKind;
+use crate::config::{AgentKind, AppConfig};
+use crate::shell::HotkeyError;
 use crate::history::{ConvChoice, ConvSummary, Conversation, History};
 use crate::recorder::{plan_send, Recorder};
 use crate::AppState;
@@ -989,6 +990,112 @@ pub async fn pick_folder(app: AppHandle) -> Option<String> {
     Some(p.display().to_string())
 }
 
+// ---- settings: hotkeys, autostart, default folder ----
+
+fn hotkey_of<'a>(cfg: &'a AppConfig, action: &str) -> Option<&'a str> {
+    match action {
+        "toggle" => Some(&cfg.hotkey_toggle),
+        "new_chat" => Some(&cfg.hotkey_new_chat),
+        "model" => Some(&cfg.hotkey_model),
+        _ => None,
+    }
+}
+
+/// `cur` with the hotkey of `action` set to `spec`, if that is allowed: a valid hotkey that no
+/// other action has (compared as keys, not as text). The toggle hotkey is a system one: `replace`
+/// swaps it (old, new) and may refuse it; it is called only for a change that passed every check.
+pub fn apply_hotkey(cur: &AppConfig, action: &str, spec: &str, replace: &mut dyn FnMut(&str, &str) -> Result<(), HotkeyError>) -> Result<AppConfig, HotkeyError> {
+    let own = hotkey_of(cur, action).ok_or(HotkeyError::Invalid)?;
+    let spec = spec.trim();
+    let sc = crate::shell::validate_hotkey(spec)?;
+    for other in ["toggle", "new_chat", "model"].into_iter().filter(|a| *a != action) {
+        if hotkey_of(cur, other).and_then(|o| crate::shell::parse_hotkey(o).ok()) == Some(sc) {
+            return Err(HotkeyError::Duplicate);
+        }
+    }
+    if action == "toggle" {
+        replace(own, spec)?;
+    }
+    let mut n = cur.clone();
+    let slot = match action {
+        "toggle" => &mut n.hotkey_toggle,
+        "new_chat" => &mut n.hotkey_new_chat,
+        _ => &mut n.hotkey_model,
+    };
+    *slot = spec.to_string();
+    Ok(n)
+}
+
+/// Set one hotkey ("toggle", "new_chat" or "model"). A refused one changes nothing.
+#[tauri::command]
+pub fn set_hotkey(app: AppHandle, action: String, spec: String) -> Result<AppConfig, HotkeyError> {
+    let cur = app.state::<AppState>().config.lock().unwrap().clone();
+    let new = apply_hotkey(&cur, &action, &spec, &mut |o, n| crate::shell::replace_global_hotkey(&app, o, n))?;
+    crate::commit_config(&app, |c| {
+        c.hotkey_toggle = new.hotkey_toggle.clone();
+        c.hotkey_new_chat = new.hotkey_new_chat.clone();
+        c.hotkey_model = new.hotkey_model.clone();
+    })
+    .map_err(|_| {
+        // Not saved: the system hotkey goes back to what the file still says.
+        if action == "toggle" {
+            let _ = crate::shell::replace_global_hotkey(&app, &new.hotkey_toggle, &cur.hotkey_toggle);
+        }
+        HotkeyError::Save
+    })
+}
+
+/// `cur` with autostart set to `enabled` once the OS did it; an OS failure is returned as it is.
+pub fn apply_autostart(cur: &AppConfig, enabled: bool, os: impl FnOnce(bool) -> Result<(), String>) -> Result<AppConfig, String> {
+    os(enabled)?;
+    Ok(AppConfig { autostart: enabled, ..cur.clone() })
+}
+
+/// Make the config say what the OS says (the user may have changed it elsewhere). True when the
+/// config changed. `None`: the OS could not say, nothing changes.
+pub fn sync_autostart(cfg: &mut AppConfig, os: Option<bool>) -> bool {
+    match os {
+        Some(v) if v != cfg.autostart => {
+            cfg.autostart = v;
+            true
+        }
+        _ => false,
+    }
+}
+
+#[tauri::command]
+pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<AppConfig, String> {
+    let cur = app.state::<AppState>().config.lock().unwrap().clone();
+    apply_autostart(&cur, enabled, |e| crate::autostart::apply(&app, e))?;
+    crate::commit_config(&app, |c| c.autostart = enabled)
+}
+
+/// What the folder dialog gave: nothing (cancelled), or an absolute folder that now exists.
+pub async fn choose_folder_with(pick: impl std::future::Future<Output = Option<PathBuf>>) -> Result<Option<PathBuf>, String> {
+    let Some(p) = pick.await else { return Ok(None) };
+    if !p.is_absolute() {
+        return Err("not an absolute path".into());
+    }
+    std::fs::create_dir_all(&p).map_err(|e| e.to_string())?;
+    Ok(Some(p))
+}
+
+/// Pick the folder new chats start in. The dialog does not block the app; cancelling gives None.
+#[tauri::command]
+pub async fn choose_default_folder(app: AppHandle) -> Result<Option<AppConfig>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().pick_folder(move |p| {
+        let _ = tx.send(p.and_then(|f| f.into_path().ok()));
+    });
+    let Some(dir) = choose_folder_with(async { rx.await.ok().flatten() }).await? else { return Ok(None) };
+    let cfg = crate::commit_config(&app, |c| c.default_cwd = dir.clone())?;
+    app.state::<AppState>().picked.lock().unwrap().insert(dir);
+    // Models, commands and skills depend on the folder.
+    refresh_all_catalogs(&app);
+    Ok(Some(cfg))
+}
+
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Try the unsaved history writes again a few times (`saved` gets the list entry of each chat
@@ -1646,5 +1753,98 @@ mod tests {
         assert_eq!(s.raw(AgentKind::Codex).unwrap().windows.len(), 1, "stored");
         assert!(!s.due(AgentKind::Codex, 1030, false), "the read is noted");
         mgr.shutdown_all().await;
+    }
+
+    // ---- settings: hotkeys, autostart, default folder ----
+
+    #[test]
+    fn set_hotkey_duplicate_is_refused_and_not_saved() {
+        let cur = AppConfig::default();
+        let calls = std::cell::Cell::new(0);
+        let mut replace = |_: &str, _: &str| {
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        // Another action's hotkey, in any case or spacing; and the global one.
+        assert_eq!(apply_hotkey(&cur, "new_chat", "ctrl+shift+m", &mut replace), Err(HotkeyError::Duplicate));
+        assert_eq!(apply_hotkey(&cur, "model", "Ctrl+N", &mut replace), Err(HotkeyError::Duplicate));
+        assert_eq!(apply_hotkey(&cur, "new_chat", "Ctrl+Alt+A", &mut replace), Err(HotkeyError::Duplicate));
+        assert_eq!(apply_hotkey(&cur, "toggle", "Ctrl+N", &mut replace), Err(HotkeyError::Duplicate));
+        assert_eq!(calls.get(), 0, "the system hotkey is not touched for a refused change");
+        // Its own current value is not a duplicate; a free one is saved in its field only.
+        assert_eq!(apply_hotkey(&cur, "new_chat", "Ctrl+N", &mut replace).unwrap(), cur);
+        let n = apply_hotkey(&cur, "new_chat", "Ctrl+K", &mut replace).unwrap();
+        assert_eq!((n.hotkey_new_chat.as_str(), n.hotkey_model.as_str(), n.hotkey_toggle.as_str()), ("Ctrl+K", "Ctrl+Shift+M", "Ctrl+Alt+A"));
+        assert_eq!(calls.get(), 0, "only the toggle hotkey is a system one");
+    }
+
+    #[test]
+    fn set_hotkey_unknown_action_is_invalid() {
+        let cur = AppConfig::default();
+        assert_eq!(apply_hotkey(&cur, "quit", "Ctrl+Q", &mut |_, _| Ok(())), Err(HotkeyError::Invalid));
+        assert_eq!(apply_hotkey(&cur, "", "Ctrl+Q", &mut |_, _| Ok(())), Err(HotkeyError::Invalid));
+        assert_eq!(apply_hotkey(&cur, "model", "N", &mut |_, _| Ok(())), Err(HotkeyError::Invalid), "a plain letter");
+    }
+
+    #[test]
+    fn set_hotkey_toggle_goes_through_the_system_replace() {
+        let cur = AppConfig::default();
+        let seen = std::cell::RefCell::new(vec![]);
+        let n = apply_hotkey(&cur, "toggle", " Ctrl+Alt+B ", &mut |o, n| {
+            seen.borrow_mut().push((o.to_string(), n.to_string()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(n.hotkey_toggle, "Ctrl+Alt+B", "trimmed");
+        assert_eq!(*seen.borrow(), [("Ctrl+Alt+A".to_string(), "Ctrl+Alt+B".to_string())]);
+        // The system refuses: nothing changes.
+        assert_eq!(apply_hotkey(&cur, "toggle", "Ctrl+Alt+B", &mut |_, _| Err(HotkeyError::Taken)), Err(HotkeyError::Taken));
+    }
+
+    #[test]
+    fn set_autostart_failure_leaves_config_unchanged() {
+        let cur = AppConfig::default();
+        assert!(!cur.autostart);
+        assert_eq!(apply_autostart(&cur, true, |_| Err("no permission".into())), Err("no permission".to_string()));
+        assert!(!cur.autostart);
+        let on = apply_autostart(&cur, true, |e| {
+            assert!(e);
+            Ok(())
+        })
+        .unwrap();
+        assert!(on.autostart);
+        assert_eq!(AppConfig { autostart: false, ..on }, cur, "nothing else changed");
+    }
+
+    #[test]
+    fn autostart_state_syncs_from_os_at_start() {
+        let mut c = AppConfig::default();
+        assert!(sync_autostart(&mut c, Some(true)), "the OS says on: the config follows");
+        assert!(c.autostart);
+        assert!(!sync_autostart(&mut c, Some(true)), "no change, nothing to save");
+        assert!(sync_autostart(&mut c, Some(false)));
+        assert!(!c.autostart);
+        c.autostart = true;
+        assert!(!sync_autostart(&mut c, None), "the OS cannot say: the config is kept");
+        assert!(c.autostart);
+    }
+
+    #[tokio::test]
+    async fn choose_default_folder_cancel_returns_none() {
+        assert_eq!(choose_folder_with(async { None }).await, Ok(None));
+    }
+
+    #[tokio::test]
+    async fn choose_default_folder_creates_a_missing_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a/b/work");
+        assert_eq!(choose_folder_with(async { Some(p.clone()) }).await, Ok(Some(p.clone())));
+        assert!(p.is_dir());
+        // A folder that cannot be made is an error, not a silent success.
+        let file = d.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        assert!(choose_folder_with(async { Some(file.join("sub")) }).await.is_err());
+        // A relative path is not a place Edgemate can trust.
+        assert!(choose_folder_with(async { Some(PathBuf::from("relative/dir")) }).await.is_err());
     }
 }

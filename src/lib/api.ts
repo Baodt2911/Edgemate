@@ -86,8 +86,9 @@ export const onWallpaperChanged = (f: () => void): Promise<UnlistenFn> => listen
 export const onDockHidden = (f: () => void): Promise<UnlistenFn> => listen("dock-hidden", () => f());
 export const onDockShown = (f: () => void): Promise<UnlistenFn> => listen("dock-shown", () => f());
 export const onOpenSettings = (f: () => void): Promise<UnlistenFn> => listen("open-settings", () => f());
-export const onHotkeyError = (f: (message: string) => void): Promise<UnlistenFn> =>
-  listen<{ message: string }>("hotkey-error", (e) => f(e.payload.message));
+// `null` means the problem is gone (a new hotkey was registered).
+export const onHotkeyError = (f: (message: string | null) => void): Promise<UnlistenFn> =>
+  listen<{ message: string } | null>("hotkey-error", (e) => f(e.payload ? e.payload.message : null));
 
 // ---- conversation history (plan 3)
 export interface ConvChoice { agent: AgentKind; model: string | null; effort: string | null }

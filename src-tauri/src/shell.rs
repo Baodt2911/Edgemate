@@ -4,7 +4,7 @@ use std::str::FromStr;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 pub const DOCK: &str = "dock";
 
@@ -33,6 +33,78 @@ pub fn parse_hotkey(s: &str) -> Result<Shortcut, String> {
         return Err(format!("invalid hotkey: {s:?}"));
     }
     Shortcut::from_str(s).map_err(|e| format!("invalid hotkey {s:?}: {e}"))
+}
+
+/// Why a hotkey was refused (a code: the page words it).
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HotkeyError {
+    /// Not a hotkey, or one that would catch plain typing.
+    Invalid,
+    /// Another action of Edgemate already has it.
+    Duplicate,
+    /// The system would not give it to us (another program has it).
+    Taken,
+    /// The setting could not be saved.
+    Save,
+}
+
+/// A hotkey the user may set: it parses, and unless it is F1–F24 it has Ctrl, Alt or Super (Shift
+/// alone would swallow capital letters).
+pub fn validate_hotkey(spec: &str) -> Result<Shortcut, HotkeyError> {
+    let sc = parse_hotkey(spec).map_err(|_| HotkeyError::Invalid)?;
+    let function_key = format!("{:?}", sc.key).strip_prefix('F').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=24).contains(&n));
+    let has_mod = sc.mods.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER);
+    if function_key || has_mod { Ok(sc) } else { Err(HotkeyError::Invalid) }
+}
+
+/// What registers and removes the global hotkey (the system's, or a fake in tests).
+pub trait Registrar {
+    fn register(&self, sc: Shortcut) -> Result<(), String>;
+    fn unregister(&self, sc: Shortcut) -> Result<(), String>;
+}
+
+struct SystemRegistrar<'a>(&'a AppHandle);
+
+impl Registrar for SystemRegistrar<'_> {
+    fn register(&self, sc: Shortcut) -> Result<(), String> {
+        self.0
+            .global_shortcut()
+            .on_shortcut(sc, |app, _sc, ev| {
+                if ev.state == ShortcutState::Pressed {
+                    toggle_dock(app);
+                }
+            })
+            .map_err(|e| e.to_string())
+    }
+    fn unregister(&self, sc: Shortcut) -> Result<(), String> {
+        self.0.global_shortcut().unregister(sc).map_err(|e| e.to_string())
+    }
+}
+
+/// Swap the toggle hotkey `old` for `new`. The new one is registered first: if the system refuses
+/// it (`Taken`) the old one keeps working and nothing else changes. On success the old one is
+/// removed, the status is clear and `clear_error` tells the page to drop its banner.
+pub fn replace_hotkey(reg: &dyn Registrar, status: &HotkeyStatus, clear_error: &dyn Fn(), old: &str, new: &str) -> Result<(), HotkeyError> {
+    let new_sc = validate_hotkey(new)?;
+    let old_sc = parse_hotkey(old).ok();
+    if old_sc == Some(new_sc) {
+        return Ok(());
+    }
+    reg.register(new_sc).map_err(|_| HotkeyError::Taken)?;
+    if let Some(o) = old_sc {
+        let _ = reg.unregister(o);
+    }
+    status.record(&Ok(()));
+    clear_error();
+    Ok(())
+}
+
+pub fn replace_global_hotkey(app: &AppHandle, old: &str, new: &str) -> Result<(), HotkeyError> {
+    let status = app.state::<HotkeyStatus>();
+    replace_hotkey(&SystemRegistrar(app), &status, &|| {
+        let _ = app.emit("hotkey-error", serde_json::Value::Null);
+    }, old, new)
 }
 
 /// Whether the UI language is Vietnamese (System → from LANG/LC_ALL).
@@ -108,13 +180,33 @@ pub fn hide_dock(app: AppHandle) {
     hide(&app);
 }
 
+/// The words of the tray menu.
+#[derive(Debug, PartialEq)]
+pub struct TrayLabels {
+    pub toggle: &'static str,
+    pub settings: &'static str,
+    pub quit: &'static str,
+}
+
+pub fn tray_labels(cfg: &AppConfig) -> TrayLabels {
+    if is_vi(cfg) {
+        TrayLabels { toggle: "Hiện / Ẩn dock", settings: "Cài đặt…", quit: "Thoát" }
+    } else {
+        TrayLabels { toggle: "Show / hide dock", settings: "Settings…", quit: "Quit" }
+    }
+}
+
+fn tray_menu(app: &AppHandle, cfg: &AppConfig) -> tauri::Result<Menu<tauri::Wry>> {
+    let l = tray_labels(cfg);
+    let toggle = MenuItem::with_id(app, "toggle", l.toggle, true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", l.settings, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", l.quit, true, None::<&str>)?;
+    Menu::with_items(app, &[&toggle, &settings, &quit])
+}
+
 pub fn setup_tray(app: &AppHandle, cfg: &AppConfig) -> tauri::Result<()> {
-    let vi = is_vi(cfg);
-    let toggle = MenuItem::with_id(app, "toggle", if vi { "Hiện / Ẩn dock" } else { "Show / hide dock" }, true, None::<&str>)?;
-    let settings = MenuItem::with_id(app, "settings", if vi { "Cài đặt…" } else { "Settings…" }, true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", if vi { "Thoát" } else { "Quit" }, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&toggle, &settings, &quit])?;
-    let mut builder = TrayIconBuilder::with_id("edgemate").tooltip("Edgemate").menu(&menu).on_menu_event(|app, ev| match ev.id().as_ref() {
+    let menu = tray_menu(app, cfg)?;
+    let mut builder = TrayIconBuilder::with_id(TRAY).tooltip("Edgemate").menu(&menu).on_menu_event(|app, ev| match ev.id().as_ref() {
         "toggle" => toggle_dock(app),
         "settings" => {
             show(app);
@@ -130,18 +222,37 @@ pub fn setup_tray(app: &AppHandle, cfg: &AppConfig) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Register the toggle hotkey; on failure emit `hotkey-error` (tray still works).
-pub fn register_hotkey(app: &AppHandle, spec: &str) -> Result<(), String> {
-    let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
-    let res = parse_hotkey(spec).and_then(|sc| {
-        gs.on_shortcut(sc, |app, _sc, ev| {
-            if ev.state == ShortcutState::Pressed {
-                toggle_dock(app);
-            }
-        })
-        .map_err(|e| e.to_string())
+const TRAY: &str = "edgemate";
+
+/// Give the tray menu the words of `cfg`'s language (the menu events stay as they were).
+pub fn rebuild_tray(app: &AppHandle, cfg: &AppConfig) {
+    let (h, cfg) = (app.clone(), cfg.clone());
+    let _ = app.run_on_main_thread(move || {
+        if let (Some(tray), Ok(menu)) = (h.tray_by_id(TRAY), tray_menu(&h, &cfg)) {
+            let _ = tray.set_menu(Some(menu));
+        }
     });
+}
+
+/// Keep the tray in the language of the settings: rebuilt when `config-updated` brings a new one.
+pub fn follow_language(app: &AppHandle, start: &AppConfig) {
+    use tauri::Listener;
+    let last = std::sync::Mutex::new(is_vi(start));
+    let h = app.clone();
+    app.listen("config-updated", move |ev| {
+        let Ok(cfg) = serde_json::from_str::<AppConfig>(ev.payload()) else { return };
+        let vi = is_vi(&cfg);
+        let mut l = last.lock().unwrap();
+        if *l != vi {
+            *l = vi;
+            rebuild_tray(&h, &cfg);
+        }
+    });
+}
+
+/// Register the toggle hotkey at startup; on failure emit `hotkey-error` (tray still works).
+pub fn register_hotkey(app: &AppHandle, spec: &str) -> Result<(), String> {
+    let res = parse_hotkey(spec).and_then(|sc| SystemRegistrar(app).register(sc));
     if let Err(msg) = &res {
         eprintln!("edgemate: hotkey registration failed: {msg}");
         let _ = app.emit("hotkey-error", serde_json::json!({ "message": msg }));
@@ -222,5 +333,130 @@ mod tests {
         let csp = sec["csp"].as_str().unwrap();
         assert!(!csp.contains("1420"), "release CSP allows the dev server: {csp}");
         assert!(sec["devCsp"].as_str().unwrap().contains("ws://localhost:1420"));
+    }
+
+    // ---- hotkeys ----
+
+    fn sc(s: &str) -> Shortcut {
+        parse_hotkey(s).unwrap()
+    }
+
+    #[test]
+    fn shift_alone_is_rejected() {
+        assert_eq!(validate_hotkey("Shift+N").unwrap_err(), HotkeyError::Invalid);
+        assert_eq!(validate_hotkey("Shift+F5").map(|_| ()), Ok(()), "a function key needs no other modifier");
+    }
+
+    #[test]
+    fn bare_function_keys_are_allowed() {
+        for k in ["F1", "F5", "F12", "F24", "f9"] {
+            assert!(validate_hotkey(k).is_ok(), "{k}");
+        }
+        assert_eq!(validate_hotkey("F25").unwrap_err(), HotkeyError::Invalid);
+    }
+
+    #[test]
+    fn plain_letter_is_rejected() {
+        for k in ["N", "Space", "Enter", "1", "Escape"] {
+            assert_eq!(validate_hotkey(k).unwrap_err(), HotkeyError::Invalid, "{k}");
+        }
+        for k in ["", "Ctrl+", "Foo+N", "Ctrl+A+B"] {
+            assert_eq!(validate_hotkey(k).unwrap_err(), HotkeyError::Invalid, "{k:?}");
+        }
+    }
+
+    #[test]
+    fn ctrl_n_and_ctrl_shift_m_are_valid() {
+        for k in ["Ctrl+N", "Ctrl+Shift+M", "Ctrl+Alt+A", "Alt+Space", "Super+A", "ctrl+n"] {
+            assert!(validate_hotkey(k).is_ok(), "{k}");
+        }
+    }
+
+    /// A registrar that logs what it is asked and refuses what it is told to.
+    struct Fake {
+        log: std::sync::Mutex<Vec<(&'static str, Shortcut)>>,
+        refuse: Vec<Shortcut>,
+    }
+
+    impl Fake {
+        fn new(refuse: &[&str]) -> Self {
+            Fake { log: Default::default(), refuse: refuse.iter().map(|s| sc(s)).collect() }
+        }
+        fn calls(&self) -> Vec<(&'static str, Shortcut)> {
+            self.log.lock().unwrap().clone()
+        }
+    }
+
+    impl Registrar for Fake {
+        fn register(&self, s: Shortcut) -> Result<(), String> {
+            self.log.lock().unwrap().push(("register", s));
+            if self.refuse.contains(&s) { Err("taken".into()) } else { Ok(()) }
+        }
+        fn unregister(&self, s: Shortcut) -> Result<(), String> {
+            self.log.lock().unwrap().push(("unregister", s));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn new_equal_old_is_a_noop() {
+        let (reg, status, cleared) = (Fake::new(&[]), HotkeyStatus::default(), std::cell::Cell::new(0));
+        status.record(&Err("earlier".into()));
+        assert_eq!(replace_hotkey(&reg, &status, &|| cleared.set(cleared.get() + 1), "Ctrl+Alt+A", "ctrl+alt+a"), Ok(()));
+        assert!(reg.calls().is_empty(), "nothing was registered or removed");
+        assert_eq!(status.error().as_deref(), Some("earlier"), "status untouched");
+        assert_eq!(cleared.get(), 0);
+    }
+
+    #[test]
+    fn failed_new_hotkey_keeps_old() {
+        let (reg, status, cleared) = (Fake::new(&["Ctrl+Alt+B"]), HotkeyStatus::default(), std::cell::Cell::new(0));
+        status.record(&Err("old problem".into()));
+        assert_eq!(replace_hotkey(&reg, &status, &|| cleared.set(cleared.get() + 1), "Ctrl+Alt+A", "Ctrl+Alt+B"), Err(HotkeyError::Taken));
+        assert_eq!(reg.calls(), vec![("register", sc("Ctrl+Alt+B"))], "the old one was never unregistered");
+        assert_eq!(status.error().as_deref(), Some("old problem"), "HotkeyStatus untouched");
+        assert_eq!(cleared.get(), 0, "no hotkey-error event");
+    }
+
+    #[test]
+    fn new_is_registered_before_old_is_removed() {
+        let (reg, status) = (Fake::new(&[]), HotkeyStatus::default());
+        replace_hotkey(&reg, &status, &|| {}, "Ctrl+Alt+A", "Ctrl+Alt+B").unwrap();
+        assert_eq!(reg.calls(), vec![("register", sc("Ctrl+Alt+B")), ("unregister", sc("Ctrl+Alt+A"))]);
+    }
+
+    #[test]
+    fn successful_replace_clears_status_and_emits_null() {
+        let (reg, status, cleared) = (Fake::new(&[]), HotkeyStatus::default(), std::cell::Cell::new(0));
+        status.record(&Err("could not register".into()));
+        replace_hotkey(&reg, &status, &|| cleared.set(cleared.get() + 1), "Ctrl+Alt+A", "Ctrl+Alt+B").unwrap();
+        assert_eq!(status.error(), None);
+        assert_eq!(cleared.get(), 1, "the banner is told to go away");
+    }
+
+    #[test]
+    fn an_invalid_new_hotkey_touches_nothing() {
+        let (reg, status) = (Fake::new(&[]), HotkeyStatus::default());
+        assert_eq!(replace_hotkey(&reg, &status, &|| {}, "Ctrl+Alt+A", "N"), Err(HotkeyError::Invalid));
+        assert!(reg.calls().is_empty());
+    }
+
+    #[test]
+    fn when_the_old_hotkey_never_registered_the_new_one_still_registers() {
+        // At startup the old hotkey may have failed to register (taken); replacing it must work.
+        let (reg, status) = (Fake::new(&[]), HotkeyStatus::default());
+        status.record(&Err("taken".into()));
+        assert_eq!(replace_hotkey(&reg, &status, &|| {}, "not a hotkey", "Ctrl+Alt+B"), Ok(()));
+        assert_eq!(reg.calls(), vec![("register", sc("Ctrl+Alt+B"))]);
+        assert_eq!(status.error(), None);
+    }
+
+    #[test]
+    fn tray_labels_follow_the_language() {
+        let mut c = AppConfig::default();
+        c.language = Language::Vi;
+        assert_eq!(tray_labels(&c), TrayLabels { toggle: "Hiện / Ẩn dock", settings: "Cài đặt…", quit: "Thoát" });
+        c.language = Language::En;
+        assert_eq!(tray_labels(&c), TrayLabels { toggle: "Show / hide dock", settings: "Settings…", quit: "Quit" });
     }
 }
