@@ -275,6 +275,7 @@ pub fn ui_event(ev: AgentEvent) -> Option<AgentEvent> {
 pub struct Catalogs(pub Arc<CatalogStore>);
 pub struct Quotas(pub Arc<crate::quota::QuotaStore>);
 pub struct Probes(pub Arc<crate::agent::probe::ProbeHub>);
+pub struct Providers(pub Arc<crate::provider::ProviderManager>);
 
 /// The quota of one agent as of now (windows past their reset time are marked expired).
 #[tauri::command]
@@ -332,6 +333,9 @@ fn refresh(app: &AppHandle, agent: AgentKind, cwd: PathBuf) {
     let store = app.state::<Catalogs>().0.clone();
     let app2 = app.clone();
     store.refresh(default_spec(agent), cwd, std::time::Duration::from_secs(20), move |c| {
+        if c.agent == AgentKind::Agy && c.status == crate::agent::catalog::CatalogStatus::Ready {
+            app2.state::<Providers>().0.on_agy_plan(c.plan.clone());
+        }
         let _ = app2.emit("catalog-updated", c);
     });
 }
@@ -608,9 +612,12 @@ pub async fn refresh_quota(app: AppHandle, agent: AgentKind, force: bool) -> cra
 }
 
 /// A Codex probe read the account and the limits: the limits go to the store and the dock.
-pub fn codex_extras_sink(app: AppHandle, quotas: Arc<crate::quota::QuotaStore>) -> crate::agent::catalog::ExtrasSink {
+pub fn codex_extras_sink(app: AppHandle, quotas: Arc<crate::quota::QuotaStore>, providers: Arc<crate::provider::ProviderManager>) -> crate::agent::catalog::ExtrasSink {
     Arc::new(move |x| {
         let now = now_secs_i64();
+        if let Some(a) = &x.account {
+            providers.on_codex_account(a);
+        }
         let Some(limits) = x.rate_limits else { return };
         let mut q = crate::quota::from_codex(&limits, now);
         if q.plan.is_none() {
@@ -620,6 +627,24 @@ pub fn codex_extras_sink(app: AppHandle, quotas: Arc<crate::quota::QuotaStore>) 
         quotas.note_read(AgentKind::Codex, now);
         let _ = app.emit("quota-updated", quotas.get(AgentKind::Codex, now));
     })
+}
+
+/// Ask for a Codex account probe (no catalog probe covers it at the moment).
+pub fn request_codex_probe(app: &AppHandle) {
+    let cwd = allowed_dir(app, None);
+    app.state::<Probes>().0.request_codex(default_spec(AgentKind::Codex), cwd);
+}
+
+/// Where each CLI stands: version, sign-in state, account kind (as last read).
+#[tauri::command]
+pub fn provider_status(providers: State<Providers>) -> Vec<crate::provider::ProviderStatus> {
+    providers.0.all()
+}
+
+/// Read one CLI's status again (opening the Provider tab, the refresh button, after a sign-in).
+#[tauri::command]
+pub async fn refresh_provider(providers: State<'_, Providers>, agent: AgentKind) -> Result<crate::provider::ProviderStatus, String> {
+    Ok(providers.0.refresh_now(agent).await)
 }
 
 /// Background quota read: every 10 minutes while the dock is visible, and when the dock is shown

@@ -51,11 +51,14 @@ pub struct Catalog {
     /// The folder the probe ran in (project commands and skills depend on it).
     #[serde(default)]
     pub cwd: String,
+    /// The account's plan as the CLI names it (agy: `tier.name` of `session/new`); None when not known.
+    #[serde(default)]
+    pub plan: Option<String>,
 }
 
 impl Catalog {
     pub fn empty(agent: AgentKind, status: CatalogStatus) -> Self {
-        Catalog { agent, status, models: vec![], commands: vec![], skills: vec![], fetched_at: 0, cwd: String::new() }
+        Catalog { agent, status, models: vec![], commands: vec![], skills: vec![], fetched_at: 0, cwd: String::new(), plan: None }
     }
 }
 
@@ -195,7 +198,7 @@ async fn codex(p: &mut Probe, cwd: &Path) -> Option<Catalog> {
         .map(|k| SkillInfo { name: s(&k, "name"), description: s(&k, "description"), path: s(&k, "path") })
         .filter(|k| seen.insert(k.name.clone()))
         .collect();
-    Some(Catalog { agent: AgentKind::Codex, status: CatalogStatus::Ready, models, commands: vec![], skills, fetched_at: now_secs(), cwd: String::new() })
+    Some(Catalog { agent: AgentKind::Codex, status: CatalogStatus::Ready, models, commands: vec![], skills, fetched_at: now_secs(), cwd: String::new(), plan: None })
 }
 
 async fn claude(p: &mut Probe) -> Option<Catalog> {
@@ -230,7 +233,7 @@ async fn claude(p: &mut Probe) -> Option<Catalog> {
         .flatten()
         .map(|c| CommandInfo { name: s(c, "name"), description: s(c, "description") })
         .collect();
-    Some(Catalog { agent: AgentKind::Claude, status: CatalogStatus::Ready, models, commands, skills: vec![], fetched_at: now_secs(), cwd: String::new() })
+    Some(Catalog { agent: AgentKind::Claude, status: CatalogStatus::Ready, models, commands, skills: vec![], fetched_at: now_secs(), cwd: String::new(), plan: None })
 }
 
 fn acp_commands(v: &Value) -> Option<Vec<CommandInfo>> {
@@ -278,7 +281,9 @@ async fn agy(p: &mut Probe, cwd: &Path) -> Option<Catalog> {
         let waited = tokio::time::timeout(Duration::from_secs(3), p.wait(|v| acp_commands(v).is_some())).await;
         commands = waited.ok().flatten().and_then(|v| acp_commands(&v));
     }
-    Some(Catalog { agent: AgentKind::Agy, status: CatalogStatus::Ready, models, commands: commands.unwrap_or_default(), skills: vec![], fetched_at: now_secs(), cwd: String::new() })
+    // Only the tier's display name is read (the rest of `_meta` may name the account).
+    let plan = sess.pointer("/_meta/antigravity/tier/name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).map(String::from);
+    Some(Catalog { agent: AgentKind::Agy, status: CatalogStatus::Ready, models, commands: commands.unwrap_or_default(), skills: vec![], fetched_at: now_secs(), cwd: String::new(), plan })
 }
 
 /// Probe the CLI of `spec.kind` in `cwd`; never longer than `timeout`, the process is gone after.
@@ -443,6 +448,12 @@ impl CatalogStore {
             None => (Catalog::empty(agent, CatalogStatus::Loading), !recently),
         };
         (c, due && !self.closing())
+    }
+
+    /// The plan named by the newest ready catalog of `agent` (any folder).
+    pub fn plan_of(&self, agent: AgentKind) -> Option<String> {
+        let m = self.map.lock().unwrap();
+        m.values().filter(|c| c.agent == agent && c.status == CatalogStatus::Ready).max_by_key(|c| c.fetched_at).and_then(|c| c.plan.clone())
     }
 
     /// Record that a probe of `agent` in `cwd` started (results for other folders are dropped).

@@ -27,7 +27,7 @@ rl.on("line", (line) => {
   }
   if (m.method === "session/new") {
     if (env.FAKE_AUTH_NEW === "1") return send({ id: m.id, error: { code: -32000, message: "Authentication required" } });
-    send({ id: m.id, result: { sessionId: "s1", configOptions: [
+    send({ id: m.id, result: { sessionId: "s1", ...(env.FAKE_TIER ? { _meta: { antigravity: { tier: { name: env.FAKE_TIER, id: "tier-secret-id" } } } } : {}), configOptions: [
       { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }, { value: "claude-opus-5-5", name: "Claude Opus 5.5" }] },
       { id: "thought_level", name: "Thinking Level", category: "thought_level", type: "select", currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
     ] } });

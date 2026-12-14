@@ -10,7 +10,7 @@ export interface AgentMeta { kind: AgentKind; name: string; icon: string; cli: s
 export const AGENTS: AgentMeta[] = [
   { kind: "claude", name: "Claude", icon: claude, cli: "claude", login: "claude auth login", invert: false },
   { kind: "codex", name: "Codex", icon: openai, cli: "codex", login: "codex login", invert: true },
-  { kind: "agy", name: "Antigravity", icon: antigravity, cli: "agy", login: "agy acp --login", invert: false },
+  { kind: "agy", name: "Antigravity", icon: antigravity, cli: "agy", login: "agy login", invert: false },
 ];
 
 export const agentMeta = (k: AgentKind): AgentMeta => AGENTS.find((a) => a.kind === k) ?? AGENTS[2];

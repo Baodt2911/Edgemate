@@ -53,7 +53,7 @@ export type CatalogStatus = "ready" | "loading" | "not_found" | "signed_out" | "
 export interface ModelInfo { id: string; name: string; efforts: string[]; default_effort: string | null; is_default: boolean; images: boolean }
 export interface CommandInfo { name: string; description: string }
 export interface SkillInfo { name: string; description: string; path: string }
-export interface Catalog { agent: AgentKind; status: CatalogStatus; models: ModelInfo[]; commands: CommandInfo[]; skills: SkillInfo[]; fetched_at: number; cwd: string }
+export interface Catalog { agent: AgentKind; status: CatalogStatus; models: ModelInfo[]; commands: CommandInfo[]; skills: SkillInfo[]; fetched_at: number; cwd: string; plan?: string | null }
 /** The cached catalog for the conversation's folder (a probe starts in the background if due). */
 export const agentCatalog = (agent: AgentKind, cwd: string | null = null, cacheOnly = false) => invoke<Catalog>("agent_catalog", { agent, cwd, cacheOnly });
 export const refreshCatalog = (agent: AgentKind, cwd: string | null = null) => invoke<void>("refresh_catalog", { agent, cwd });

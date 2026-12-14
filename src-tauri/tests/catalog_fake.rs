@@ -295,3 +295,21 @@ async fn signed_out_account_is_reported_not_as_error() {
     assert_eq!(x[0].account.as_ref().map(|a| (a.signed_in, a.kind.clone())), Some((false, None)));
     assert!(x[0].rate_limits.is_none());
 }
+
+#[tokio::test]
+async fn agy_probe_reads_tier_name_as_plan() {
+    let c = fetch(&spec(AgentKind::Agy, &[("FAKE_TIER", "Google AI Pro".into())]), &std::env::temp_dir(), T).await;
+    assert_eq!((c.status, c.plan.as_deref()), (CatalogStatus::Ready, Some("Google AI Pro")));
+    // No tier in the answer: no plan (and the other agents never have one).
+    assert_eq!(fetch(&spec(AgentKind::Agy, &[]), &std::env::temp_dir(), T).await.plan, None);
+    assert_eq!(fetch(&spec(AgentKind::Codex, &[]), &std::env::temp_dir(), T).await.plan, None);
+}
+
+#[test]
+fn an_old_catalog_file_without_plan_still_loads() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("catalog.json"), r#"[{"agent":"agy","status":"ready","models":[],"commands":[],"skills":[],"fetched_at":5,"cwd":"/w"}]"#).unwrap();
+    let store = CatalogStore::new(d.path().to_path_buf(), || 5);
+    let c = store.get(AgentKind::Agy, "/w").0;
+    assert_eq!((c.status, c.plan), (CatalogStatus::Ready, None));
+}

@@ -100,7 +100,7 @@ pub fn hint_for(agent: AgentKind, code: ErrorCode) -> Option<String> {
     match code {
         ErrorCode::AuthRequired => Some(
             match agent {
-                AgentKind::Agy => "agy acp --login",
+                AgentKind::Agy => "agy login",
                 AgentKind::Codex => "codex login",
                 AgentKind::Claude => "claude auth login",
             }
@@ -121,8 +121,19 @@ mod tests {
 
     #[test]
     fn hints_are_fixed_per_code() {
-        assert_eq!(hint_for(AgentKind::Agy, ErrorCode::AuthRequired).as_deref(), Some("agy acp --login"));
+        assert_eq!(hint_for(AgentKind::Agy, ErrorCode::AuthRequired).as_deref(), Some("agy login"));
         assert_eq!(hint_for(AgentKind::Agy, ErrorCode::NotFound).as_deref(), Some("which agy"));
         assert_eq!(hint_for(AgentKind::Agy, ErrorCode::Crashed), None);
+    }
+
+    #[test]
+    fn hint_for_agy_login_is_agy_login() {
+        for agent in [AgentKind::Agy, AgentKind::Codex, AgentKind::Claude] {
+            let h = hint_for(agent, ErrorCode::AuthRequired).unwrap();
+            assert!(!h.contains("--login"), "{h}");
+        }
+        assert_eq!(hint_for(AgentKind::Agy, ErrorCode::AuthRequired).as_deref(), Some("agy login"));
+        assert_eq!(hint_for(AgentKind::Codex, ErrorCode::AuthRequired).as_deref(), Some("codex login"));
+        assert_eq!(hint_for(AgentKind::Claude, ErrorCode::AuthRequired).as_deref(), Some("claude auth login"));
     }
 }

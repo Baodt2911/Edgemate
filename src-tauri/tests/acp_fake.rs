@@ -210,7 +210,7 @@ async fn auth_error_gets_login_hint_and_no_cli_diagnostics() {
     let evs = drain(&mut rx);
     let json = serde_json::to_string(&evs).unwrap();
     assert!(!json.contains("SECRET"), "{json}");
-    assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::AuthRequired, hint: Some(h), .. }) if h == "agy acp --login"), "{evs:?}");
+    assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::AuthRequired, hint: Some(h), .. }) if h == "agy login"), "{evs:?}");
 }
 
 #[tokio::test]
@@ -374,7 +374,7 @@ async fn auth_reply_with_immediate_exit_keeps_the_login_hint() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         m.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await;
         let evs = drain(&mut rx);
-        assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::AuthRequired, hint: Some(h), .. }) if h == "agy acp --login"), "{evs:?}");
+        assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::AuthRequired, hint: Some(h), .. }) if h == "agy login"), "{evs:?}");
     }
 }
 
