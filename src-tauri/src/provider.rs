@@ -716,6 +716,11 @@ impl ProviderManager {
         }
         // Held until the flow is registered, so a flow that ends at once finds its entry.
         let mut flows = self.flows.lock().unwrap();
+        // Looked at again under the lock a sign-out reads the flows with: it cancels this flow or
+        // this call sees the sign-out.
+        if self.closing.load(SeqCst) || self.logging_out.lock().unwrap().contains(&agent) {
+            return Err("busy".into());
+        }
         if flows.contains_key(&agent) {
             return Err("already_waiting".into());
         }
