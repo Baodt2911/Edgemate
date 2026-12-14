@@ -1,0 +1,29 @@
+export type Lang = "vi" | "en";
+
+const MESSAGES = {
+  askPlaceholder: { vi: "Hỏi bất cứ điều gì…", en: "Ask anything…" },
+  newChat: { vi: "Hội thoại mới", en: "New chat" },
+  newChatWith: { vi: "Hội thoại mới · {agent}", en: "New chat · {agent}" },
+  send: { vi: "Gửi", en: "Send" },
+  stop: { vi: "Dừng", en: "Stop" },
+  copy: { vi: "Copy", en: "Copy" },
+  copied: { vi: "Đã copy", en: "Copied" },
+  folderDefault: { vi: "Thư mục mặc định", en: "Default folder" },
+  chooseFolder: { vi: "Thư mục làm việc (tuỳ chọn)", en: "Working folder (optional)" },
+  replying: { vi: "Đang trả lời…", en: "Replying…" },
+  errorTitle: { vi: "Có lỗi xảy ra", en: "Something went wrong" },
+  runThis: { vi: "Chạy lệnh này trong terminal:", en: "Run this in a terminal:" },
+  hotkeyError: { vi: "Không đăng ký được phím tắt: {message}", en: "Could not register the hotkey: {message}" },
+  hint: { vi: "Enter gửi · Shift+Enter xuống dòng · Esc ẩn", en: "Enter to send · Shift+Enter for a new line · Esc to hide" },
+} as const;
+
+export type MsgKey = keyof typeof MESSAGES;
+export const allKeys = Object.keys(MESSAGES) as MsgKey[];
+
+export function detectLanguage(locale: string): Lang {
+  return locale.toLowerCase().startsWith("vi") ? "vi" : "en";
+}
+
+export function t(key: MsgKey, lang: Lang, vars: Record<string, string | number> = {}): string {
+  return MESSAGES[key][lang].replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ""));
+}

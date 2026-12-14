@@ -46,6 +46,15 @@ pub fn show(app: &AppHandle, win: &WebviewWindow) -> Option<Rect> {
     #[cfg(target_os = "linux")]
     if let Some(id) = x11::xid(win) {
         let _ = x11::set_strut(id, strut_partial(monitor, screen_w, rect.w));
+        // The window maps asynchronously; focus it once it is viewable.
+        std::thread::spawn(move || {
+            for _ in 0..10 {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                if x11::activate(id).is_some() {
+                    break;
+                }
+            }
+        });
     }
     *CURRENT.lock().unwrap() = Some(rect);
     Some(rect)
@@ -64,6 +73,7 @@ pub fn hide(_app: &AppHandle, win: &WebviewWindow) {
 pub fn prepare(win: &WebviewWindow) {
     #[cfg(target_os = "linux")]
     if let Ok(gw) = win.gtk_window() {
+        gw.set_type_hint(gtk::gdk::WindowTypeHint::Dock);
         gw.realize();
     }
     let _ = win;
