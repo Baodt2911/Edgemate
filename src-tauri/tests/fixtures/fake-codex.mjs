@@ -145,7 +145,11 @@ rl.on("line", (line) => {
         { name: "off", description: "Disabled", path: "/s/off/SKILL.md", scope: "user", enabled: false, pluginId: null },
       ] }] } });
     case "account/read":
-      return out({ id: m.id, result: env.FAKE_SIGNED_OUT === "1" ? { account: null, requiresOpenaiAuth: true } : { account: { type: "chatgpt" }, requiresOpenaiAuth: true } });
+      return out({ id: m.id, result: env.FAKE_SIGNED_OUT === "1" ? { account: null, requiresOpenaiAuth: true } : { account: { type: env.FAKE_ACCOUNT_TYPE || "chatgpt", email: "someone@example.com", planType: "pro" }, requiresOpenaiAuth: true } });
+    case "account/rateLimits/read":
+      log("rate-limits-read:" + JSON.stringify(m.params));
+      if (env.FAKE_RATE_READ_ERR === "1") return out({ id: m.id, error: { code: -32600, message: "not available" } });
+      return out({ id: m.id, result: env.FAKE_RATE_LIMITS ? JSON.parse(env.FAKE_RATE_LIMITS) : { rateLimits: { limitId: "codex", primary: { usedPercent: 42, windowDurationMins: 300, resetsAt: 4102444800 }, planType: "pro" }, rateLimitsByLimitId: null } });
     default:
       return out({ id: m.id, error: { code: -32601, message: "unknown method" } });
   }

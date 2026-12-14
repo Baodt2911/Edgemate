@@ -63,11 +63,59 @@ pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-struct Probe {
-    child: Child,
-    rx: UnboundedReceiver<Value>,
+/// The account behind a Codex login: only these fields are read (no email, no ids).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccountInfo {
+    pub signed_in: bool,
+    /// `chatgpt`, `apiKey`, ...
+    pub kind: Option<String>,
+    pub plan_type: Option<String>,
+}
+
+/// What a Codex probe learns besides the catalog: the account and the raw `account/rateLimits/read`
+/// result. `account: None` means it could not be read; a signed-out account is `signed_in: false`.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct CodexExtras {
+    pub account: Option<AccountInfo>,
+    pub rate_limits: Option<Value>,
+}
+
+/// Who hears about the extras of a finished Codex probe.
+pub type ExtrasSink = Arc<dyn Fn(CodexExtras) + Send + Sync>;
+
+pub(crate) struct Probe {
+    pub(crate) child: Child,
+    pub(crate) rx: UnboundedReceiver<Value>,
     /// Messages seen while waiting for a reply (notifications).
-    seen: Vec<Value>,
+    pub(crate) seen: Vec<Value>,
+    /// Set by a Codex probe once it has read them.
+    pub(crate) extras: Option<CodexExtras>,
+}
+
+/// `initialize` + `initialized` of a Codex app-server.
+pub(crate) async fn codex_handshake(p: &mut Probe) -> Option<()> {
+    p.rpc(1, "initialize", json!({ "clientInfo": { "name": "edgemate", "version": env!("CARGO_PKG_VERSION") }, "capabilities": null }), false).await?;
+    p.send(json!({ "method": "initialized" })).await
+}
+
+/// The account and, if signed in, the rate limits (ids 2 and 3). A refused limits read is just
+/// absent. The flag is the server's `requiresOpenaiAuth`. None only when the process stops answering.
+pub(crate) async fn codex_extras(p: &mut Probe) -> Option<(CodexExtras, bool)> {
+    let acct = p.rpc(2, "account/read", json!({}), false).await?;
+    let account = acct.get("account").filter(|a| a.is_object());
+    let info = AccountInfo {
+        signed_in: account.is_some(),
+        kind: account.and_then(|a| a.get("type")).and_then(Value::as_str).map(String::from),
+        plan_type: account.and_then(|a| a.get("planType")).and_then(Value::as_str).map(String::from),
+    };
+    let rate_limits = if info.signed_in {
+        let r = p.call(3, "account/rateLimits/read", json!({ "excludeResetCreditDetails": true }), false).await?;
+        r.get("result").cloned()
+    } else {
+        None
+    };
+    let requires_auth = acct.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true);
+    Some((CodexExtras { account: Some(info), rate_limits }, requires_auth))
 }
 
 impl Probe {
@@ -112,14 +160,17 @@ fn s(v: &Value, k: &str) -> String {
 }
 
 async fn codex(p: &mut Probe, cwd: &Path) -> Option<Catalog> {
-    p.rpc(1, "initialize", json!({ "clientInfo": { "name": "edgemate", "version": env!("CARGO_PKG_VERSION") }, "capabilities": null }), false).await?;
-    p.send(json!({ "method": "initialized" })).await?;
-    let acct = p.rpc(2, "account/read", json!({}), false).await?;
-    if acct.get("account").is_none_or(Value::is_null) && acct.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true) {
+    codex_handshake(p).await?;
+    let (extras, requires_auth) = codex_extras(p).await?;
+    let signed_in = extras.account.as_ref().is_some_and(|a| a.signed_in);
+    // The account is reported even when the rest fails.
+    p.extras = Some(extras);
+    // No account on a server that wants one: signed out (a custom provider needs none).
+    if !signed_in && requires_auth {
         return Some(Catalog::empty(AgentKind::Codex, CatalogStatus::SignedOut));
     }
-    let models = p.rpc(3, "model/list", json!({}), false).await?;
-    let skills = p.rpc(4, "skills/list", json!({ "cwds": [cwd.display().to_string()] }), false).await?;
+    let models = p.rpc(4, "model/list", json!({}), false).await?;
+    let skills = p.rpc(5, "skills/list", json!({ "cwds": [cwd.display().to_string()] }), false).await?;
     let models = models.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
     let models = models
         .iter()
@@ -232,20 +283,20 @@ async fn agy(p: &mut Probe, cwd: &Path) -> Option<Catalog> {
 
 /// Probe the CLI of `spec.kind` in `cwd`; never longer than `timeout`, the process is gone after.
 pub async fn fetch(spec: &LaunchSpec, cwd: &Path, timeout: Duration) -> Catalog {
-    fetch_tracked(spec, cwd, timeout, None).await
+    fetch_tracked(spec, cwd, timeout, None).await.0
 }
 
 /// As `fetch`, recording the probe's pid in `live` while it runs (so Quit can end it).
-async fn fetch_tracked(spec: &LaunchSpec, cwd: &Path, timeout: Duration, live: Option<&Mutex<HashSet<u32>>>) -> Catalog {
+async fn fetch_tracked(spec: &LaunchSpec, cwd: &Path, timeout: Duration, live: Option<&Mutex<HashSet<u32>>>) -> (Catalog, Option<CodexExtras>) {
     let kind = spec.kind;
     let here = |s| Catalog { cwd: cwd.display().to_string(), fetched_at: now_secs(), ..Catalog::empty(kind, s) };
-    let Ok((program, args)) = resolve(spec) else { return here(CatalogStatus::NotFound) };
-    let Ok((child, rx)) = Child::spawn(&program, &args, &spec.envs, cwd).await else { return here(CatalogStatus::Failed) };
+    let Ok((program, args)) = resolve(spec) else { return (here(CatalogStatus::NotFound), None) };
+    let Ok((child, rx)) = Child::spawn(&program, &args, &spec.envs, cwd).await else { return (here(CatalogStatus::Failed), None) };
     let pid = child.pid();
     if let (Some(l), Some(pid)) = (live, pid) {
         l.lock().unwrap().insert(pid);
     }
-    let mut p = Probe { child, rx, seen: vec![] };
+    let mut p = Probe { child, rx, seen: vec![], extras: None };
     let work = async {
         match kind {
             AgentKind::Codex => codex(&mut p, cwd).await,
@@ -262,7 +313,32 @@ async fn fetch_tracked(spec: &LaunchSpec, cwd: &Path, timeout: Duration, live: O
     c.cwd = cwd.display().to_string();
     // Every outcome is stamped, so a later "signed out" or "not found" replaces an older list.
     c.fetched_at = now_secs();
-    c
+    (c, p.extras.take())
+}
+
+/// What a Codex process says about the account and its limits, nothing else (no catalog): used when
+/// no catalog probe covers it. Never longer than `timeout`; the process is gone after. None when the
+/// CLI is missing, does not answer or fails.
+pub(crate) async fn read_codex_extras(spec: &LaunchSpec, cwd: &Path, timeout: Duration, live: &Mutex<HashSet<u32>>) -> Option<CodexExtras> {
+    let (program, args) = resolve(spec).ok()?;
+    let (child, rx) = Child::spawn(&program, &args, &spec.envs, cwd).await.ok()?;
+    let pid = child.pid();
+    if let Some(pid) = pid {
+        live.lock().unwrap().insert(pid);
+    }
+    let mut p = Probe { child, rx, seen: vec![], extras: None };
+    let out = tokio::time::timeout(timeout, async {
+        codex_handshake(&mut p).await?;
+        codex_extras(&mut p).await.map(|(x, _)| x)
+    })
+    .await
+    .ok()
+    .flatten();
+    p.child.kill_and_wait().await;
+    if let Some(pid) = pid {
+        live.lock().unwrap().remove(&pid);
+    }
+    out
 }
 
 const FILE: &str = "catalog.json";
@@ -300,6 +376,8 @@ pub struct CatalogStore {
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     /// A process slot for each probe (shared with the chats); none free: the probe waits.
     gate: Mutex<Option<Gate>>,
+    /// Hears the account and limits a Codex probe read along with the catalog.
+    extras: Option<ExtrasSink>,
 }
 
 /// Gives a probe its process slot (dropped when the probe ends), or None when none is free.
@@ -324,7 +402,26 @@ impl CatalogStore {
             disk: Mutex::new(()),
             now: Arc::new(now),
             gate: Mutex::new(None),
+            extras: None,
         }
+    }
+
+    /// Where the account and rate limits of a Codex probe go (a Codex catalog probe always reads all three).
+    pub fn with_extras(mut self, f: ExtrasSink) -> Self {
+        self.extras = Some(f);
+        self
+    }
+
+    /// Hand what a Codex probe read to the sink (not after Quit).
+    pub fn report_extras(&self, x: CodexExtras) {
+        if let (Some(f), false) = (&self.extras, self.closing()) {
+            f(x);
+        }
+    }
+
+    /// A probe of `agent` is running or waiting (a Codex one carries the account and limits too).
+    pub fn probing(&self, agent: AgentKind) -> bool {
+        self.inflight.lock().unwrap().contains(&agent) || self.pending.lock().unwrap().keys().any(|(a, _)| *a == agent)
     }
 
     fn closing(&self) -> bool {
@@ -449,8 +546,11 @@ impl CatalogStore {
         let me = self.clone();
         let live = self.live.clone();
         let h = tauri::async_runtime::spawn(async move {
-            let c = fetch_tracked(&spec, &cwd, timeout, Some(&live)).await;
+            let (c, extras) = fetch_tracked(&spec, &cwd, timeout, Some(&live)).await;
             if !me.closing() {
+                if let Some(x) = extras {
+                    me.report_extras(x);
+                }
                 me.put(c);
                 done(me.get(agent, &dir).0);
             }
@@ -489,7 +589,7 @@ impl CatalogStore {
 }
 
 /// A process exists and is not a zombie (Linux /proc; elsewhere assume gone).
-fn process_running(pid: u32) -> bool {
+pub(crate) fn process_running(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
         std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))

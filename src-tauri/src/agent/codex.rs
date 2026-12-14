@@ -16,6 +16,8 @@ use tokio::sync::{mpsc, oneshot};
 enum Cmd {
     Prompt(Prompt, EventTx, oneshot::Sender<()>, Arc<AtomicBool>),
     Cancel(Arc<AtomicBool>),
+    /// Read the account's rate limits on this process; None when the server refuses.
+    RateLimits(oneshot::Sender<Option<Value>>),
     Shutdown,
 }
 
@@ -182,6 +184,8 @@ struct Conn {
     turn: Option<Turn>,
     /// Turns already finished: their late events, approvals and completions are ignored.
     done_ids: std::collections::HashSet<String>,
+    /// Rate-limit reads waiting for their answer, by request id.
+    reads: std::collections::HashMap<u64, oneshot::Sender<Option<Value>>>,
 }
 
 impl Conn {
@@ -231,6 +235,10 @@ impl Conn {
         match (method, v.get("id").cloned()) {
             // A response: the only one we track is turn/start's (it carries the turn id).
             (None, Some(id)) => {
+                if let Some(tx) = id.as_u64().and_then(|i| self.reads.remove(&i)) {
+                    let _ = tx.send(if v.get("error").is_some() { None } else { v.get("result").cloned() });
+                    return;
+                }
                 let Some(t) = self.turn.as_mut() else { return };
                 if id.as_u64() != Some(t.req) {
                     return;
@@ -394,6 +402,14 @@ impl Conn {
                             self.interrupt().await;
                         }
                     }
+                    Some(Cmd::RateLimits(reply)) => {
+                        let id = self.next;
+                        self.next += 1;
+                        let msg = json!({ "id": id, "method": "account/rateLimits/read", "params": { "excludeResetCreditDetails": true } });
+                        if self.child.send(&msg).await.is_ok() {
+                            self.reads.insert(id, reply);
+                        }
+                    }
                     Some(Cmd::Shutdown) | None => {
                         let ev = self.end("cancelled");
                         self.finish(ev);
@@ -472,7 +488,7 @@ impl CodexBackend {
         };
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
-        let conn = Conn { telemetry, current_model, child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default() };
+        let conn = Conn { telemetry, current_model, child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default(), reads: Default::default() };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {
@@ -508,6 +524,12 @@ impl AgentBackend for CodexBackend {
             }
         }
         self.child.kill_and_wait().await;
+    }
+
+    async fn read_rate_limits(&self) -> Option<Value> {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(Cmd::RateLimits(tx)).ok()?;
+        tokio::time::timeout(Duration::from_secs(10), rx).await.ok()?.ok().flatten()
     }
 
     fn is_alive(&self) -> bool {

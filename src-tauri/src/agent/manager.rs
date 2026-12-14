@@ -28,6 +28,11 @@ pub trait AgentBackend: Send + Sync {
     /// Returns once the agent process is gone.
     async fn shutdown(&self);
     fn is_alive(&self) -> bool;
+    /// The account's rate limits (`account/rateLimits/read` result) read on this live process;
+    /// None for agents that cannot, or when the read fails.
+    async fn read_rate_limits(&self) -> Option<serde_json::Value> {
+        None
+    }
     /// The agent's own session id once known (Codex thread, Claude session, ACP session).
     fn native_id(&self) -> Option<String>;
 }
@@ -974,6 +979,20 @@ impl SessionManager {
                 return self.lock().active == 0;
             }
         }
+    }
+
+    /// The Codex rate limits, read on a live Codex process (no new process). None when no Codex chat
+    /// is alive or none answers.
+    pub async fn live_rate_limits(&self) -> Option<serde_json::Value> {
+        let backends: Vec<Backend> = self.lock().sessions.iter().filter(|(k, _)| k.1 == AgentKind::Codex).map(|(_, e)| e.backend.clone()).collect();
+        for b in backends {
+            if b.is_alive() {
+                if let Some(v) = b.read_rate_limits().await {
+                    return Some(v);
+                }
+            }
+        }
+        None
     }
 
     pub async fn live(&self) -> usize {

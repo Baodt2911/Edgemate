@@ -6,6 +6,7 @@ pub mod codex;
 pub mod jsonl;
 pub mod launch;
 pub mod manager;
+pub mod probe;
 pub mod telemetry;
 
 use crate::config::AgentKind;

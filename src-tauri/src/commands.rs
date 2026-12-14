@@ -274,6 +274,7 @@ pub fn ui_event(ev: AgentEvent) -> Option<AgentEvent> {
 }
 pub struct Catalogs(pub Arc<CatalogStore>);
 pub struct Quotas(pub Arc<crate::quota::QuotaStore>);
+pub struct Probes(pub Arc<crate::agent::probe::ProbeHub>);
 
 /// The quota of one agent as of now (windows past their reset time are marked expired).
 #[tauri::command]
@@ -556,9 +557,93 @@ pub fn telemetry_sink(app: AppHandle, recorder: Arc<Recorder>, windows: Arc<crat
     })
 }
 
-/// Ask for a fresh quota read of `agent` (`force` skips the 60 s rule). The reader arrives with the
-/// probe work of Task 7; until then nothing is read.
-pub fn request_quota_read(_app: &AppHandle, _agent: AgentKind, _force: bool) {}
+/// The quota of `agent` after an attempt to refresh it (and whether the store changed). Only Codex
+/// can be read: through a live Codex chat if there is one (no process), else `ask` starts a probe
+/// that reports later. Reads are limited to one per 60 s unless `force`. Claude's numbers come with
+/// its turns and agy has none: those only return what is stored.
+pub async fn refresh_quota_with(store: &crate::quota::QuotaStore, mgr: &SessionManager, agent: AgentKind, force: bool, now: i64, ask: impl FnOnce()) -> (crate::quota::QuotaState, bool) {
+    if agent != AgentKind::Codex || !store.due(agent, now, force) {
+        return (store.get(agent, now), false);
+    }
+    store.note_read(agent, now);
+    if let Some(v) = mgr.live_rate_limits().await {
+        let mut q = crate::quota::from_codex(&v, now);
+        // The snapshot may not name a plan; keep the one known.
+        if q.plan.is_none() {
+            q.plan = store.raw(agent).and_then(|o| o.plan);
+        }
+        store.put(q);
+        return (store.get(agent, now), true);
+    }
+    ask();
+    (store.get(agent, now), false)
+}
+
+async fn refresh_quota_app(app: &AppHandle, agent: AgentKind, force: bool) -> crate::quota::QuotaState {
+    let store = app.state::<Quotas>().0.clone();
+    let mgr = app.state::<Agents>().0.clone();
+    let hub = app.state::<Probes>().0.clone();
+    let cwd = allowed_dir(app, None);
+    let now = now_secs_i64();
+    let (q, updated) = refresh_quota_with(&store, &mgr, agent, force, now, || hub.request_codex(default_spec(AgentKind::Codex), cwd)).await;
+    if updated {
+        let _ = app.emit("quota-updated", &q);
+    }
+    q
+}
+
+/// Ask for a fresh quota read of `agent` in the background (`force` skips the 60 s rule); the
+/// result arrives as `quota-updated`.
+pub fn request_quota_read(app: &AppHandle, agent: AgentKind, force: bool) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        refresh_quota_app(&app, agent, force).await;
+    });
+}
+
+/// The dock asks for the numbers now (opening the quota popover, the retry button).
+#[tauri::command]
+pub async fn refresh_quota(app: AppHandle, agent: AgentKind, force: bool) -> crate::quota::QuotaState {
+    refresh_quota_app(&app, agent, force).await
+}
+
+/// A Codex probe read the account and the limits: the limits go to the store and the dock.
+pub fn codex_extras_sink(app: AppHandle, quotas: Arc<crate::quota::QuotaStore>) -> crate::agent::catalog::ExtrasSink {
+    Arc::new(move |x| {
+        let now = now_secs_i64();
+        let Some(limits) = x.rate_limits else { return };
+        let mut q = crate::quota::from_codex(&limits, now);
+        if q.plan.is_none() {
+            q.plan = x.account.and_then(|a| a.plan_type).or_else(|| quotas.raw(AgentKind::Codex).and_then(|o| o.plan));
+        }
+        quotas.put(q);
+        quotas.note_read(AgentKind::Codex, now);
+        let _ = app.emit("quota-updated", quotas.get(AgentKind::Codex, now));
+    })
+}
+
+/// Background quota read: every 10 minutes while the dock is visible, and when the dock is shown
+/// with an expired Codex window. Claude's numbers cannot be read without a turn; agy has none.
+pub fn start_quota_timer(app: AppHandle) {
+    use tauri::Listener;
+    let a = app.clone();
+    app.listen("dock-shown", move |_| {
+        let expired = a.state::<Quotas>().0.get(AgentKind::Codex, now_secs_i64()).windows.iter().any(|w| w.expired);
+        if expired {
+            request_quota_read(&a, AgentKind::Codex, false);
+        }
+    });
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(600));
+        tick.tick().await; // the startup catalog probe already reads them
+        loop {
+            tick.tick().await;
+            if crate::dock::CURRENT.lock().unwrap().is_some() {
+                request_quota_read(&app, AgentKind::Codex, false);
+            }
+        }
+    });
+}
 
 /// What a rate-limit item did to the store.
 pub enum RateRoute {
@@ -891,6 +976,7 @@ pub fn quit(app: &AppHandle, force: bool) {
     let mgr = app.state::<Agents>().0.clone();
     let app = app.clone();
     let catalogs = app.state::<Catalogs>().0.clone();
+    let probes = app.state::<Probes>().0.clone();
     tauri::async_runtime::spawn(async move {
         if !mgr.shutdown_all().await {
             // Some turn or process did not stop in time: its running answer is marked interrupted
@@ -916,6 +1002,7 @@ pub fn quit(app: &AppHandle, force: bool) {
         if left > 0 {
             eprintln!("edgemate: quit without {left} unsaved history write(s), as asked");
         }
+        probes.shutdown().await;
         catalogs.shutdown().await;
         app.exit(0);
     });
@@ -1444,5 +1531,66 @@ mod tests {
         assert_eq!(resolve_dir(Some("/home/u/proj"), &default, &picked), PathBuf::from("/home/u/proj"));
         assert_eq!(resolve_dir(Some("/home/u/.ssh"), &default, &picked), default);
         assert_eq!(resolve_dir(None, &default, &picked), default);
+    }
+
+    fn fake_codex(envs: &[(&str, String)]) -> crate::agent::launch::LaunchSpec {
+        let f = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-codex.mjs");
+        crate::agent::launch::LaunchSpec { kind: AgentKind::Codex, program: "node".into(), args: vec![f.display().to_string()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
+    }
+
+    #[tokio::test]
+    async fn refresh_quota_is_limited_to_once_per_60_seconds() {
+        let (s, mgr) = (store(), SessionManager::new(|k| crate::agent::launch::LaunchSpec { kind: k, program: "none-here".into(), args: vec![], envs: vec![] }));
+        let asked = std::cell::Cell::new(0);
+        for t in [1000, 1010, 1059] {
+            refresh_quota_with(&s, &mgr, AgentKind::Codex, false, t, || asked.set(asked.get() + 1)).await;
+        }
+        assert_eq!(asked.get(), 1, "the later asks are answered from the store");
+        refresh_quota_with(&s, &mgr, AgentKind::Codex, false, 1060, || asked.set(asked.get() + 1)).await;
+        assert_eq!(asked.get(), 2, "60 s after the last read it may read again");
+    }
+
+    #[tokio::test]
+    async fn refresh_quota_force_bypasses_the_limit() {
+        let (s, mgr) = (store(), SessionManager::new(|k| crate::agent::launch::LaunchSpec { kind: k, program: "none-here".into(), args: vec![], envs: vec![] }));
+        let asked = std::cell::Cell::new(0);
+        for _ in 0..3 {
+            refresh_quota_with(&s, &mgr, AgentKind::Codex, true, 1000, || asked.set(asked.get() + 1)).await;
+        }
+        assert_eq!(asked.get(), 3);
+    }
+
+    #[tokio::test]
+    async fn refresh_quota_for_claude_and_agy_never_spawns() {
+        let (s, mgr) = (store(), SessionManager::new(|k| crate::agent::launch::LaunchSpec { kind: k, program: "none-here".into(), args: vec![], envs: vec![] }));
+        let asked = std::cell::Cell::new(0);
+        s.put(crate::quota::apply_claude(None, &json!({"status":"allowed","rateLimitType":"five_hour","utilization":0.3,"resetsAt":4102444800i64}), 10));
+        for a in [AgentKind::Claude, AgentKind::Agy] {
+            for force in [false, true] {
+                let (q, updated) = refresh_quota_with(&s, &mgr, a, force, 1000, || asked.set(asked.get() + 1)).await;
+                assert!(!updated && q.agent == a);
+            }
+        }
+        assert_eq!(asked.get(), 0);
+        assert_eq!(mgr.live().await, 0);
+        let (q, _) = refresh_quota_with(&s, &mgr, AgentKind::Claude, true, 1000, || {}).await;
+        assert_eq!(q.windows.len(), 1, "the stored state is returned");
+        assert!(s.due(AgentKind::Claude, 1000, false), "a read that never happened is not noted");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn refresh_quota_reads_the_live_chat_without_a_probe() {
+        let (s, mgr) = (store(), SessionManager::new(|_| fake_codex(&[])));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        mgr.send("c1", AgentKind::Codex, std::env::temp_dir(), "hi".into(), tx).await;
+        assert!(mgr.live_rate_limits().await.is_some());
+        let asked = std::cell::Cell::new(0);
+        let (q, updated) = refresh_quota_with(&s, &mgr, AgentKind::Codex, true, 1000, || asked.set(1)).await;
+        assert_eq!(asked.get(), 0, "no second process");
+        assert!(updated);
+        assert_eq!((q.windows[0].used_percent, q.source), (Some(42), crate::quota::QuotaSource::Live));
+        assert_eq!(s.raw(AgentKind::Codex).unwrap().windows.len(), 1, "stored");
+        assert!(!s.due(AgentKind::Codex, 1030, false), "the read is noted");
+        mgr.shutdown_all().await;
     }
 }

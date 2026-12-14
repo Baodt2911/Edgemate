@@ -516,3 +516,29 @@ async fn push_before_the_thread_answer_is_forwarded() {
     assert!(matches!(next_tel(&mut t).await, Telemetry::RateLimit(RateSource::CodexPush(_))));
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn live_backend_reads_rate_limits() {
+    let log = tmp();
+    let b = start(&[("FAKE_LOG", log.path().display().to_string())], quick()).await;
+    let v = tokio::time::timeout(Duration::from_secs(5), b.read_rate_limits()).await.expect("read hung").expect("an answer");
+    assert_eq!(v["rateLimits"]["primary"]["usedPercent"], 42);
+    let l = logged(log.path());
+    assert_eq!(l.lines().filter(|l| l.starts_with("pid:")).count(), 1, "same process, no second one");
+    assert!(l.contains(r#"rate-limits-read:{"excludeResetCreditDetails":true}"#), "{l}");
+    // A second read works too, and a refused read is None.
+    assert!(b.read_rate_limits().await.is_some());
+    b.shutdown().await;
+    assert!(b.read_rate_limits().await.is_none(), "a stopped backend answers nothing");
+}
+
+#[tokio::test]
+async fn refused_rate_limit_read_is_none_and_does_not_disturb_a_turn() {
+    let b = start(&[("FAKE_RATE_READ_ERR", "1".into())], quick()).await;
+    assert!(b.read_rate_limits().await.is_none());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::time::timeout(Duration::from_secs(5), b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false)))).await.expect("turn hung");
+    let evs = drain(&mut rx);
+    assert!(evs.iter().any(|e| matches!(e, AgentEvent::TurnEnd { .. })), "{evs:?}");
+    b.shutdown().await;
+}

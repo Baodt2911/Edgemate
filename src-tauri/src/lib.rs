@@ -101,27 +101,41 @@ pub fn run() {
             app.manage(commands::Hist { history, recorder: recorder.clone(), degraded, files: Default::default(), requests: Default::default() });
             app.manage(AppState { config: Mutex::new(cfg), picked: Mutex::new(Default::default()) });
             // Catalog probes share the chats' process slots (and wait for one when every slot answers).
-            let catalogs = std::sync::Arc::new(agent::catalog::CatalogStore::new(config_dir(app.handle()), agent::catalog::now_secs));
-            let kick = catalogs.clone();
-            let windows = std::sync::Arc::new(context::ContextWindows::new(config_dir(app.handle())));
+            // A Codex catalog probe also reads the account and limits (one process for all three).
             let quotas = std::sync::Arc::new(quota::QuotaStore::new(config_dir(app.handle())));
+            let catalogs = std::sync::Arc::new(
+                agent::catalog::CatalogStore::new(config_dir(app.handle()), agent::catalog::now_secs).with_extras(commands::codex_extras_sink(app.handle().clone(), quotas.clone())),
+            );
+            let windows = std::sync::Arc::new(context::ContextWindows::new(config_dir(app.handle())));
+            // The probe hub needs the manager's slots and the manager needs to kick the hub: it is
+            // filled in once the gate exists.
+            let hub_cell: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<agent::probe::ProbeHub>>> = Default::default();
+            let (kick_catalogs, kick_hub) = (catalogs.clone(), hub_cell.clone());
             let mgr = std::sync::Arc::new(
                 agent::manager::SessionManager::new(agent::launch::default_spec)
                     .with_telemetry(commands::telemetry_sink(app.handle().clone(), recorder.clone(), windows, quotas.clone()))
                     .with_observer(commands::observer(app.handle().clone(), recorder))
                     // Whenever room may have appeared, waiting probes get their turn.
-                    .with_on_free(std::sync::Arc::new(move || kick.kick())),
+                    .with_on_free(std::sync::Arc::new(move || match kick_hub.get() {
+                        Some(h) => h.kick(),
+                        None => kick_catalogs.kick(),
+                    })),
             );
-            {
+            let gate: agent::catalog::Gate = {
                 let m = mgr.clone();
-                catalogs.set_gate(std::sync::Arc::new(move || m.probe_permit().map(|p| Box::new(p) as Box<dyn std::any::Any + Send>)));
-            }
+                std::sync::Arc::new(move || m.probe_permit().map(|p| Box::new(p) as Box<dyn std::any::Any + Send>))
+            };
+            catalogs.set_gate(gate.clone());
+            let hub = agent::probe::ProbeHub::new(gate, catalogs.clone());
+            let _ = hub_cell.set(hub.clone());
             commands::start_reaper(mgr.clone());
             commands::start_cleanup(app.handle().clone());
             commands::quit_on_signal(app.handle());
             app.manage(commands::Agents(mgr));
             app.manage(commands::Catalogs(catalogs));
             app.manage(commands::Quotas(quotas));
+            app.manage(commands::Probes(hub));
+            commands::start_quota_timer(app.handle().clone());
             commands::refresh_all_catalogs(app.handle());
             Ok(())
         })
@@ -155,7 +169,7 @@ pub fn run() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![get_config, set_config, set_last_agent, set_agent_choice, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quota_state, commands::quota_states, commands::quit_app])
+        .invoke_handler(tauri::generate_handler![get_config, set_config, set_last_agent, set_agent_choice, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quota_state, commands::quota_states, commands::refresh_quota, commands::quit_app])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

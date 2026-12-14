@@ -249,3 +249,49 @@ async fn every_folder_asked_for_gets_its_probe() {
         assert_eq!(c.cwd, d.path().display().to_string());
     }
 }
+
+fn pids(log: &std::path::Path) -> usize {
+    std::fs::read_to_string(log).unwrap_or_default().lines().filter(|l| l.starts_with("pid:")).count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_probe_reads_account_and_limits_in_one_process() {
+    use edgemate_lib::agent::catalog::CodexExtras;
+    use std::sync::Mutex;
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let got: Arc<Mutex<Vec<CodexExtras>>> = Default::default();
+    let g = got.clone();
+    let store = Arc::new(CatalogStore::new(dir.path().to_path_buf(), || 1000).with_extras(Arc::new(move |x| g.lock().unwrap().push(x))));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let s = spec(AgentKind::Codex, &[("FAKE_LOG", log.path().display().to_string())]);
+    assert!(store.refresh(s, std::env::temp_dir(), T, move |c| drop(tx.send(c))));
+    let c = tokio::time::timeout(T, rx).await.unwrap().unwrap();
+    assert_eq!(c.status, CatalogStatus::Ready);
+    assert_eq!(pids(log.path()), 1, "one process for catalog, account and limits");
+    let x = got.lock().unwrap().clone();
+    assert_eq!(x.len(), 1);
+    let a = x[0].account.clone().unwrap();
+    assert_eq!((a.signed_in, a.kind.as_deref(), a.plan_type.as_deref()), (true, Some("chatgpt"), Some("pro")));
+    assert_eq!(x[0].rate_limits.as_ref().unwrap()["rateLimits"]["primary"]["usedPercent"], 42);
+    let log = std::fs::read_to_string(log.path()).unwrap();
+    assert!(log.contains(r#"rate-limits-read:{"excludeResetCreditDetails":true}"#), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_out_account_is_reported_not_as_error() {
+    use edgemate_lib::agent::catalog::CodexExtras;
+    use std::sync::Mutex;
+    let dir = tempfile::tempdir().unwrap();
+    let got: Arc<Mutex<Vec<CodexExtras>>> = Default::default();
+    let g = got.clone();
+    let store = Arc::new(CatalogStore::new(dir.path().to_path_buf(), || 1000).with_extras(Arc::new(move |x| g.lock().unwrap().push(x))));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    store.refresh(spec(AgentKind::Codex, &[("FAKE_SIGNED_OUT", "1".into())]), std::env::temp_dir(), T, move |c| drop(tx.send(c)));
+    let c = tokio::time::timeout(T, rx).await.unwrap().unwrap();
+    assert_eq!(c.status, CatalogStatus::SignedOut);
+    let x = got.lock().unwrap().clone();
+    assert_eq!(x.len(), 1);
+    assert_eq!(x[0].account.as_ref().map(|a| (a.signed_in, a.kind.clone())), Some((false, None)));
+    assert!(x[0].rate_limits.is_none());
+}
