@@ -318,7 +318,12 @@ impl SessionManager {
             g.retiring += 1;
             g.active += 1;
             let me = self.clone();
-            tokio::spawn(async move { me.retire_counted(vec![e.backend]).await });
+            // Asked from a synchronous Tauri command, possibly outside any Tokio runtime.
+            let job = async move { me.retire_counted(vec![e.backend]).await };
+            match tokio::runtime::Handle::try_current() {
+                Ok(h) => drop(h.spawn(job)),
+                Err(_) => drop(tauri::async_runtime::spawn(job)),
+            }
         }
         g.probes += 1;
         Some(ProbePermit(self.clone()))

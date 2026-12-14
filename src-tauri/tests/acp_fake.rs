@@ -945,3 +945,23 @@ async fn a_prompt_the_agent_never_answered_is_not_accepted() {
     assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Accepted { .. })), "{evs:?}");
     b.shutdown().await;
 }
+
+// ---- third review
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_permit_asked_outside_the_runtime_makes_room() {
+    let m = Arc::new(SessionManager::new(factory(vec![])).with_max_live(1));
+    turn(&m, "c1", AgentKind::Agy).await; // one idle process fills the only slot
+    let m2 = m.clone();
+    // A synchronous Tauri command runs on a plain thread, outside any Tokio runtime.
+    let got = std::thread::spawn(move || m2.probe_permit().map(|p| drop(p)).is_some()).join();
+    assert_eq!(got.ok(), Some(true), "no panic, and the idle process gives way");
+    for _ in 0..100 {
+        if m.live().await == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(m.live().await, 0);
+    m.shutdown_all().await;
+}
