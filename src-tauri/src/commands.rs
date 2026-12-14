@@ -15,12 +15,17 @@ use tauri::{AppHandle, Emitter, Manager, State};
 pub struct Agents(pub Arc<SessionManager>);
 
 /// The conversation history and the recorder that writes agent events into it.
+/// Held from checking a send's images until they are recorded, and from counting a deleted chat's
+/// images until they are removed: an image is never removed while a send adopts it.
+pub type Files = tokio::sync::Mutex<()>;
+
 pub struct Hist {
     pub history: Arc<History>,
     pub recorder: Arc<Recorder>,
     /// The history file could not be opened (an in-memory store stands in): nothing on disk is
     /// cleaned up, and new chats last only until the app quits.
     pub degraded: bool,
+    pub files: Arc<Files>,
 }
 
 impl Hist {
@@ -90,14 +95,16 @@ fn remove_files(dir: &Path, files: Vec<PathBuf>) -> usize {
 
 /// Delete a conversation: no new turn may start there meanwhile; its turn and agents stop first
 /// (nothing is deleted if they do not), then it leaves the history and its own images go.
-pub async fn delete_now(mgr: &SessionManager, h: &History, attachments: &Path, id: &str) -> Result<usize, String> {
+pub async fn delete_now(mgr: &SessionManager, h: &History, files: &Files, attachments: &Path, id: &str) -> Result<usize, String> {
     mgr.block(id);
     let r = async {
         if !mgr.discard(id).await {
             return Err("busy".to_string());
         }
-        let files = h.delete(id).map_err(|_| "delete_failed".to_string())?;
-        Ok(remove_files(attachments, files))
+        // No send is between checking its images and recording them: what is still in use is known.
+        let _f = files.lock().await;
+        let gone = h.delete(id).map_err(|_| "delete_failed".to_string())?;
+        Ok(remove_files(attachments, gone))
     }
     .await;
     mgr.unblock(id);
@@ -105,21 +112,27 @@ pub async fn delete_now(mgr: &SessionManager, h: &History, attachments: &Path, i
 }
 
 /// Delete exactly the conversations in `ids` (the list confirmed by the user); no turn may start
-/// anywhere meanwhile. Returns the ids actually deleted.
-pub async fn delete_many(mgr: &SessionManager, h: &History, attachments: &Path, ids: &[String]) -> Vec<String> {
+/// anywhere meanwhile. Returns the ids deleted and those that could not be (a turn that would not
+/// stop, a failed write). An image whose file could not be removed is left to the startup sweep.
+pub async fn delete_many(mgr: &SessionManager, h: &History, files: &Files, attachments: &Path, ids: &[String]) -> (Vec<String>, Vec<String>) {
     mgr.block_all(true);
-    let mut done = vec![];
+    let (mut done, mut failed) = (vec![], vec![]);
     for id in ids {
         if !mgr.discard(id).await {
+            failed.push(id.clone());
             continue;
         }
-        if let Ok(files) = h.delete(id) {
-            remove_files(attachments, files);
-            done.push(id.clone());
+        let _f = files.lock().await;
+        match h.delete(id) {
+            Ok(gone) => {
+                remove_files(attachments, gone);
+                done.push(id.clone());
+            }
+            Err(_) => failed.push(id.clone()),
         }
     }
     mgr.block_all(false);
-    done
+    (done, failed)
 }
 
 /// What the webview may see of an event. Tool titles (commands, paths) can hold secrets typed into
@@ -213,6 +226,8 @@ pub async fn send_prompt(
     }
     let data_dir = app.path().app_data_dir().map_err(|_| "bad_attachment".to_string())?;
     let images: Vec<PathBuf> = images.unwrap_or_default().into_iter().map(PathBuf::from).collect();
+    let files = app.state::<Hist>().files.clone();
+    let adopting = files.lock_owned().await;
     let images = if images.is_empty() { images } else { crate::attachments::validate(&images, &data_dir).map_err(String::from)? };
     let mgr = app.state::<Agents>().0.clone();
     let (history, recorder) = {
@@ -258,6 +273,7 @@ pub async fn send_prompt(
         let (text, raw) = (text.clone(), raw.clone());
         tauri::async_runtime::spawn_blocking(move || plan_send(&h, &conv, &folder, &choice, &text, &raw, &images, now_ms())).await
     };
+    drop(adopting); // the images are recorded (or the send failed)
     let planned = match planned {
         Ok(Ok(p)) => p,
         _ => {
@@ -432,7 +448,8 @@ pub async fn delete_conversation(app: AppHandle, id: String) -> Result<(), Strin
         return Err("not_found".into());
     }
     let dir = app.path().app_data_dir().map_err(|_| "delete_failed".to_string())?.join("attachments");
-    delete_now(&mgr, &history, &dir, &id).await?;
+    let files = app.state::<Hist>().files.clone();
+    delete_now(&mgr, &history, &files, &dir, &id).await?;
     let _ = app.emit("conversation-deleted", id);
     Ok(())
 }
@@ -445,10 +462,16 @@ pub async fn delete_all_conversations(app: AppHandle) -> Result<(), String> {
     let history = app.state::<Hist>().history.clone();
     let dir = app.path().app_data_dir().map_err(|_| "delete_failed".to_string())?.join("attachments");
     let ids: Vec<String> = history.list("", 0, u32::MAX).map_err(|_| "delete_failed".to_string())?.into_iter().map(|s| s.id).collect();
-    for id in delete_many(&mgr, &history, &dir, &ids).await {
+    let files = app.state::<Hist>().files.clone();
+    let (done, failed) = delete_many(&mgr, &history, &files, &dir, &ids).await;
+    for id in done {
         let _ = app.emit("conversation-deleted", id);
     }
-    Ok(())
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err("delete_partial".into())
+    }
 }
 
 /// A saved image of a conversation, as a data URL (only files Edgemate saved itself).
@@ -639,7 +662,7 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        assert_eq!(delete_now(&mgr, &h, dir.path(), "c").await, Ok(1));
+        assert_eq!(delete_now(&mgr, &h, &Files::default(), dir.path(), "c").await, Ok(1));
         run.await.unwrap();
         assert_eq!(mgr.live().await, 0);
         assert!(!img.exists());
@@ -656,18 +679,57 @@ mod tests {
         let snapshot: Vec<String> = h.list("", 0, u32::MAX).unwrap().into_iter().map(|s| s.id).collect();
         h.begin_send("new", "/w", &c, "new", &[], 2).unwrap(); // sent while the delete was confirmed
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(delete_many(&mgr, &h, dir.path(), &snapshot).await, vec!["old".to_string()]);
+        assert_eq!(delete_many(&mgr, &h, &Files::default(), dir.path(), &snapshot).await, (vec!["old".to_string()], vec![]));
         assert!(h.load("new").unwrap().is_some());
         assert!(mgr.reserve_for("x", crate::config::AgentKind::Agy).is_ok(), "sending works again afterwards");
+    }
+
+    #[tokio::test]
+    async fn delete_all_reports_the_chats_it_could_not_delete() {
+        use crate::agent::manager::SessionManager;
+        let mgr = SessionManager::new(crate::agent::launch::default_spec);
+        let h = crate::history::History::open_in_memory().unwrap();
+        let c = crate::history::ConvChoice { agent: crate::config::AgentKind::Agy, model: None, effort: None };
+        h.begin_send("a", "/w", &c, "a", &[], 1).unwrap();
+        h.fail_writes(true);
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(delete_many(&mgr, &h, &Files::default(), dir.path(), &["a".to_string()]).await, (vec![], vec!["a".to_string()]));
+        h.fail_writes(false);
+        assert!(h.load("a").unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn delete_waits_for_an_image_being_adopted() {
+        use crate::agent::manager::SessionManager;
+        let mgr = Arc::new(SessionManager::new(crate::agent::launch::default_spec));
+        let h = Arc::new(crate::history::History::open_in_memory().unwrap());
+        let c = crate::history::ConvChoice { agent: crate::config::AgentKind::Agy, model: None, effort: None };
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("a.png");
+        std::fs::write(&img, b"x").unwrap();
+        h.begin_send("a", "/w", &c, "q", std::slice::from_ref(&img), 1).unwrap();
+        let files = Arc::new(Files::default());
+        // A send to B has checked the image and is about to record it.
+        let held = files.clone().lock_owned().await;
+        let del = {
+            let (mgr, h, files, d) = (mgr.clone(), h.clone(), files.clone(), dir.path().to_path_buf());
+            tokio::spawn(async move { delete_now(&mgr, &h, &files, &d, "a").await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(h.load("a").unwrap().is_some(), "the delete waits for the send");
+        h.begin_send("b", "/w", &c, "q", std::slice::from_ref(&img), 2).unwrap();
+        drop(held);
+        assert_eq!(del.await.unwrap(), Ok(0));
+        assert!(img.exists(), "B still uses the image");
     }
 
     #[test]
     fn degraded_storage_refuses_what_must_last() {
         let h = Arc::new(History::open_in_memory().unwrap());
         let rec = Arc::new(Recorder::new(h.clone(), Arc::new(std::sync::Mutex::new(None))));
-        let hist = Hist { history: h.clone(), recorder: rec.clone(), degraded: true };
+        let hist = Hist { history: h.clone(), recorder: rec.clone(), degraded: true, files: Default::default() };
         assert_eq!(hist.durable(), Err("storage_unavailable".to_string()));
-        let hist = Hist { history: h, recorder: rec, degraded: false };
+        let hist = Hist { history: h, recorder: rec, degraded: false, files: Default::default() };
         assert_eq!(hist.durable(), Ok(()));
     }
 

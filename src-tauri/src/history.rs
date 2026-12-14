@@ -806,6 +806,7 @@ impl History {
 
     /// Delete a conversation; returns its image files that no other conversation uses.
     pub fn delete(&self, conv: &str) -> R<Vec<PathBuf>> {
+        self.check_fail()?;
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         let paths: Vec<String> = {
