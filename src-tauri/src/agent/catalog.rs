@@ -238,7 +238,7 @@ pub async fn fetch(spec: &LaunchSpec, cwd: &Path, timeout: Duration) -> Catalog 
 /// As `fetch`, recording the probe's pid in `live` while it runs (so Quit can end it).
 async fn fetch_tracked(spec: &LaunchSpec, cwd: &Path, timeout: Duration, live: Option<&Mutex<HashSet<u32>>>) -> Catalog {
     let kind = spec.kind;
-    let here = |s| Catalog { cwd: cwd.display().to_string(), ..Catalog::empty(kind, s) };
+    let here = |s| Catalog { cwd: cwd.display().to_string(), fetched_at: now_secs(), ..Catalog::empty(kind, s) };
     let Ok((program, args)) = resolve(spec) else { return here(CatalogStatus::NotFound) };
     let Ok((child, rx)) = Child::spawn(&program, &args, &spec.envs, cwd).await else { return here(CatalogStatus::Failed) };
     let pid = child.pid();
@@ -260,6 +260,8 @@ async fn fetch_tracked(spec: &LaunchSpec, cwd: &Path, timeout: Duration, live: O
     }
     let mut c = out.unwrap_or_else(|| Catalog::empty(kind, CatalogStatus::Failed));
     c.cwd = cwd.display().to_string();
+    // Every outcome is stamped, so a later "signed out" or "not found" replaces an older list.
+    c.fetched_at = now_secs();
     c
 }
 
@@ -268,6 +270,13 @@ const FILE: &str = "catalog.json";
 pub const STALE_SECS: u64 = 600;
 /// A probe that failed (missing CLI, signed out, error) is not tried again sooner than this.
 pub const RETRY_SECS: u64 = 60;
+
+struct PendingProbe {
+    spec: LaunchSpec,
+    cwd: PathBuf,
+    timeout: Duration,
+    done: Box<dyn FnOnce(Catalog) + Send>,
+}
 
 /// Catalogs in memory and on disk; tells the caller when a refresh is due and owns the probes
 /// it starts, so Quit can stop them.
@@ -281,6 +290,8 @@ pub struct CatalogStore {
     tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     /// Pids of running probes.
     live: Arc<Mutex<HashSet<u32>>>,
+    /// A probe asked for while one of the same agent ran (another folder): run next.
+    pending: Mutex<HashMap<AgentKind, PendingProbe>>,
     disk: Mutex<()>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
@@ -300,6 +311,7 @@ impl CatalogStore {
             closing: Default::default(),
             tasks: Mutex::new(vec![]),
             live: Default::default(),
+            pending: Mutex::new(HashMap::new()),
             disk: Mutex::new(()),
             now: Arc::new(now),
         }
@@ -367,10 +379,25 @@ impl CatalogStore {
     /// Probe `spec.kind` in `cwd` in the background; `done` gets the stored result. False when a
     /// probe is already running or the app is quitting.
     pub fn refresh(self: &Arc<Self>, spec: LaunchSpec, cwd: PathBuf, timeout: Duration, done: impl FnOnce(Catalog) + Send + 'static) -> bool {
+        self.refresh_boxed(spec, cwd, timeout, Box::new(done))
+    }
+
+    fn refresh_boxed(self: &Arc<Self>, spec: LaunchSpec, cwd: PathBuf, timeout: Duration, done: Box<dyn FnOnce(Catalog) + Send>) -> bool {
         let agent = spec.kind;
         // Admission and registration under one lock with Quit: no probe can slip past shutdown.
         let mut tasks = self.tasks.lock().unwrap();
-        if self.closing() || !self.begin(agent) {
+        if self.closing() {
+            return false;
+        }
+        if !self.begin(agent) {
+            // Busy with this agent: probe this folder next (the latest ask wins), and drop the
+            // running probe's answer if it was for another folder.
+            let dir = cwd.display().to_string();
+            let running_same = self.tries.lock().unwrap().get(&agent).is_some_and(|(_, d)| *d == dir);
+            if !running_same {
+                self.note_attempt(agent, &dir);
+                self.pending.lock().unwrap().insert(agent, PendingProbe { spec, cwd, timeout, done });
+            }
             return false;
         }
         let dir = cwd.display().to_string();
@@ -384,6 +411,10 @@ impl CatalogStore {
                 done(me.get(agent, &dir).0);
             }
             me.end(agent);
+            let next = me.pending.lock().unwrap().remove(&agent);
+            if let Some(p) = next {
+                me.refresh_boxed(p.spec, p.cwd, p.timeout, p.done);
+            }
         });
         tasks.retain(|t| !t.inner().is_finished());
         tasks.push(h);

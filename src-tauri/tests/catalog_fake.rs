@@ -141,3 +141,33 @@ async fn quit_kills_a_hung_probe() {
     assert!(!alive, "probe {pid} outlived Quit");
     assert!(!store.refresh(spec(AgentKind::Codex, &[]), std::env::temp_dir(), T, |_| {}), "no probe may start after Quit");
 }
+
+#[tokio::test]
+async fn every_outcome_carries_its_time() {
+    let s = LaunchSpec { kind: AgentKind::Codex, program: "codex-does-not-exist".into(), args: vec![], envs: vec![] };
+    assert!(fetch(&s, &std::env::temp_dir(), T).await.fetched_at > 0);
+}
+
+#[tokio::test]
+async fn a_folder_asked_during_a_probe_is_probed_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let store = Arc::new(CatalogStore::new(dir.path().to_path_buf(), edgemate_lib::agent::catalog::now_secs));
+    let slow = spec(AgentKind::Codex, &[("FAKE_INIT_DELAY", "300".into())]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let t1 = tx.clone();
+    assert!(store.refresh(slow.clone(), a.path().to_path_buf(), T, move |c| { let _ = t1.send(c.cwd); }));
+    let t2 = tx.clone();
+    assert!(!store.refresh(slow, b.path().to_path_buf(), T, move |c| { let _ = t2.send(c.cwd); }), "one probe at a time");
+    let want = b.path().display().to_string();
+    let got = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if rx.recv().await == Some(want.clone()) {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(got.is_ok(), "the folder asked during a probe was never probed");
+    assert_eq!(store.get(AgentKind::Codex, &want).0.cwd, want);
+}

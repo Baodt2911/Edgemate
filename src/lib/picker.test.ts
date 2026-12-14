@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { resolveChoice, effortsFor, chipLabel, canSwitchAgent, imagesAllowed, effortForModel, newerCatalog } from "./picker";
+import { resolveChoice, effortsFor, chipLabel, canSwitchAgent, imagesAllowed, effortForModel, newerCatalog, acceptCatalog } from "./picker";
 import { createChat, userMessage } from "./chatStore";
 import type { Catalog } from "./api";
 
@@ -70,5 +70,18 @@ describe("picker", () => {
     expect(newerCatalog(null, loading)).toBe(loading);
     const fresher = { ...cat, fetched_at: 9 };
     expect(newerCatalog(cat, fresher)).toBe(fresher);
+  });
+  it("a later sign-out or missing CLI replaces a loaded list", () => {
+    const signedOut = { ...cat, status: "signed_out" as const, models: [], fetched_at: 9 };
+    expect(newerCatalog({ ...cat, fetched_at: 5 }, signedOut)).toBe(signedOut);
+    const missing = { ...cat, status: "not_found" as const, models: [], fetched_at: 9 };
+    const loading = { ...cat, status: "loading" as const, models: [], fetched_at: 0 };
+    expect(newerCatalog(missing, loading)).toBe(missing);
+  });
+  it("a catalog for another folder is not taken", () => {
+    const other = { ...cat, cwd: "/other", fetched_at: 99 };
+    expect(acceptCatalog(cat, other, "/w")).toBe(cat);
+    const mine = { ...cat, cwd: "/w", fetched_at: 99 };
+    expect(acceptCatalog(cat, mine, "/w")).toBe(mine);
   });
 });

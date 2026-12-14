@@ -41,9 +41,17 @@ export function chipLabel(cat: Catalog | null, c: Choice | null): string {
  *  land after the finished probe), so an older or emptier one never replaces a newer one. */
 export function newerCatalog(cur: Catalog | null, next: Catalog): Catalog {
   if (!cur) return next;
+  if (next.status === "loading" && cur.status !== "loading") return cur;
   if (next.fetched_at < cur.fetched_at) return cur;
   if (next.fetched_at === cur.fetched_at && next.models.length === 0 && cur.models.length > 0) return cur;
   return next;
+}
+
+/** As newerCatalog, but only for the folder the chat works in (another folder's commands and
+ *  skills must not show up here). */
+export function acceptCatalog(cur: Catalog | null, next: Catalog, cwd: string | null): Catalog | null {
+  if (cwd && next.cwd && next.cwd !== cwd) return cur;
+  return newerCatalog(cur, next);
 }
 
 /** Switching agent opens a new chat; not while the current one is answering. */

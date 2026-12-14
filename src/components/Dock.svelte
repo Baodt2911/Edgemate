@@ -13,7 +13,7 @@
   import { whenSubscribed } from "$lib/ready";
   import Picker from "./Picker.svelte";
   import { agentMeta } from "$lib/agents";
-  import { canSwitchAgent, chipLabel, imagesAllowed, resolveChoice, effortForModel, newerCatalog, type Choice } from "$lib/picker";
+  import { canSwitchAgent, chipLabel, imagesAllowed, resolveChoice, effortForModel, acceptCatalog, type Choice } from "$lib/picker";
   import { skillRefs } from "$lib/autocomplete";
   import { createTurnTracker } from "$lib/turns";
 
@@ -28,7 +28,10 @@
   let agent = $state<api.AgentKind>("agy");
   /** The folder probes and @ search use: the chat's folder, else the default one. */
   const workDir = () => folder ?? cfg?.default_cwd ?? null;
-  const keepCatalog = (c: api.Catalog) => { catalogs[c.agent] = newerCatalog(catalogs[c.agent], c); };
+  const keepCatalog = (c: api.Catalog) => {
+    const kept = acceptCatalog(catalogs[c.agent], c, workDir());
+    if (kept) catalogs[c.agent] = kept;
+  };
   const loadCatalog = (a: api.AgentKind) => api.agentCatalog(a, workDir()).then(keepCatalog).catch(() => {});
   const catalog = $derived(catalogs[agent]);
   const choice = $derived<Choice | null>(resolveChoice(catalog, cfg?.choices?.[agent] ?? null));
@@ -110,6 +113,7 @@
     chat = createChat(crypto.randomUUID());
     turns.reset();
     folder = null;
+    loadCatalog(agent); // back to the default folder's commands and skills
     composer?.focus();
   }
   /** False when the dock refuses the send (the composer then keeps the draft). */
@@ -172,7 +176,7 @@
     if (chat.running) return;
     menuOpen = false;
     pickerOpen = true;
-    loadCatalog(agent);
+    for (const a of ["agy", "codex", "claude"] as const) loadCatalog(a); // a CLI may have been installed or signed in since
   }
   async function stop() {
     const convId = chat.convId;

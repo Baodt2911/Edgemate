@@ -61,6 +61,7 @@ rl.on("line", (line) => {
   switch (m.method) {
     case "initialize":
       if (env.FAKE_HANG_INIT === "1") return;
+      if (env.FAKE_INIT_DELAY) return setTimeout(() => out({ id: m.id, result: { userAgent: "fake-codex/0.0.0" } }), Number(env.FAKE_INIT_DELAY));
       return out({ id: m.id, result: { userAgent: "fake-codex/0.0.0", codexHome: "/tmp", platformFamily: "unix", platformOs: "linux" } });
     case "initialized":
       return;
