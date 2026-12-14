@@ -405,7 +405,7 @@ async fn a_model_change_abandoned_by_stop_is_sent_again() {
 async fn resume(envs: &[(&str, String)], id: &str) -> Result<ClaudeBackend, StartError> {
     let (_c, rx) = oneshot::channel();
     std::mem::forget(_c);
-    ClaudeBackend::spawn_with(spec(envs), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx, &Prompt::text("x"), Some(id.to_string())).await
+    ClaudeBackend::spawn_with(spec(envs), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx, &Prompt::text("x"), Some(id.to_string()), edgemate_lib::agent::telemetry::discard()).await
 }
 
 #[tokio::test]

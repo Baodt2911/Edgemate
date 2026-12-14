@@ -1,8 +1,10 @@
 //! Writes agent events into the history (so chats running in the background are kept), and plans
 //! what a send gives the agent: the question, with the handoff of what it has not seen.
 use crate::agent::manager::{Fallback, Start};
+use crate::agent::telemetry::{ContextSample, Telemetry, TelemetryMsg};
 use crate::agent::{AgentEvent, Prompt};
 use crate::config::AgentKind;
+use crate::context::ContextState;
 use crate::handoff::{build, with_question, Mode, DEFAULT_BUDGET};
 use crate::history::{ConvChoice, ConvSummary, Conversation, History, MsgStatus};
 use std::collections::HashMap;
@@ -64,6 +66,31 @@ pub struct Recorder {
     unsaved: Mutex<std::collections::HashSet<String>>,
     /// Notices for the dock (taken by the observer and the flusher).
     live: Mutex<Vec<AgentEvent>>,
+    /// Context readings that arrived before their session row, kept until it exists.
+    held_ctx: Mutex<HashMap<(String, AgentKind), Held>>,
+    /// Context states the dock must be told about (a reset, a cleared compaction mark).
+    ctx_out: Mutex<Vec<ContextState>>,
+}
+
+/// A context reading waiting for its session row.
+struct Held {
+    sample: Option<ContextSample>,
+    compacted: bool,
+    at: i64,
+}
+
+impl Held {
+    fn state(&self, conv: &str, agent: AgentKind) -> ContextState {
+        let mut st = ContextState::empty(conv.to_string(), agent);
+        if let Some(s) = &self.sample {
+            st.used = s.used;
+            st.window = s.window.unwrap_or(0);
+            st.compact_threshold = s.compact_threshold;
+        }
+        st.compacted = self.compacted;
+        st.at = self.at;
+        st
+    }
 }
 
 fn conv_of(ev: &AgentEvent) -> &str {
@@ -81,13 +108,98 @@ fn conv_of(ev: &AgentEvent) -> &str {
 
 impl Recorder {
     pub fn new(history: Arc<History>, open: Arc<Mutex<Option<String>>>) -> Self {
-        Self { history, open, turns: Mutex::new(HashMap::new()), queue: Mutex::new(vec![]), unsaved: Mutex::new(Default::default()), live: Mutex::new(vec![]) }
+        Self { history, open, turns: Mutex::new(HashMap::new()), queue: Mutex::new(vec![]), unsaved: Mutex::new(Default::default()), live: Mutex::new(vec![]), held_ctx: Mutex::new(HashMap::new()), ctx_out: Mutex::new(vec![]) }
     }
 
     /// A turn starts on answer row `answer` (written by `plan_send`), in session `native` when
     /// it resumes one.
     pub fn begin_turn(&self, conv: &str, answer: i64, agent: AgentKind, slash: bool, native: Option<String>) {
+        self.clear_compacted(conv, agent);
         self.turns.lock().unwrap().insert(conv.to_string(), Rec { seq: answer, agent, slash, accepted: false, native, lost: false, buf: String::new(), last: Instant::now() });
+    }
+
+    /// The compaction mark lasts until the next turn begins; the dock is told when it clears.
+    fn clear_compacted(&self, conv: &str, agent: AgentKind) {
+        let key = (conv.to_string(), agent);
+        let mut told = None;
+        if let Some(h) = self.held_ctx.lock().unwrap().get_mut(&key) {
+            if std::mem::take(&mut h.compacted) {
+                told = Some(h.state(conv, agent));
+            }
+        }
+        if told.is_none() {
+            if let Ok(Some(mut st)) = self.history.context(conv, agent) {
+                if st.compacted && self.history.set_compacted(conv, agent, false).is_ok() {
+                    st.compacted = false;
+                    told = Some(st);
+                }
+            }
+        }
+        if let Some(st) = told {
+            self.ctx_out.lock().unwrap().push(st);
+        }
+    }
+
+    /// An agent's telemetry: context and compaction are written with the session (or held until
+    /// it exists) and the new state returned for the dock. Rate limits are not the recorder's.
+    pub fn on_telemetry(&self, m: &TelemetryMsg, now: i64) -> Option<ContextState> {
+        let key = (m.conv_id.clone(), m.agent);
+        match &m.item {
+            Telemetry::Context(s) => {
+                let mut held = self.held_ctx.lock().unwrap();
+                let compacted = match held.get(&key) {
+                    Some(h) => h.compacted,
+                    None => self.history.context(&m.conv_id, m.agent).ok().flatten().is_some_and(|c| c.compacted),
+                };
+                if self.history.set_context(&m.conv_id, m.agent, s, compacted, now) == Ok(true) {
+                    held.remove(&key);
+                    drop(held);
+                    return self.history.context(&m.conv_id, m.agent).ok().flatten();
+                }
+                let h = Held { sample: Some(s.clone()), compacted, at: now };
+                let st = h.state(&m.conv_id, m.agent);
+                held.insert(key, h);
+                Some(st)
+            }
+            Telemetry::Compacted => {
+                let mut held = self.held_ctx.lock().unwrap();
+                if let Some(h) = held.get_mut(&key) {
+                    h.compacted = true;
+                    return Some(h.state(&m.conv_id, m.agent));
+                }
+                if let Ok(Some(mut st)) = self.history.context(&m.conv_id, m.agent) {
+                    if self.history.set_compacted(&m.conv_id, m.agent, true).is_ok() {
+                        st.compacted = true;
+                        return Some(st);
+                    }
+                }
+                // No session row yet (or the write failed): keep the mark with what is known.
+                let h = Held { sample: None, compacted: true, at: now };
+                let st = h.state(&m.conv_id, m.agent);
+                held.insert(key, h);
+                Some(st)
+            }
+            Telemetry::RateLimit(_) => None,
+        }
+    }
+
+    /// Writes the held readings of sessions whose row exists now.
+    fn write_held_ctx(&self, conv: &str, agent: AgentKind) {
+        let mut held = self.held_ctx.lock().unwrap();
+        let key = (conv.to_string(), agent);
+        let Some(h) = held.get(&key) else { return };
+        let ok = match &h.sample {
+            Some(s) => self.history.set_context(conv, agent, s, h.compacted, h.at) == Ok(true),
+            None => self.history.context(conv, agent).ok().flatten().is_some() && self.history.set_compacted(conv, agent, h.compacted).is_ok(),
+        };
+        if ok {
+            held.remove(&key);
+        }
+    }
+
+    /// Context states changed by the recorder itself since the last call.
+    pub fn take_context(&self) -> Vec<ContextState> {
+        std::mem::take(&mut *self.ctx_out.lock().unwrap())
     }
 
     fn live_notice(&self, conv: &str, code: &str) {
@@ -119,12 +231,25 @@ impl Recorder {
     fn write(&self, conv: &str, op: &Op) -> bool {
         let h = &self.history;
         match op {
-            Op::Session { agent, native } => h.set_session(conv, *agent, native).is_ok(),
+            Op::Session { agent, native } => {
+                let ok = h.set_session(conv, *agent, native).is_ok();
+                if ok {
+                    self.write_held_ctx(conv, *agent);
+                }
+                ok
+            }
             Op::Accept { agent, seq, native, settles } => h.accept(conv, *agent, *seq, native, *settles).is_ok(),
             Op::Tool { seq, call_id, kind, title } => h.add_tool(conv, *seq, call_id, *kind, title).is_ok(),
             Op::ToolDone { seq, call_id, output, exit_code, ok } => h.finish_tool(conv, *seq, call_id, output, *exit_code, *ok).is_ok(),
             Op::Notice { code, at, turn } => h.add_notice(conv, code, None, *at, *turn).is_ok(),
-            Op::Reset { agent, until } => h.reset_session(conv, *agent, *until).is_ok(),
+            Op::Reset { agent, until } => {
+                let ok = h.reset_session(conv, *agent, *until).is_ok();
+                if ok {
+                    self.held_ctx.lock().unwrap().remove(&(conv.to_string(), *agent));
+                    self.ctx_out.lock().unwrap().push(ContextState::empty(conv.to_string(), *agent));
+                }
+                ok
+            }
             Op::Finish { seq, text, status, at, unread } => h.finish_with_text(conv, *seq, text, *status, *unread, *at).is_ok(),
         }
     }
@@ -191,6 +316,7 @@ impl Recorder {
         self.queue.lock().unwrap().retain(|(c, _)| c != conv);
         self.unsaved.lock().unwrap().remove(conv);
         self.turns.lock().unwrap().remove(conv);
+        self.held_ctx.lock().unwrap().retain(|(c, _), _| c != conv);
     }
 
     /// A notice in the transcript, and for the dock now.
@@ -400,6 +526,7 @@ pub fn plan_send(h: &Arc<History>, conv: &str, folder: &str, choice: &ConvChoice
 mod tests {
     use super::*;
     use crate::agent::{AgentEvent, ErrorCode, ToolKind};
+    use crate::agent::telemetry::{ContextSample, RateSource, Telemetry, TelemetryMsg};
     use crate::history::{ConvChoice, MsgStatus};
 
     fn ch(agent: AgentKind) -> ConvChoice {
@@ -774,5 +901,82 @@ mod tests {
         let m = &h.load("c").unwrap().unwrap().messages[0];
         assert_eq!(m.text, raw);
         assert_eq!(m.images, vec!["/d/a.png".to_string()]);
+    }
+
+    fn tel(agent: AgentKind, item: Telemetry) -> TelemetryMsg {
+        TelemetryMsg { conv_id: "c".into(), agent, item }
+    }
+    fn ctx(used: u64, window: Option<u64>) -> Telemetry {
+        Telemetry::Context(ContextSample { used, window, compact_threshold: None, model: None })
+    }
+
+    #[test]
+    fn context_before_session_is_kept_then_written() {
+        let h = hist();
+        let r = rec(&h);
+        let p = plan_send(&h, "c", "/w", &ch(AgentKind::Codex), "q", "q", &[], 1).unwrap();
+        r.begin_turn("c", p.answer, AgentKind::Codex, p.slash, None);
+        // The sample comes first; the dock already gets it.
+        let st = r.on_telemetry(&tel(AgentKind::Codex, ctx(500, Some(1000))), 7).unwrap();
+        assert_eq!((st.used, st.window, st.at), (500, 1000, 7));
+        assert_eq!(h.context("c", AgentKind::Codex).unwrap(), None, "no session row yet");
+        r.on_event(&session(AgentKind::Codex, "th"), 8);
+        let saved = h.context("c", AgentKind::Codex).unwrap().unwrap();
+        assert_eq!((saved.used, saved.window, saved.at), (500, 1000, 7));
+    }
+
+    #[test]
+    fn compacted_is_set_by_signal_and_cleared_when_next_turn_begins() {
+        let h = hist();
+        let r = rec(&h);
+        let p = plan_send(&h, "c", "/w", &ch(AgentKind::Claude), "q", "q", &[], 1).unwrap();
+        r.begin_turn("c", p.answer, AgentKind::Claude, p.slash, None);
+        r.on_event(&session(AgentKind::Claude, "s"), 2);
+        r.on_telemetry(&tel(AgentKind::Claude, ctx(10, Some(100))), 3);
+        let st = r.on_telemetry(&tel(AgentKind::Claude, Telemetry::Compacted), 4).unwrap();
+        assert!(st.compacted);
+        assert!(h.context("c", AgentKind::Claude).unwrap().unwrap().compacted);
+        // A sample after the signal keeps the flag until the next turn.
+        let st = r.on_telemetry(&tel(AgentKind::Claude, ctx(5, Some(100))), 5).unwrap();
+        assert!(st.compacted && st.used == 5);
+        r.begin_turn("c", p.answer + 2, AgentKind::Claude, false, Some("s".into()));
+        assert!(!h.context("c", AgentKind::Claude).unwrap().unwrap().compacted);
+        let told = r.take_context();
+        assert_eq!(told.len(), 1);
+        assert!(!told[0].compacted && told[0].used == 5, "the dock is told the flag cleared");
+    }
+
+    #[test]
+    fn reset_queues_an_empty_context_state() {
+        let h = hist();
+        let r = rec(&h);
+        let p = plan_send(&h, "c", "/w", &ch(AgentKind::Codex), "q", "q", &[], 1).unwrap();
+        r.begin_turn("c", p.answer, AgentKind::Codex, p.slash, None);
+        r.on_event(&session(AgentKind::Codex, "th"), 2);
+        r.on_telemetry(&tel(AgentKind::Codex, ctx(50, Some(100))), 3);
+        assert!(r.take_context().is_empty());
+        r.on_event(&AgentEvent::Notice { conv_id: "c".into(), code: "context_moved".into() }, 4);
+        assert_eq!(r.take_context(), vec![ContextState::empty("c".into(), AgentKind::Codex)]);
+        assert!(r.take_context().is_empty(), "taken once");
+    }
+
+    #[test]
+    fn rate_limits_are_not_context() {
+        let h = hist();
+        let r = rec(&h);
+        let m = tel(AgentKind::Claude, Telemetry::RateLimit(RateSource::CodexReread));
+        assert_eq!(r.on_telemetry(&m, 1), None);
+    }
+
+    #[test]
+    fn context_state_is_not_a_ui_event() {
+        let h = hist();
+        let r = rec(&h);
+        r.on_telemetry(&tel(AgentKind::Codex, ctx(1, Some(2))), 1);
+        assert!(r.take_live().is_empty(), "no notice or event carries it");
+        // ui_event still passes and blanks the same events as before.
+        assert_eq!(crate::commands::ui_event(delta("x")), Some(delta("x")));
+        let tool = AgentEvent::Tool { conv_id: "c".into(), call_id: "id".into(), kind: ToolKind::Command, title: "ls".into() };
+        assert_eq!(crate::commands::ui_event(tool), Some(AgentEvent::Tool { conv_id: "c".into(), call_id: String::new(), kind: ToolKind::Command, title: String::new() }));
     }
 }

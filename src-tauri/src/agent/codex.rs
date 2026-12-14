@@ -358,12 +358,12 @@ impl CodexBackend {
     /// Start `codex app-server`, initialize and open a thread in `cwd`. A send on `cancel` or the
     /// start timeout aborts the start and waits until the process is gone.
     pub async fn spawn(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>) -> Result<CodexBackend, StartError> {
-        Self::spawn_with(spec, conv_id, cwd, opts, cancel, None).await
+        Self::spawn_with(spec, conv_id, cwd, opts, cancel, None, super::telemetry::discard()).await
     }
 
     /// Like `spawn`, but continues thread `resume` (`thread/resume`); a thread the server does not
     /// know is `ResumeFailed`.
-    pub async fn spawn_with(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, resume: Option<String>) -> Result<CodexBackend, StartError> {
+    pub async fn spawn_with(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, resume: Option<String>, _telemetry: super::telemetry::TelemetryTx) -> Result<CodexBackend, StartError> {
         let (program, args) = resolve(&spec)?;
         let (child, mut rx) = Child::spawn(&program, &args, &spec.envs, &cwd).await.map_err(|_| START_FAILED)?;
         let child = Arc::new(child);

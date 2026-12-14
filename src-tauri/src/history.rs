@@ -322,9 +322,15 @@ fn migrate(db: &Connection) -> R<()> {
              COMMIT;",
         )?;
     }
+    // The agent's context in use, kept with its session.
+    for (col, def) in [("ctx_used", "INTEGER NOT NULL DEFAULT 0"), ("ctx_window", "INTEGER NOT NULL DEFAULT 0"), ("ctx_compact_threshold", "INTEGER"), ("ctx_compacted", "INTEGER NOT NULL DEFAULT 0"), ("ctx_at", "INTEGER NOT NULL DEFAULT 0")] {
+        if !has_col("sessions", col)? {
+            db.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {col} {def}"))?;
+        }
+    }
     // Data upgrades run once, by version (a file with no version is an older one).
     let version: i64 = db.query_row("SELECT CAST(value AS INTEGER) FROM meta WHERE key='schema_version'", [], |r| r.get(0)).optional()?.unwrap_or(0);
-    if version >= 3 {
+    if version >= 4 {
         return Ok(());
     }
     // All at once (and done again from the start if it is interrupted).
@@ -360,7 +366,7 @@ fn migrate(db: &Connection) -> R<()> {
             db.execute("UPDATE conversations SET title_fold=?2 WHERE id=?1", params![id, fold(&title)])?;
         }
     }
-    db.execute("UPDATE meta SET value='3' WHERE key='schema_version'", [])?;
+    db.execute("UPDATE meta SET value='4' WHERE key='schema_version'", [])?;
     tx.commit()
 }
 
@@ -765,6 +771,47 @@ impl History {
             params![conv, agent_str(agent), native_id],
         )?;
         Ok(())
+    }
+
+    /// Store the context reading of a session; false when the session has no row yet.
+    pub fn set_context(&self, conv: &str, agent: AgentKind, s: &crate::agent::telemetry::ContextSample, compacted: bool, at: i64) -> R<bool> {
+        self.check_fail("context")?;
+        let n = self.db.lock().unwrap().execute(
+            "UPDATE sessions SET ctx_used=?3, ctx_window=COALESCE(?4, ctx_window), ctx_compact_threshold=COALESCE(?5, ctx_compact_threshold),
+               ctx_compacted=?6, ctx_at=?7 WHERE conv=?1 AND agent=?2",
+            params![conv, agent_str(agent), s.used as i64, s.window.map(|w| w as i64), s.compact_threshold.map(|w| w as i64), compacted, at],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// The agent compacted its context (or a new turn began and the mark is cleared). A session
+    /// with no row yet is left alone.
+    pub fn set_compacted(&self, conv: &str, agent: AgentKind, compacted: bool) -> R<()> {
+        self.check_fail("context")?;
+        self.db.lock().unwrap().execute("UPDATE sessions SET ctx_compacted=?3 WHERE conv=?1 AND agent=?2", params![conv, agent_str(agent), compacted])?;
+        Ok(())
+    }
+
+    pub fn context(&self, conv: &str, agent: AgentKind) -> R<Option<crate::context::ContextState>> {
+        self.db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT ctx_used, ctx_window, ctx_compact_threshold, ctx_compacted, ctx_at FROM sessions WHERE conv=?1 AND agent=?2",
+                params![conv, agent_str(agent)],
+                |r| {
+                    Ok(crate::context::ContextState {
+                        conv_id: conv.to_string(),
+                        agent,
+                        used: r.get::<_, i64>(0)?.max(0) as u64,
+                        window: r.get::<_, i64>(1)?.max(0) as u64,
+                        compact_threshold: r.get::<_, Option<i64>>(2)?.map(|v| v.max(0) as u64),
+                        compacted: r.get(3)?,
+                        at: r.get(4)?,
+                    })
+                },
+            )
+            .optional()
     }
 
     pub fn drop_session(&self, conv: &str, agent: AgentKind) -> R<()> {
@@ -1412,5 +1459,80 @@ mod tests {
         assert!(s.running && s.unread);
         assert_eq!(s.agent, AgentKind::Claude);
         assert_eq!(h.load("c").unwrap().unwrap().choice.agent, AgentKind::Claude);
+    }
+
+    fn sample(used: u64, window: Option<u64>) -> crate::agent::telemetry::ContextSample {
+        crate::agent::telemetry::ContextSample { used, window, compact_threshold: Some(150), model: Some("m".into()) }
+    }
+
+    #[test]
+    fn sessions_v3_migrates_to_v4_keeping_rows() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("h.sqlite");
+        {
+            let h = History::open(&p).unwrap();
+            h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
+            h.set_session("c", AgentKind::Codex, "th-1").unwrap();
+            h.set_seen("c", AgentKind::Codex, 7).unwrap();
+        }
+        {
+            // A phase 3 file: no context columns, version 3.
+            let db = Connection::open(&p).unwrap();
+            db.execute_batch(
+                "ALTER TABLE sessions RENAME TO s_old;
+                 CREATE TABLE sessions(conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, agent TEXT NOT NULL,
+                   native_id TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(conv, agent));
+                 INSERT INTO sessions(conv, agent, native_id, seen) SELECT conv, agent, native_id, seen FROM s_old;
+                 DROP TABLE s_old;
+                 UPDATE meta SET value='3' WHERE key='schema_version';",
+            )
+            .unwrap();
+        }
+        let h = History::open(&p).unwrap();
+        assert_eq!(h.session("c", AgentKind::Codex).unwrap(), Some(("th-1".into(), 7)));
+        assert_eq!(h.context("c", AgentKind::Codex).unwrap().map(|c| (c.used, c.window, c.at)), Some((0, 0, 0)));
+        assert!(h.set_context("c", AgentKind::Codex, &sample(10, Some(100)), false, 5).unwrap());
+        drop(h);
+        let db = Connection::open(&p).unwrap();
+        let v: String = db.query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, "4");
+    }
+
+    #[test]
+    fn context_roundtrip_per_agent() {
+        let h = mem();
+        h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
+        h.set_session("c", AgentKind::Codex, "a").unwrap();
+        h.set_session("c", AgentKind::Claude, "b").unwrap();
+        assert!(h.set_context("c", AgentKind::Codex, &sample(40, Some(200)), false, 9).unwrap());
+        assert!(h.set_context("c", AgentKind::Claude, &sample(900, None), true, 11).unwrap());
+        let x = h.context("c", AgentKind::Codex).unwrap().unwrap();
+        assert_eq!((x.used, x.window, x.compact_threshold, x.compacted, x.at), (40, 200, Some(150), false, 9));
+        let y = h.context("c", AgentKind::Claude).unwrap().unwrap();
+        assert_eq!((y.used, y.window, y.compacted, y.at, y.agent), (900, 0, true, 11, AgentKind::Claude));
+        h.set_compacted("c", AgentKind::Claude, false).unwrap();
+        assert!(!h.context("c", AgentKind::Claude).unwrap().unwrap().compacted);
+        assert_eq!(h.context("c", AgentKind::Agy).unwrap(), None);
+    }
+
+    #[test]
+    fn set_context_without_session_row_returns_false() {
+        let h = mem();
+        h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
+        assert!(!h.set_context("c", AgentKind::Codex, &sample(1, None), false, 1).unwrap());
+        assert_eq!(h.context("c", AgentKind::Codex).unwrap(), None);
+    }
+
+    #[test]
+    fn reset_session_clears_context() {
+        let h = mem();
+        h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
+        h.set_session("c", AgentKind::Codex, "a").unwrap();
+        h.set_context("c", AgentKind::Codex, &sample(40, Some(200)), true, 9).unwrap();
+        h.reset_session("c", AgentKind::Codex, 3).unwrap();
+        assert_eq!(h.context("c", AgentKind::Codex).unwrap(), None);
+        // A new session starts from an empty context, not the old numbers.
+        h.set_session("c", AgentKind::Codex, "b").unwrap();
+        assert_eq!(h.context("c", AgentKind::Codex).unwrap().map(|c| (c.used, c.compacted)), Some((0, false)));
     }
 }

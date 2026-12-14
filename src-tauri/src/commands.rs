@@ -497,7 +497,45 @@ pub fn observer(app: AppHandle, recorder: Arc<Recorder>) -> crate::agent::manage
         for n in recorder.take_live() {
             let _ = app.emit("agent-event", n);
         }
+        emit_context(&app, &recorder);
     })
+}
+
+/// Context states the recorder changed on its own (a reset, a cleared compaction mark).
+fn emit_context(app: &AppHandle, recorder: &Recorder) {
+    for st in recorder.take_context() {
+        let _ = app.emit("context-updated", st);
+    }
+}
+
+/// Where an agent's telemetry goes. Context goes to the recorder (a sample without a window gets
+/// the last one known for its model; a known window is remembered) and on to the dock as
+/// `context-updated`. Telemetry never passes through `ui_event`.
+pub fn telemetry_sink(app: AppHandle, recorder: Arc<Recorder>, windows: Arc<crate::context::ContextWindows>) -> crate::agent::telemetry::TelemetrySink {
+    use crate::agent::telemetry::Telemetry;
+    Arc::new(move |mut m| {
+        if let Telemetry::Context(s) = &mut m.item {
+            if let Some(model) = s.model.as_deref() {
+                match s.window {
+                    Some(w) => windows.learn(model, w),
+                    None => s.window = windows.get(model),
+                }
+            }
+        }
+        if let Some(st) = recorder.on_telemetry(&m, now_ms()) {
+            let _ = app.emit("context-updated", st);
+        }
+        emit_context(&app, &recorder);
+    })
+}
+
+/// The saved context reading of a chat's agent session (None: nothing measured yet).
+#[tauri::command]
+pub fn context_of(hist: State<Hist>, conv_id: String, agent: AgentKind) -> Option<crate::context::ContextState> {
+    if !valid_id(&conv_id) {
+        return None;
+    }
+    hist.history.context(&conv_id, agent).ok().flatten()
 }
 
 /// Streamed text reaches the history at least every half second, even while an agent is quiet.
@@ -512,6 +550,7 @@ pub fn start_flusher(app: AppHandle, recorder: Arc<Recorder>) {
             for n in recorder.take_live() {
                 let _ = app.emit("agent-event", n);
             }
+            emit_context(&app, &recorder);
         }
     });
 }

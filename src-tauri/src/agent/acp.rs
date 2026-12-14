@@ -269,12 +269,12 @@ impl AcpBackend {
     /// Spawn the agent, initialize, and open a session in `cwd`. A send on `cancel` or the
     /// start timeout aborts the start and waits until the agent process is gone.
     pub async fn spawn(cmd: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>) -> Result<AcpBackend, StartError> {
-        Self::spawn_with(cmd, conv_id, cwd, opts, cancel, None).await
+        Self::spawn_with(cmd, conv_id, cwd, opts, cancel, None, super::telemetry::discard()).await
     }
 
     /// Like `spawn`, but loads session `resume` (`session/load`) instead of opening a new one.
     /// The conversation the agent replays while loading is not forwarded (no turn is listening yet).
-    pub async fn spawn_with(cmd: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, resume: Option<String>) -> Result<AcpBackend, StartError> {
+    pub async fn spawn_with(cmd: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, resume: Option<String>, _telemetry: super::telemetry::TelemetryTx) -> Result<AcpBackend, StartError> {
         let (program, args) = resolve(&cmd)?;
         let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args).envs(cmd.envs.clone()));
 

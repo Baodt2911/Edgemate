@@ -599,7 +599,7 @@ async fn an_abandoned_model_change_retires_the_session() {
 async fn resume(envs: &[(&str, String)], id: &str) -> Result<AcpBackend, StartError> {
     let (_c, rx) = oneshot::channel();
     std::mem::forget(_c);
-    AcpBackend::spawn_with(cmd(envs), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx, Some(id.to_string())).await
+    AcpBackend::spawn_with(cmd(envs), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx, Some(id.to_string()), edgemate_lib::agent::telemetry::discard()).await
 }
 
 #[tokio::test]

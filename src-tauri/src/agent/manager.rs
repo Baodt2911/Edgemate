@@ -8,6 +8,7 @@ use super::acp::{AcpBackend, SpawnOpts, StartError};
 use super::claude::ClaudeBackend;
 use super::codex::CodexBackend;
 use super::launch::LaunchSpec;
+use super::telemetry::{Telemetry, TelemetryMsg, TelemetrySink, TelemetryTx};
 use super::{error_event, AgentEvent, ErrorCode, EventTx, Prompt};
 use crate::config::AgentKind;
 use std::collections::{HashMap, HashSet};
@@ -310,16 +311,17 @@ pub struct SessionManager {
     max_live: usize,
     shared: Shared,
     observer: Option<Observer>,
+    telemetry: Option<TelemetrySink>,
     closing: AtomicBool,
     next_turn: AtomicU64,
 }
 
 /// Start the backend that speaks `spec.kind`'s protocol, resuming `resume` if given.
-async fn backend_for(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, first: &Prompt, resume: Option<String>) -> Result<Backend, StartError> {
+async fn backend_for(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, first: &Prompt, resume: Option<String>, telemetry: TelemetryTx) -> Result<Backend, StartError> {
     match spec.kind {
-        AgentKind::Agy => Ok(Arc::new(AcpBackend::spawn_with(spec, conv_id, cwd, opts, cancel, resume).await?)),
-        AgentKind::Codex => Ok(Arc::new(CodexBackend::spawn_with(spec, conv_id, cwd, opts, cancel, resume).await?)),
-        AgentKind::Claude => Ok(Arc::new(ClaudeBackend::spawn_with(spec, conv_id, cwd, opts, cancel, first, resume).await?)),
+        AgentKind::Agy => Ok(Arc::new(AcpBackend::spawn_with(spec, conv_id, cwd, opts, cancel, resume, telemetry).await?)),
+        AgentKind::Codex => Ok(Arc::new(CodexBackend::spawn_with(spec, conv_id, cwd, opts, cancel, resume, telemetry).await?)),
+        AgentKind::Claude => Ok(Arc::new(ClaudeBackend::spawn_with(spec, conv_id, cwd, opts, cancel, first, resume, telemetry).await?)),
     }
 }
 
@@ -357,6 +359,7 @@ impl SessionManager {
                 on_free: None,
             },
             observer: None,
+            telemetry: None,
             closing: AtomicBool::new(false),
             next_turn: AtomicU64::new(1),
         }
@@ -387,6 +390,30 @@ impl SessionManager {
     pub fn with_observer(mut self, o: Observer) -> Self {
         self.observer = Some(o);
         self
+    }
+
+    /// Where agent telemetry goes (context, compaction, rate limits), tagged with the chat and agent.
+    pub fn with_telemetry(mut self, sink: TelemetrySink) -> Self {
+        self.telemetry = Some(sink);
+        self
+    }
+
+    /// The channel for one agent process. A task tags what arrives with (chat, agent) and hands it
+    /// to the sink until the channel closes, which is when the process is gone.
+    fn telemetry_for(&self, conv_id: &str, agent: AgentKind) -> TelemetryTx {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Telemetry>();
+        match self.telemetry.clone() {
+            Some(sink) => {
+                let conv_id = conv_id.to_string();
+                tokio::spawn(async move {
+                    while let Some(item) = rx.recv().await {
+                        sink(TelemetryMsg { conv_id: conv_id.clone(), agent, item });
+                    }
+                });
+            }
+            None => drop(rx),
+        }
+        tx
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -664,7 +691,7 @@ impl SessionManager {
         if self.cancelled(conv_id) || self.closing.load(SeqCst) {
             return Err(StartError::Cancelled);
         }
-        backend_for((self.command_for)(agent), conv_id.to_string(), cwd.to_path_buf(), self.opts, cancel_rx, prompt, resume).await
+        backend_for((self.command_for)(agent), conv_id.to_string(), cwd.to_path_buf(), self.opts, cancel_rx, prompt, resume, self.telemetry_for(conv_id, agent)).await
     }
 
     async fn run_inner(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, mut prompt: Prompt, start: Start, tx: EventTx) {
@@ -983,6 +1010,38 @@ mod tests {
         assert!(m.reserve("c1").is_ok());
         assert_eq!(m.reserve("c1"), Err(Busy));
         assert!(m.reserve("c2").is_ok());
+    }
+
+    #[tokio::test]
+    async fn telemetry_reaches_the_sink_tagged_with_conv_and_agent() {
+        use super::super::telemetry::ContextSample;
+        let got = Arc::new(Mutex::new(Vec::<TelemetryMsg>::new()));
+        let g = got.clone();
+        let m = SessionManager::new(missing).with_telemetry(Arc::new(move |t| g.lock().unwrap().push(t)));
+        let tx = m.telemetry_for("c1", AgentKind::Codex);
+        // More used than the window: passed through as it came.
+        let s = ContextSample { used: 300_000, window: Some(200_000), compact_threshold: None, model: Some("m".into()) };
+        tx.send(Telemetry::Context(s.clone())).unwrap();
+        tx.send(Telemetry::Compacted).unwrap();
+        drop(tx); // the process is gone: the forwarding task ends after the last item
+        for _ in 0..100 {
+            if got.lock().unwrap().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let v = got.lock().unwrap().clone();
+        assert_eq!(v, vec![
+            TelemetryMsg { conv_id: "c1".into(), agent: AgentKind::Codex, item: Telemetry::Context(s) },
+            TelemetryMsg { conv_id: "c1".into(), agent: AgentKind::Codex, item: Telemetry::Compacted },
+        ]);
+    }
+
+    #[tokio::test]
+    async fn without_a_sink_telemetry_is_dropped_quietly() {
+        let m = SessionManager::new(missing);
+        let tx = m.telemetry_for("c1", AgentKind::Agy);
+        assert!(tx.send(Telemetry::Compacted).is_err());
     }
 
     #[tokio::test]

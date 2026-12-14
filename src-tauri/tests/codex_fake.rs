@@ -329,7 +329,7 @@ async fn events_of_another_thread_are_ignored_and_refused() {
 async fn resume(envs: &[(&str, String)], id: &str) -> Result<CodexBackend, StartError> {
     let (_c, rx) = oneshot::channel();
     std::mem::forget(_c);
-    CodexBackend::spawn_with(spec(envs), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx, Some(id.to_string())).await
+    CodexBackend::spawn_with(spec(envs), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx, Some(id.to_string()), edgemate_lib::agent::telemetry::discard()).await
 }
 
 #[tokio::test]

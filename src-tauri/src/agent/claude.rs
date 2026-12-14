@@ -395,12 +395,12 @@ impl ClaudeBackend {
     /// Start the CLI (model and effort of the first message become its flags), and wait for the
     /// answer to the `initialize` control request. Cancel or timeout → the process is gone.
     pub async fn spawn(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, first: &Prompt) -> Result<ClaudeBackend, StartError> {
-        Self::spawn_with(spec, conv_id, cwd, opts, cancel, first, None).await
+        Self::spawn_with(spec, conv_id, cwd, opts, cancel, first, None, super::telemetry::discard()).await
     }
 
     /// Like `spawn`, continuing session `resume` (`--resume`). The CLI exits before answering
     /// `initialize` when it does not know the session: that is `ResumeFailed`.
-    pub async fn spawn_with(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, first: &Prompt, resume: Option<String>) -> Result<ClaudeBackend, StartError> {
+    pub async fn spawn_with(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, first: &Prompt, resume: Option<String>, _telemetry: super::telemetry::TelemetryTx) -> Result<ClaudeBackend, StartError> {
         let mut spec = spec;
         if let Some(id) = &resume {
             spec.args.extend(["--resume".to_string(), id.clone()]);

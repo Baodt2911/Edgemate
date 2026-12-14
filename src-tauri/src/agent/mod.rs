@@ -6,6 +6,7 @@ pub mod codex;
 pub mod jsonl;
 pub mod launch;
 pub mod manager;
+pub mod telemetry;
 
 use crate::config::AgentKind;
 use serde::{Deserialize, Serialize};
