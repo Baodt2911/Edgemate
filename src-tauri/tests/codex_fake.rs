@@ -363,7 +363,7 @@ async fn a_refused_turn_start_is_not_accepted() {
     b.shutdown().await;
 }
 
-use edgemate_lib::agent::telemetry::{ContextSample, Telemetry};
+use edgemate_lib::agent::telemetry::{ContextSample, RateSource, Telemetry};
 
 async fn start_tel(envs: &[(&str, String)]) -> (CodexBackend, mpsc::UnboundedReceiver<Telemetry>) {
     let (_c, rx) = oneshot::channel();
@@ -453,5 +453,66 @@ async fn compaction_item_reports_compacted() {
     let (b, mut t) = start_tel(&[("FAKE_COMPACT", "1".into())]).await;
     one_turn(&b, Prompt::text("hi")).await;
     assert_eq!(next_tel(&mut t).await, Telemetry::Compacted);
+    b.shutdown().await;
+}
+
+const PUSH: &str = r#"{"rateLimits":{"limitId":"codex","primary":{"usedPercent":61,"windowDurationMins":300,"resetsAt":4102444800}}}"#;
+
+#[tokio::test]
+async fn push_without_thread_id_is_forwarded_when_idle() {
+    let (b, mut t) = start_tel(&[("FAKE_RATE_PUSH_IDLE", PUSH.into())]).await;
+    // No turn is running and the push names no thread: it is still taken.
+    match next_tel(&mut t).await {
+        Telemetry::RateLimit(RateSource::CodexPush(v)) => assert_eq!(v["rateLimits"]["primary"]["usedPercent"], 61),
+        other => panic!("{other:?}"),
+    }
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn push_during_a_turn_is_forwarded() {
+    let (b, mut t) = start_tel(&[("FAKE_RATE_PUSH", PUSH.into())]).await;
+    one_turn(&b, Prompt::text("hi")).await;
+    assert!(matches!(next_tel(&mut t).await, Telemetry::RateLimit(RateSource::CodexPush(_))));
+    b.shutdown().await;
+}
+
+async fn failed_turn(info: &str) -> (Vec<AgentEvent>, Vec<Telemetry>) {
+    let (b, mut t) = start_tel(&[("FAKE_TURN_ERR", info.into())]).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::time::timeout(Duration::from_secs(5), b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false)))).await.expect("turn hung");
+    let evs = drain(&mut rx);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut tel = vec![];
+    while let Ok(x) = t.try_recv() {
+        tel.push(x);
+    }
+    b.shutdown().await;
+    (evs, tel)
+}
+
+#[tokio::test]
+async fn usage_limit_error_is_quota_exceeded_and_asks_reread() {
+    for info in ["usageLimitExceeded", "rateLimitExceeded", "sessionBudgetExceeded", "apiKeySpendLimitExceeded", "projectSpendLimitExceeded", "organizationSpendLimitExceeded", r#"{"usageLimitExceeded":{"x":1}}"#] {
+        let (evs, tel) = failed_turn(info).await;
+        assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::QuotaExceeded, hint: None, .. })), "{info}: {evs:?}");
+        assert!(!format!("{evs:?}").contains("raw cli text"));
+        assert_eq!(tel, vec![Telemetry::RateLimit(RateSource::CodexReread)], "{info}");
+    }
+}
+
+#[tokio::test]
+async fn other_error_info_is_request_failed() {
+    for info in ["badRequest", "internalServerError", r#"{"httpConnectionFailed":{"httpStatusCode":500}}"#, "null"] {
+        let (evs, tel) = failed_turn(info).await;
+        assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::RequestFailed, .. })), "{info}: {evs:?}");
+        assert!(tel.is_empty(), "{info}: {tel:?}");
+    }
+}
+
+#[tokio::test]
+async fn push_before_the_thread_answer_is_forwarded() {
+    let (b, mut t) = start_tel(&[("FAKE_RATE_PUSH_ON_START", PUSH.into())]).await;
+    assert!(matches!(next_tel(&mut t).await, Telemetry::RateLimit(RateSource::CodexPush(_))));
     b.shutdown().await;
 }

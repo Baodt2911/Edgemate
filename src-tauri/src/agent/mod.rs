@@ -34,6 +34,8 @@ pub enum ErrorCode {
     /// The agent no longer knows this session (live CLI); the next message starts a new one.
     SessionLost,
     Busy,
+    /// The account has used up its quota window (hint: none).
+    QuotaExceeded,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]

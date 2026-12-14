@@ -4,7 +4,7 @@ use super::acp::{SpawnOpts, StartError};
 use super::jsonl::Child;
 use super::launch::{resolve, LaunchSpec};
 use super::manager::AgentBackend;
-use super::telemetry::{ContextSample, Telemetry, TelemetryTx};
+use super::telemetry::{ContextSample, RateSource, Telemetry, TelemetryTx};
 use super::{AgentEvent, ErrorCode, EventTx, Prompt, ToolKind};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -67,10 +67,13 @@ fn usage_sample(params: &Value, model: Option<&str>) -> Option<ContextSample> {
 
 /// The error code for a failed turn (fixed codes only; the CLI's message is never shown).
 fn turn_error_code(err: &Value) -> ErrorCode {
-    if err.get("codexErrorInfo").and_then(Value::as_str) == Some("unauthorized") {
-        ErrorCode::AuthRequired
-    } else {
-        ErrorCode::RequestFailed
+    // A plain variant is a string; one with data is an object with the variant as its only key.
+    let info = err.get("codexErrorInfo");
+    let name = info.and_then(Value::as_str).or_else(|| info.and_then(Value::as_object).and_then(|o| o.keys().next()).map(String::as_str));
+    match name {
+        Some("unauthorized") => ErrorCode::AuthRequired,
+        Some("usageLimitExceeded" | "rateLimitExceeded" | "sessionBudgetExceeded" | "apiKeySpendLimitExceeded" | "projectSpendLimitExceeded" | "organizationSpendLimitExceeded") => ErrorCode::QuotaExceeded,
+        _ => ErrorCode::RequestFailed,
     }
 }
 
@@ -265,6 +268,11 @@ impl Conn {
                 let p = v.get("params").cloned().unwrap_or(Value::Null);
                 let tid = p.get("turnId").and_then(Value::as_str).or_else(|| p.pointer("/turn/id").and_then(Value::as_str)).map(String::from);
                 let thread = p.get("threadId").and_then(Value::as_str);
+                // About the account, not a thread or turn (no `threadId`): taken before `ours()`.
+                if m == "account/rateLimits/updated" {
+                    let _ = self.telemetry.send(Telemetry::RateLimit(RateSource::CodexPush(p.clone())));
+                    return;
+                }
                 // About the thread, not the running turn: also reported between turns.
                 if thread == Some(self.thread_id.as_str()) {
                     match m.as_str() {
@@ -318,7 +326,14 @@ impl Conn {
                             Some("completed") => self.end("end_turn"),
                             Some("interrupted") => self.end("cancelled"),
                             _ if stopped => self.end("cancelled"),
-                            _ => self.error(turn_error_code(p.pointer("/turn/error").unwrap_or(&Value::Null))),
+                            _ => {
+                                let code = turn_error_code(p.pointer("/turn/error").unwrap_or(&Value::Null));
+                                if code == ErrorCode::QuotaExceeded {
+                                    // The numbers changed: read them again.
+                                    let _ = self.telemetry.send(Telemetry::RateLimit(RateSource::CodexReread));
+                                }
+                                self.error(code)
+                            }
                         };
                         self.finish(ev);
                     }
@@ -431,6 +446,9 @@ impl CodexBackend {
                 // Usage that came before the answer (a resumed thread reports where it stands).
                 for n in notes {
                     let p = n.get("params").unwrap_or(&Value::Null);
+                    if n.get("method").and_then(Value::as_str) == Some("account/rateLimits/updated") {
+                        let _ = telemetry.send(Telemetry::RateLimit(RateSource::CodexPush(p.clone())));
+                    }
                     if n.get("method").and_then(Value::as_str) == Some("thread/tokenUsage/updated") && p.get("threadId").and_then(Value::as_str) == Some(id.as_str()) {
                         if let Some(s) = usage_sample(p, model.as_deref()) {
                             let _ = telemetry.send(Telemetry::Context(s));

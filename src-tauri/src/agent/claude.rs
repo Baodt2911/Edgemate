@@ -4,7 +4,7 @@ use super::acp::{SpawnOpts, StartError};
 use super::jsonl::Child;
 use super::launch::{resolve, LaunchSpec};
 use super::manager::AgentBackend;
-use super::telemetry::{ContextSample, Telemetry, TelemetryTx};
+use super::telemetry::{ContextSample, RateSource, Telemetry, TelemetryTx};
 use super::{AgentEvent, ErrorCode, EventTx, Prompt, ToolKind};
 use base64::Engine;
 use serde_json::{json, Value};
@@ -102,6 +102,9 @@ struct Turn {
     flag: Arc<AtomicBool>,
     deadline: Option<tokio::time::Instant>,
     auth_failed: bool,
+    /// The CLI said the quota ran out during this turn (assistant `rate_limit` error, or a
+    /// rejected `rate_limit_event`).
+    rate_limited: bool,
     /// Control requests (model/effort) that must be answered before the message is sent.
     waiting: Vec<String>,
     queued: Option<Value>,
@@ -221,6 +224,9 @@ impl Conn {
                 if v.get("error").and_then(Value::as_str) == Some("authentication_failed") {
                     t.auth_failed = true;
                 }
+                if v.get("error").and_then(Value::as_str) == Some("rate_limit") {
+                    t.rate_limited = true;
+                }
                 for b in v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
                     if let Some((kind, title)) = tool_of(b) {
                         let call_id = b.get("id").and_then(Value::as_str).unwrap_or("").to_string();
@@ -240,6 +246,16 @@ impl Conn {
                         let _ = t.events.send(AgentEvent::ToolDone { conv_id: self.conv_id.clone(), call_id, output, exit_code: None, ok });
                     }
                 }
+            }
+            // Quota numbers arrive in a turn, or any time between turns; unknown keys are fine.
+            "rate_limit_event" => {
+                let Some(info) = v.get("rate_limit_info").filter(|i| i.is_object()) else { return };
+                if info.get("status").and_then(Value::as_str) == Some("rejected") {
+                    if let Some(t) = self.turn.as_mut() {
+                        t.rate_limited = true;
+                    }
+                }
+                let _ = self.telemetry.send(Telemetry::RateLimit(RateSource::ClaudeEvent(info.clone())));
             }
             "system" => {
                 if v.get("subtype").and_then(Value::as_str) == Some("compact_boundary") {
@@ -263,6 +279,8 @@ impl Conn {
                     self.end(v.get("stop_reason").and_then(Value::as_str).unwrap_or("end_turn"))
                 } else if t.auth_failed || v.get("api_error_status").and_then(Value::as_u64) == Some(401) {
                     self.error(ErrorCode::AuthRequired)
+                } else if t.rate_limited || v.get("api_error_status").and_then(Value::as_u64) == Some(429) {
+                    self.error(ErrorCode::QuotaExceeded)
                 } else {
                     self.error(ErrorCode::RequestFailed)
                 };
@@ -369,7 +387,7 @@ impl Conn {
         // A context answer still outstanding belongs to the old turn: forget it.
         self.ctx_wait = None;
         self.edits.clear();
-        self.turn = Some(Turn { events, done, flag, deadline: None, auth_failed: false, waiting, queued: Some(msg), pending_model, pending_effort, accepted: false });
+        self.turn = Some(Turn { events, done, flag, deadline: None, auth_failed: false, rate_limited: false, waiting, queued: Some(msg), pending_model, pending_effort, accepted: false });
         for s in sends {
             if self.child.send(&s).await.is_err() {
                 return false;

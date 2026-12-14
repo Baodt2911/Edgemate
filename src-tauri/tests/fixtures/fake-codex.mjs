@@ -30,6 +30,14 @@ async function runTurn(id) {
   out({ method: "turn/started", params: { threadId: thread, turn: { id, status: "inProgress" } } });
   if (env.FAKE_HANG_TURN === "1") return;
   if (env.FAKE_AUTH_ERR === "1") return completeTurn("failed", { message: "unauthorized", codexErrorInfo: "unauthorized", additionalDetails: null });
+  // FAKE_TURN_ERR: the turn fails with this codexErrorInfo (a JSON value; a bare word is a string).
+  if (env.FAKE_TURN_ERR) {
+    let info = env.FAKE_TURN_ERR;
+    try { info = JSON.parse(info); } catch {}
+    return completeTurn("failed", { message: "raw cli text", codexErrorInfo: info, additionalDetails: null });
+  }
+  // FAKE_RATE_PUSH: a rate-limit push in the turn (no threadId, as the real one).
+  if (env.FAKE_RATE_PUSH) out({ method: "account/rateLimits/updated", params: JSON.parse(env.FAKE_RATE_PUSH) });
   out({ method: "item/started", params: { threadId: thread, turnId: id, item: { type: "userMessage", id: "u1" } } });
   out({ method: "item/started", params: { threadId: thread, turnId: id, item: { type: "agentMessage", id: "a1" } } });
   out({ method: "item/agentMessage/delta", params: { threadId: thread, turnId: id, itemId: "a1", delta: "Hello " } });
@@ -77,9 +85,11 @@ rl.on("line", (line) => {
       return;
     case "thread/start":
       log("thread:" + JSON.stringify(m.params));
+      if (env.FAKE_RATE_PUSH_ON_START) out({ method: "account/rateLimits/updated", params: JSON.parse(env.FAKE_RATE_PUSH_ON_START) });
       out({ id: m.id, result: { thread: { id: "th-1", model: "gpt-fake", reasoningEffort: "medium" } } });
       // Between turns: the server reports the usage the thread starts with.
       if (env.FAKE_USAGE_IDLE === "1") usage("th-1", "tu-0", 1500, 258400);
+      if (env.FAKE_RATE_PUSH_IDLE) out({ method: "account/rateLimits/updated", params: JSON.parse(env.FAKE_RATE_PUSH_IDLE) });
       if (env.FAKE_STOP_READING === "1") { log("stopped-reading"); rl.pause(); process.stdin.pause(); setInterval(() => {}, 1000); }
       return;
     case "thread/resume":

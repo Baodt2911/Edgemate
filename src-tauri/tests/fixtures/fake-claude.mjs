@@ -34,6 +34,24 @@ async function turn() {
     out({ type: "assistant", error: "authentication_failed", message: { content: [{ type: "text", text: "Please run /login" }] } });
     return result({ subtype: "success", is_error: true, api_error_status: 401, result: "Please run /login" });
   }
+  if (env.FAKE_RESULT_ERR) {
+    const rate = (extra) => out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour", utilization: 1, resetsAt: 4102444800, ...extra }, session_id: "s-1" });
+    switch (env.FAKE_RESULT_ERR) {
+      case "assistant":
+        out({ type: "assistant", error: "rate_limit", message: { content: [{ type: "text", text: "limit reached" }] } });
+        return result({ subtype: "success", is_error: true, result: "limit reached" });
+      case "429":
+        return result({ subtype: "success", is_error: true, api_error_status: 429, result: "too many" });
+      case "rejected_event":
+        rate({});
+        return result({ subtype: "success", is_error: true, result: "nope" });
+      case "allowed_event": // an event that is not a rejection must not turn an error into a quota error
+        rate({ status: "allowed" });
+        return result({ subtype: "success", is_error: true, result: "boom" });
+      default:
+        return result({ subtype: "success", is_error: true, api_error_status: 500, result: "boom" });
+    }
+  }
   if (env.FAKE_REUSE_EDIT_ID === "1" && turns > 1) {
     // A later turn reuses an earlier edit's call id for a command.
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "pwd" } }] } });
@@ -60,7 +78,10 @@ async function turn() {
     });
     log("permission:" + r?.behavior);
   }
+  // FAKE_RATE_EVENT: a rate_limit_event (the JSON given) in the turn, then again after it ended.
+  if (env.FAKE_RATE_EVENT) out({ type: "rate_limit_event", rate_limit_info: JSON.parse(env.FAKE_RATE_EVENT), session_id: "s-1" });
   result({ subtype: "success", is_error: false, stop_reason: "end_turn", result: "Hello world" });
+  if (env.FAKE_RATE_EVENT && env.FAKE_RATE_IDLE === "1") out({ type: "rate_limit_event", rate_limit_info: { ...JSON.parse(env.FAKE_RATE_EVENT), rateLimitType: "seven_day" } });
 }
 
 rl.on("line", (line) => {

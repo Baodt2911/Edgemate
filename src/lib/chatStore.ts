@@ -1,7 +1,7 @@
 import type { ToolKind } from "./activity";
 import type { AgentKind, Conversation, MsgStatus } from "./api";
 
-export type ErrorCode = "not_found" | "auth_required" | "start_timeout" | "start_failed" | "crashed" | "request_failed" | "session_lost" | "busy";
+export type ErrorCode = "not_found" | "auth_required" | "start_timeout" | "start_failed" | "crashed" | "request_failed" | "session_lost" | "busy" | "quota_exceeded";
 
 export type AgentEvent =
   | { type: "text_delta"; conv_id: string; text: string }

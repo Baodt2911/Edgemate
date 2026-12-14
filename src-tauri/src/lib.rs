@@ -104,9 +104,10 @@ pub fn run() {
             let catalogs = std::sync::Arc::new(agent::catalog::CatalogStore::new(config_dir(app.handle()), agent::catalog::now_secs));
             let kick = catalogs.clone();
             let windows = std::sync::Arc::new(context::ContextWindows::new(config_dir(app.handle())));
+            let quotas = std::sync::Arc::new(quota::QuotaStore::new(config_dir(app.handle())));
             let mgr = std::sync::Arc::new(
                 agent::manager::SessionManager::new(agent::launch::default_spec)
-                    .with_telemetry(commands::telemetry_sink(app.handle().clone(), recorder.clone(), windows))
+                    .with_telemetry(commands::telemetry_sink(app.handle().clone(), recorder.clone(), windows, quotas.clone()))
                     .with_observer(commands::observer(app.handle().clone(), recorder))
                     // Whenever room may have appeared, waiting probes get their turn.
                     .with_on_free(std::sync::Arc::new(move || kick.kick())),
@@ -120,7 +121,7 @@ pub fn run() {
             commands::quit_on_signal(app.handle());
             app.manage(commands::Agents(mgr));
             app.manage(commands::Catalogs(catalogs));
-            app.manage(commands::Quotas(std::sync::Arc::new(quota::QuotaStore::new(config_dir(app.handle())))));
+            app.manage(commands::Quotas(quotas));
             commands::refresh_all_catalogs(app.handle());
             Ok(())
         })

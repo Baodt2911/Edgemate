@@ -528,9 +528,19 @@ fn emit_context(app: &AppHandle, recorder: &Recorder) {
 /// Where an agent's telemetry goes. Context goes to the recorder (a sample without a window gets
 /// the last one known for its model; a known window is remembered) and on to the dock as
 /// `context-updated`. Telemetry never passes through `ui_event`.
-pub fn telemetry_sink(app: AppHandle, recorder: Arc<Recorder>, windows: Arc<crate::context::ContextWindows>) -> crate::agent::telemetry::TelemetrySink {
+pub fn telemetry_sink(app: AppHandle, recorder: Arc<Recorder>, windows: Arc<crate::context::ContextWindows>, quotas: Arc<crate::quota::QuotaStore>) -> crate::agent::telemetry::TelemetrySink {
     use crate::agent::telemetry::Telemetry;
     Arc::new(move |mut m| {
+        if let Telemetry::RateLimit(src) = &m.item {
+            match route_rate(&quotas, m.agent, src, now_secs_i64()) {
+                RateRoute::Updated(q) => {
+                    let _ = app.emit("quota-updated", q.effective(now_secs_i64()));
+                }
+                RateRoute::Reread => request_quota_read(&app, m.agent, true),
+                RateRoute::Nothing => {}
+            }
+            return;
+        }
         if let Telemetry::Context(s) = &mut m.item {
             if let Some(model) = s.model.as_deref() {
                 match s.window {
@@ -544,6 +554,36 @@ pub fn telemetry_sink(app: AppHandle, recorder: Arc<Recorder>, windows: Arc<crat
         }
         emit_context(&app, &recorder);
     })
+}
+
+/// Ask for a fresh quota read of `agent` (`force` skips the 60 s rule). The reader arrives with the
+/// probe work of Task 7; until then nothing is read.
+pub fn request_quota_read(_app: &AppHandle, _agent: AgentKind, _force: bool) {}
+
+/// What a rate-limit item did to the store.
+pub enum RateRoute {
+    /// The store changed: this is the new raw state (announce its `effective` form).
+    Updated(crate::quota::QuotaState),
+    /// Codex's numbers must be read again.
+    Reread,
+    Nothing,
+}
+
+/// Fold one rate-limit item of `agent` into the store.
+pub fn route_rate(store: &crate::quota::QuotaStore, agent: AgentKind, src: &crate::agent::telemetry::RateSource, now: i64) -> RateRoute {
+    use crate::agent::telemetry::RateSource;
+    use crate::quota::{apply_claude, merge_codex_push};
+    let new = match (agent, src) {
+        (AgentKind::Claude, RateSource::ClaudeEvent(info)) => apply_claude(store.raw(AgentKind::Claude), info, now),
+        (AgentKind::Codex, RateSource::CodexPush(p)) => match store.raw(AgentKind::Codex).and_then(|prev| merge_codex_push(&prev, p, now)) {
+            Some(q) => q,
+            None => return RateRoute::Reread,
+        },
+        (AgentKind::Codex, RateSource::CodexReread) => return RateRoute::Reread,
+        _ => return RateRoute::Nothing,
+    };
+    store.put(new.clone());
+    RateRoute::Updated(new)
 }
 
 /// The saved context reading of a chat's agent session (None: nothing measured yet).
@@ -925,6 +965,61 @@ pub fn start_reaper(mgr: Arc<SessionManager>) {
 mod tests {
     use super::*;
     use crate::agent::ToolKind;
+    use crate::agent::telemetry::RateSource;
+    use crate::quota::{QuotaState, QuotaStore, WindowKind};
+    use serde_json::json;
+
+    fn store() -> QuotaStore {
+        QuotaStore::new(tempfile::tempdir().unwrap().keep())
+    }
+
+    #[test]
+    fn sink_merges_claude_events_into_the_store() {
+        let s = store();
+        let ev = |ty: &str, u: f64| RateSource::ClaudeEvent(json!({"status":"allowed","rateLimitType":ty,"utilization":u,"resetsAt":4102444800i64}));
+        let a = route_rate(&s, AgentKind::Claude, &ev("five_hour", 0.3), 10);
+        assert!(matches!(a, RateRoute::Updated(ref q) if q.windows.len() == 1));
+        let b = route_rate(&s, AgentKind::Claude, &ev("seven_day", 0.5), 11);
+        let RateRoute::Updated(q) = b else { panic!() };
+        assert_eq!(q.windows.len(), 2);
+        assert_eq!(s.raw(AgentKind::Claude).unwrap().windows.len(), 2, "stored");
+        assert_eq!(q.windows[0].kind, WindowKind::FiveHour);
+        // A Claude event for another agent's slot is not mixed in.
+        assert!(s.raw(AgentKind::Codex).is_none());
+    }
+
+    #[test]
+    fn sink_sparse_codex_push_keeps_other_buckets() {
+        let s = store();
+        let w = |id: &str, name: &str, p: u32| json!({"limitId": id, "limitName": name, "primary": {"usedPercent": p, "windowDurationMins": 300, "resetsAt": 4102444800i64}, "planType": "pro"});
+        let full = json!({"rateLimits": w("codex", "Codex", 10), "rateLimitsByLimitId": {"codex": w("codex", "Codex", 10), "other": w("other", "Other", 20)}, "ordinaryUsageAllowed": true});
+        s.put(crate::quota::from_codex(&full, 1));
+        let r = route_rate(&s, AgentKind::Codex, &RateSource::CodexPush(json!({"rateLimits": w("codex", "Codex", 77)})), 5);
+        let RateRoute::Updated(q) = r else { panic!() };
+        let pct = |id: &str| q.windows.iter().find(|x| x.id == id).unwrap().used_percent;
+        assert_eq!((pct("codex.primary"), pct("other.primary")), (Some(77), Some(20)));
+        assert_eq!(s.raw(AgentKind::Codex).unwrap().windows.len(), 2);
+        // An unknown bucket (or no state yet) asks for a fresh read and stores nothing new.
+        let r = route_rate(&s, AgentKind::Codex, &RateSource::CodexPush(json!({"rateLimits": w("new", "N", 1)})), 6);
+        assert!(matches!(r, RateRoute::Reread));
+        let empty = store();
+        assert!(matches!(route_rate(&empty, AgentKind::Codex, &RateSource::CodexPush(json!({"rateLimits": w("codex", "C", 1)})), 6), RateRoute::Reread));
+        assert!(empty.raw(AgentKind::Codex).is_none());
+        assert!(matches!(route_rate(&empty, AgentKind::Codex, &RateSource::CodexReread, 6), RateRoute::Reread));
+        // agy has no quota: nothing is taken from it.
+        assert!(matches!(route_rate(&empty, AgentKind::Agy, &RateSource::CodexReread, 6), RateRoute::Nothing));
+    }
+
+    #[test]
+    fn ui_event_never_carries_telemetry() {
+        // The quota error reaches the dock as a code only; quota and context numbers have no
+        // AgentEvent form at all, and notices stay with the recorder.
+        let e = AgentEvent::Error { conv_id: "c".into(), code: crate::agent::ErrorCode::QuotaExceeded, hint: None };
+        let j = serde_json::to_value(ui_event(e).unwrap()).unwrap();
+        assert_eq!(j, json!({"type":"error","conv_id":"c","code":"quota_exceeded","hint":null}));
+        assert!(ui_event(AgentEvent::Notice { conv_id: "c".into(), code: "x".into() }).is_none());
+        let _: Option<QuotaState> = None;
+    }
 
     fn codex_chat() -> crate::history::History {
         let h = crate::history::History::open_in_memory().unwrap();

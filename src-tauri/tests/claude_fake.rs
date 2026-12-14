@@ -492,7 +492,7 @@ async fn status_traffic_does_not_accept_a_message() {
     b.shutdown().await;
 }
 
-use edgemate_lib::agent::telemetry::{ContextSample, Telemetry, TelemetryTx};
+use edgemate_lib::agent::telemetry::{ContextSample, RateSource, Telemetry, TelemetryTx};
 
 async fn start_tel(envs: &[(&str, String)], opts: SpawnOpts) -> (ClaudeBackend, mpsc::UnboundedReceiver<Telemetry>) {
     let (c, rx) = oneshot::channel();
@@ -592,4 +592,83 @@ async fn context_answer_without_a_turn_is_handled() {
     turn_of(&b).await;
     assert!(matches!(next_tel(&mut t).await, Telemetry::Context(_)));
     b.shutdown().await;
+}
+
+fn is_rate(t: &Telemetry) -> Option<&serde_json::Value> {
+    match t {
+        Telemetry::RateLimit(RateSource::ClaudeEvent(v)) => Some(v),
+        _ => None,
+    }
+}
+
+/// The next telemetry item that is a rate limit (context answers may come between).
+async fn next_rate(rx: &mut mpsc::UnboundedReceiver<Telemetry>) -> serde_json::Value {
+    loop {
+        let t = next_tel(rx).await;
+        if let Some(v) = is_rate(&t) {
+            return v.clone();
+        }
+    }
+}
+
+#[tokio::test]
+async fn rate_limit_event_is_forwarded_without_a_turn() {
+    let info = r#"{"status":"allowed","utilization":0.4,"rateLimitType":"five_hour","resetsAt":4102444800}"#;
+    let (b, mut t) = start_tel(&[("FAKE_RATE_EVENT", info.into()), ("FAKE_RATE_IDLE", "1".into())], SpawnOpts::default()).await;
+    turn_of(&b).await;
+    let inside = next_rate(&mut t).await;
+    assert_eq!(inside["utilization"], 0.4);
+    // The second event arrives after the turn ended: no turn is running, it still reaches the sink.
+    let idle = next_rate(&mut t).await;
+    assert_eq!(idle["rateLimitType"], "seven_day");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn rate_limit_event_with_unknown_keys_is_forwarded() {
+    let info = r#"{"shiny":{"new":[1,2]},"status":7}"#;
+    let (b, mut t) = start_tel(&[("FAKE_RATE_EVENT", info.into())], SpawnOpts::default()).await;
+    let ev = turn_of(&b).await;
+    assert!(matches!(ev.last(), Some(AgentEvent::TurnEnd { .. })), "{ev:?}");
+    assert_eq!(next_rate(&mut t).await["shiny"]["new"][1], 2);
+    b.shutdown().await;
+}
+
+async fn error_code_for(mode: &str) -> ErrorCode {
+    let (b, _t) = start_tel(&[("FAKE_RESULT_ERR", mode.into())], SpawnOpts::default()).await;
+    let ev = turn_of(&b).await;
+    b.shutdown().await;
+    match ev.last() {
+        Some(AgentEvent::Error { code, hint, .. }) => {
+            assert_eq!(hint, &None);
+            *code
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn quota_error_from_rate_limit_assistant_error() {
+    assert_eq!(error_code_for("assistant").await, ErrorCode::QuotaExceeded);
+}
+
+#[tokio::test]
+async fn quota_error_from_429() {
+    assert_eq!(error_code_for("429").await, ErrorCode::QuotaExceeded);
+}
+
+#[tokio::test]
+async fn quota_error_from_rejected_event() {
+    assert_eq!(error_code_for("rejected_event").await, ErrorCode::QuotaExceeded);
+    // The rejection is also forwarded as telemetry.
+    let (b, mut t) = start_tel(&[("FAKE_RESULT_ERR", "rejected_event".into())], SpawnOpts::default()).await;
+    turn_of(&b).await;
+    assert_eq!(next_rate(&mut t).await["status"], "rejected");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn plain_error_stays_request_failed() {
+    assert_eq!(error_code_for("plain").await, ErrorCode::RequestFailed);
+    assert_eq!(error_code_for("allowed_event").await, ErrorCode::RequestFailed);
 }
