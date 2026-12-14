@@ -168,6 +168,24 @@ pub fn ui_event(ev: AgentEvent) -> Option<AgentEvent> {
 }
 pub struct Catalogs(pub Arc<CatalogStore>);
 
+/// What one turn sends the dock: `ui_event`, and each tool call once (a later relabel of the
+/// same call only changes the history).
+#[derive(Default)]
+pub struct UiFilter {
+    tools: HashSet<String>,
+}
+
+impl UiFilter {
+    pub fn pass(&mut self, ev: AgentEvent) -> Option<AgentEvent> {
+        if let AgentEvent::Tool { call_id, .. } = &ev {
+            if !self.tools.insert(call_id.clone()) {
+                return None;
+            }
+        }
+        ui_event(ev)
+    }
+}
+
 /// A folder the webview may name: the default working folder or one the user picked with the
 /// folder dialog. Anything else falls back to the default.
 pub fn resolve_dir(asked: Option<&str>, default: &Path, picked: &HashSet<PathBuf>) -> PathBuf {
@@ -332,8 +350,9 @@ pub async fn send_prompt(
         let forward = {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
+                let mut filter = UiFilter::default();
                 while let Some(ev) = rx.recv().await {
-                    if let Some(ev) = ui_event(ev) {
+                    if let Some(ev) = filter.pass(ev) {
                         let _ = app.emit("agent-event", ev);
                     }
                 }
@@ -672,6 +691,15 @@ mod tests {
         assert_eq!(allowed_skills(vec![ok.clone()], &cat, "/other"), Err("catalog_unknown".to_string()));
         cat.status = CatalogStatus::Loading;
         assert_eq!(allowed_skills(vec![ok], &cat, "/w"), Err("catalog_unknown".to_string()));
+    }
+
+    #[test]
+    fn a_relabelled_tool_reaches_the_dock_once() {
+        let tool = |title: &str| AgentEvent::Tool { conv_id: "c".into(), call_id: "f1".into(), kind: ToolKind::FileEdit, title: title.into() };
+        let mut f = UiFilter::default();
+        assert!(f.pass(tool("/a")).is_some());
+        assert_eq!(f.pass(tool("/a\n/b")), None, "the same call, relabelled");
+        assert!(f.pass(AgentEvent::Tool { conv_id: "c".into(), call_id: "f2".into(), kind: ToolKind::Command, title: "ls".into() }).is_some());
     }
 
     #[test]

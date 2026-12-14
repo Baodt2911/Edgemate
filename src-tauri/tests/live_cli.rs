@@ -4,7 +4,7 @@ use edgemate_lib::agent::catalog::{fetch, CatalogStatus};
 use edgemate_lib::agent::launch::default_spec;
 use edgemate_lib::config::AgentKind;
 use edgemate_lib::agent::manager::SessionManager;
-use edgemate_lib::agent::{AgentEvent, Prompt};
+use edgemate_lib::agent::{AgentEvent, Prompt, ToolKind};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -196,15 +196,26 @@ async fn live_handoff_codex_to_claude() {
         println!("{kind:?}: {:?} last={:?}", text(&evs), evs.last());
         match kind {
             AgentKind::Codex => {
+                // The output of a successful command call, matched to that call by its id.
+                let commands: Vec<(&String, &String)> = evs
+                    .iter()
+                    .filter_map(|e| match e {
+                        AgentEvent::Tool { call_id, kind: ToolKind::Command, title, .. } => Some((call_id, title)),
+                        _ => None,
+                    })
+                    .collect();
                 value = evs
                     .iter()
                     .find_map(|e| match e {
-                        AgentEvent::ToolDone { output, .. } => Some(output.trim().to_string()).filter(|o| o.len() == 12 && o.chars().all(|c| c.is_ascii_hexdigit())),
+                        AgentEvent::ToolDone { call_id, output, ok: true, .. } if commands.iter().any(|(id, _)| *id == call_id) => {
+                            Some(output.trim().to_string()).filter(|o| o.len() == 12 && o.chars().all(|c| c.is_ascii_hexdigit()))
+                        }
                         _ => None,
                     })
-                    .unwrap_or_else(|| panic!("no random value in the command output: {evs:?}"));
-                // Only the command output holds it: not a question, not the command, not Codex's prose.
+                    .unwrap_or_else(|| panic!("no random value in a successful command's output: {evs:?}"));
+                // Only the command output holds it: not a question, not a command line, not Codex's prose.
                 assert!(!ask_codex.contains(&value) && !ask_claude.contains(&value));
+                assert!(commands.iter().all(|(_, t)| !t.contains(&value)), "the command itself printed a literal: {commands:?}");
                 assert!(!text(&evs).contains(&value), "Codex repeated the value: {}", text(&evs));
             }
             _ => assert!(text(&evs).contains(&value), "{evs:?}"),

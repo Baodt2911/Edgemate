@@ -109,6 +109,9 @@ rl.on("line", (line) => {
       update({ sessionUpdate: "tool_call", toolCallId: "t2", title: "date", kind: "execute", status: "completed", rawOutput: "RAW-OUT" });
       update({ sessionUpdate: "tool_call", toolCallId: "t3", title: "Edit the notes", kind: "edit", status: "pending", locations: [{ path: "/tmp/f.md" }] });
       update({ sessionUpdate: "tool_call_update", toolCallId: "t3", status: "completed", content: [{ type: "content", content: { type: "text", text: "FILE BODY" } }] });
+      // An edit known only by its diff; an edit with several lines of one file.
+      update({ sessionUpdate: "tool_call", toolCallId: "t5", title: "Apply patch", kind: "edit", status: "completed", content: [{ type: "diff", path: "/tmp/d.md", oldText: "a", newText: "b" }] });
+      update({ sessionUpdate: "tool_call", toolCallId: "t6", title: "Edit lines", kind: "edit", status: "completed", locations: [{ path: "/tmp/x.md", line: 1 }, { path: "/tmp/x.md", line: 9 }] });
       // Classified late: first "other", then a command with its real title.
       update({ sessionUpdate: "tool_call", toolCallId: "t4", title: "Working", kind: "other", status: "pending" });
       update({ sessionUpdate: "tool_call_update", toolCallId: "t4", kind: "execute", title: "make" });

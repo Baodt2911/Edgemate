@@ -778,9 +778,11 @@ async fn tool_output_is_merged_across_updates() {
     b.shutdown().await;
     let evs = drain(&mut rx);
     let done: Vec<(String, String)> = evs.iter().filter_map(|e| if let AgentEvent::ToolDone { call_id, output, .. } = e { Some((call_id.clone(), output.clone())) } else { None }).collect();
-    assert_eq!(done, vec![("t1".into(), "SPLIT-OUT".into()), ("t2".into(), "RAW-OUT".into()), ("t3".into(), String::new()), ("t4".into(), "BUILD-OK".into())]);
+    assert_eq!(done, vec![("t1".into(), "SPLIT-OUT".into()), ("t2".into(), "RAW-OUT".into()), ("t3".into(), String::new()), ("t5".into(), String::new()), ("t6".into(), String::new()), ("t4".into(), "BUILD-OK".into())]);
     let tools: Vec<(String, ToolKind, String)> = evs.iter().filter_map(|e| if let AgentEvent::Tool { call_id, kind, title, .. } = e { Some((call_id.clone(), *kind, title.clone())) } else { None }).collect();
     assert!(tools.contains(&("t3".into(), ToolKind::FileEdit, "/tmp/f.md".into())), "an edit is named by its paths: {tools:?}");
+    assert!(tools.contains(&("t5".into(), ToolKind::FileEdit, "/tmp/d.md".into())), "a diff names its file: {tools:?}");
+    assert!(tools.contains(&("t6".into(), ToolKind::FileEdit, "/tmp/x.md".into())), "one file once: {tools:?}");
     assert_eq!(tools.last(), Some(&("t4".into(), ToolKind::Command, "make".into())), "a late kind and title are sent again: {tools:?}");
 }
 

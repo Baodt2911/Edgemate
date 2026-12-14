@@ -93,12 +93,22 @@ fn map_tool(k: &AcpToolKind) -> ToolKind {
 struct ToolState {
     kind: Option<ToolKind>,
     title: String,
-    /// Files the call touches (an edit is named by them).
+    /// Files the call touches: from its locations and from its diffs (an edit is named by them).
     paths: Vec<String>,
+    diff_paths: Vec<String>,
     texts: Vec<String>,
     raw: Option<serde_json::Value>,
     /// The kind and title last sent as a Tool event.
     shown: Option<(ToolKind, String)>,
+}
+
+fn diff_paths(c: &[ToolCallContent]) -> Vec<String> {
+    c.iter()
+        .filter_map(|c| match c {
+            ToolCallContent::Diff(d) => Some(d.path.display().to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn content_texts(c: &[ToolCallContent]) -> Vec<String> {
@@ -117,8 +127,12 @@ impl ToolState {
     /// The kind and title to show: an edit is named by its paths when the agent gave them.
     fn label(&self) -> (ToolKind, String) {
         let kind = self.kind.unwrap_or(ToolKind::Other);
-        if kind == ToolKind::FileEdit && !self.paths.is_empty() {
-            return (kind, self.paths.join("\n"));
+        if kind == ToolKind::FileEdit {
+            let mut seen = std::collections::HashSet::new();
+            let all: Vec<&str> = self.diff_paths.iter().chain(&self.paths).map(String::as_str).filter(|p| seen.insert(*p)).collect();
+            if !all.is_empty() {
+                return (kind, all.join("\n"));
+            }
         }
         (kind, self.title.clone())
     }
@@ -172,6 +186,7 @@ impl Shared {
                     kind: Some(map_tool(&t.kind)),
                     title: t.title.clone(),
                     paths: t.locations.iter().map(|l| l.path.display().to_string()).collect(),
+                    diff_paths: diff_paths(&t.content),
                     texts: content_texts(&t.content),
                     raw: t.raw_output.clone(),
                     shown: None,
@@ -198,10 +213,14 @@ impl Shared {
                 if let Some(l) = &u.fields.locations {
                     st.paths = l.iter().map(|l| l.path.display().to_string()).collect();
                 }
-                let mut out: Vec<AgentEvent> = st.relabel(conv_id, &id).into_iter().collect();
                 if let Some(c) = &u.fields.content {
                     st.texts = content_texts(c);
+                    let d = diff_paths(c);
+                    if !d.is_empty() {
+                        st.diff_paths = d;
+                    }
                 }
+                let mut out: Vec<AgentEvent> = st.relabel(conv_id, &id).into_iter().collect();
                 if let Some(r) = &u.fields.raw_output {
                     st.raw = Some(r.clone());
                 }

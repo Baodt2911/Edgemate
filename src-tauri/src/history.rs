@@ -315,6 +315,30 @@ fn migrate(db: &Connection) -> R<()> {
              COMMIT;",
         )?;
     }
+    // Text written before search folded it (empty fold, non-empty text).
+    let stale: Vec<(String, i64, String)> = {
+        let mut st = db.prepare("SELECT conv, seq, text FROM messages WHERE text_fold='' AND text!=''")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<R<_>>()?
+    };
+    for (conv, seq, text) in stale {
+        db.execute("UPDATE messages SET text_fold=?3 WHERE conv=?1 AND seq=?2", params![conv, seq, fold(&text)])?;
+    }
+    let titles: Vec<(String, String)> = {
+        let mut st = db.prepare("SELECT id, title FROM conversations WHERE title_fold='' AND title!=''")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<R<_>>()?
+    };
+    for (id, title) in titles {
+        db.execute("UPDATE conversations SET title_fold=?2 WHERE id=?1", params![id, fold(&title)])?;
+    }
+    // Older Codex file changes kept the first path as title and every path as output: the title
+    // now holds them all (the handoff reads only the title).
+    db.execute(
+        "UPDATE tool_calls SET title=output, output='' WHERE kind='file_edit' AND output LIKE title || char(10) || '%'
+           AND EXISTS(SELECT 1 FROM messages m WHERE m.conv=tool_calls.conv AND m.seq=tool_calls.seq AND m.agent='codex')",
+        [],
+    )?;
     db.execute("UPDATE meta SET value='2' WHERE key='schema_version'", [])?;
     Ok(())
 }
@@ -1190,13 +1214,19 @@ mod tests {
                  CREATE TABLE messages(conv TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', text_fold TEXT NOT NULL DEFAULT '', agent TEXT, model TEXT, effort TEXT, status TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(conv, seq));
                  CREATE TABLE tool_calls(conv TEXT NOT NULL, seq INTEGER NOT NULL, call_id TEXT NOT NULL, ord INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, output TEXT, exit_code INTEGER, ok INTEGER, PRIMARY KEY(conv, call_id));
                  INSERT INTO conversations(id, created_at, updated_at, folder, agent) VALUES('c', 1, 1, '/w', 'codex');
-                 INSERT INTO messages(conv, seq, role, text, status, created_at) VALUES('c', 1, 'user', 'old q', 'done', 1);
-                 INSERT INTO tool_calls(conv, seq, call_id, ord, kind, title, output) VALUES('c', 1, 't1', 0, 'command', 'ls', 'x');",
+                 INSERT INTO messages(conv, seq, role, text, status, created_at) VALUES('c', 1, 'user', 'Old Câu hỏi', 'done', 1);
+                 INSERT INTO messages(conv, seq, role, text, agent, status, created_at) VALUES('c', 2, 'assistant', 'old a', 'codex', 'done', 1);
+                 INSERT INTO tool_calls(conv, seq, call_id, ord, kind, title, output) VALUES('c', 1, 't1', 0, 'command', 'ls', 'x');
+                 INSERT INTO tool_calls(conv, seq, call_id, ord, kind, title, output) VALUES('c', 2, 'f1', 1, 'file_edit', '/w/a.md', '/w/a.md\n/w/b.md');",
             )
             .unwrap();
         }
+        drop(History::open(&p).unwrap()); // opened twice: the upgrade runs once and changes nothing more
         let h = History::open(&p).unwrap();
-        assert_eq!(h.load("c").unwrap().unwrap().messages[0].text, "old q");
+        assert_eq!(h.load("c").unwrap().unwrap().messages[0].text, "Old Câu hỏi");
+        assert_eq!(h.list("cau hoi", 0, 10).unwrap().len(), 1, "older text is searchable");
+        let edit = h.items("c").unwrap().into_iter().find(|i| i.kind == ItemKind::FileChange).unwrap();
+        assert_eq!((edit.title.as_str(), edit.text.as_str()), ("/w/a.md\n/w/b.md", ""), "an older Codex edit names every path");
         let a = h.begin_answer("c", &choice(AgentKind::Codex), 2).unwrap();
         h.add_tool("c", a, "t1", ToolKind::Command, "pwd").unwrap();
         assert_eq!(h.items("c").unwrap().iter().filter(|i| i.kind == ItemKind::Command).count(), 2, "same call id, two answers");
