@@ -71,7 +71,8 @@ fn block(item: &HistoryItem, names: &impl Fn(AgentKind) -> &'static str) -> Stri
             let code = item.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "unknown".into());
             format!("Command: {}\nExit code: {code}\n{}", item.title, tail_chars(&item.text, OUTPUT_CHARS))
         }
-        ItemKind::FileChange => format!("File change: {}\n{}", item.title, tail_chars(&item.text, OUTPUT_CHARS)),
+        // The title holds the changed paths, each once (the budget decides whether the item fits).
+        ItemKind::FileChange => format!("File change:\n{}", item.title),
         _ => rename_images(&item.text),
     };
     format!("[{who}; {}]\n{body}", kind_name(item.kind))
@@ -248,6 +249,14 @@ mod tests {
                 assert!(h.len() <= budget, "{} > {budget}", h.len());
             }
         }
+    }
+
+    #[test]
+    fn a_file_change_names_each_path_once() {
+        let fc = HistoryItem { seq: 2, role: Role::Assistant, agent: Some(AgentKind::Codex), kind: ItemKind::FileChange, title: "/x/a.md\n/x/b.md".into(), text: "/x/a.md".into(), exit_code: None };
+        let h = build(&[fc], Mode::Full, DEFAULT_BUDGET, names).unwrap();
+        assert_eq!(h.matches("/x/a.md").count(), 1, "{h}");
+        assert!(h.contains("/x/b.md"), "{h}");
     }
 
     #[test]

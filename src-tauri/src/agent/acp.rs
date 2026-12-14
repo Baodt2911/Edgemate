@@ -92,8 +92,13 @@ fn map_tool(k: &AcpToolKind) -> ToolKind {
 #[derive(Default)]
 struct ToolState {
     kind: Option<ToolKind>,
+    title: String,
+    /// Files the call touches (an edit is named by them).
+    paths: Vec<String>,
     texts: Vec<String>,
     raw: Option<serde_json::Value>,
+    /// The kind and title last sent as a Tool event.
+    shown: Option<(ToolKind, String)>,
 }
 
 fn content_texts(c: &[ToolCallContent]) -> Vec<String> {
@@ -109,6 +114,25 @@ fn content_texts(c: &[ToolCallContent]) -> Vec<String> {
 }
 
 impl ToolState {
+    /// The kind and title to show: an edit is named by its paths when the agent gave them.
+    fn label(&self) -> (ToolKind, String) {
+        let kind = self.kind.unwrap_or(ToolKind::Other);
+        if kind == ToolKind::FileEdit && !self.paths.is_empty() {
+            return (kind, self.paths.join("\n"));
+        }
+        (kind, self.title.clone())
+    }
+
+    /// A Tool event when the label changed since the last one.
+    fn relabel(&mut self, conv_id: &str, call_id: &str) -> Option<AgentEvent> {
+        let l = self.label();
+        if self.shown.as_ref() == Some(&l) {
+            return None;
+        }
+        self.shown = Some(l.clone());
+        Some(AgentEvent::Tool { conv_id: conv_id.into(), call_id: call_id.into(), kind: l.0, title: l.1 })
+    }
+
     /// The call's output once it ended: file edits keep only their path (the title), others their
     /// text content, else their raw output.
     fn output(&self) -> String {
@@ -144,9 +168,15 @@ impl Shared {
             },
             SessionUpdate::ToolCall(t) => {
                 let id = t.tool_call_id.0.to_string();
-                let kind = map_tool(&t.kind);
-                let st = ToolState { kind: Some(kind), texts: content_texts(&t.content), raw: t.raw_output.clone() };
-                let mut out = vec![AgentEvent::Tool { conv_id: conv_id.into(), call_id: id.clone(), kind, title: t.title.clone() }];
+                let mut st = ToolState {
+                    kind: Some(map_tool(&t.kind)),
+                    title: t.title.clone(),
+                    paths: t.locations.iter().map(|l| l.path.display().to_string()).collect(),
+                    texts: content_texts(&t.content),
+                    raw: t.raw_output.clone(),
+                    shown: None,
+                };
+                let mut out: Vec<AgentEvent> = st.relabel(conv_id, &id).into_iter().collect();
                 match finished(&t.status) {
                     Some(ok) => out.push(AgentEvent::ToolDone { conv_id: conv_id.into(), call_id: id, output: st.output(), exit_code: None, ok }),
                     None => {
@@ -162,19 +192,24 @@ impl Shared {
                 if let Some(k) = &u.fields.kind {
                     st.kind = Some(map_tool(k));
                 }
+                if let Some(t) = &u.fields.title {
+                    st.title = t.clone();
+                }
+                if let Some(l) = &u.fields.locations {
+                    st.paths = l.iter().map(|l| l.path.display().to_string()).collect();
+                }
+                let mut out: Vec<AgentEvent> = st.relabel(conv_id, &id).into_iter().collect();
                 if let Some(c) = &u.fields.content {
                     st.texts = content_texts(c);
                 }
                 if let Some(r) = &u.fields.raw_output {
                     st.raw = Some(r.clone());
                 }
-                match u.fields.status.as_ref().and_then(finished) {
-                    Some(ok) => {
-                        let st = tools.remove(&id).unwrap_or_default();
-                        vec![AgentEvent::ToolDone { conv_id: conv_id.into(), call_id: id, output: st.output(), exit_code: None, ok }]
-                    }
-                    None => vec![],
+                if let Some(ok) = u.fields.status.as_ref().and_then(finished) {
+                    let st = tools.remove(&id).unwrap_or_default();
+                    out.push(AgentEvent::ToolDone { conv_id: conv_id.into(), call_id: id, output: st.output(), exit_code: None, ok });
                 }
+                out
             }
             _ => vec![],
         }

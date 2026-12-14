@@ -98,8 +98,12 @@ rl.on("line", (line) => {
       update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "in_progress", content: [{ type: "content", content: { type: "text", text: "SPLIT-OUT" } }] });
       update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
       update({ sessionUpdate: "tool_call", toolCallId: "t2", title: "date", kind: "execute", status: "completed", rawOutput: "RAW-OUT" });
-      update({ sessionUpdate: "tool_call", toolCallId: "t3", title: "/tmp/f.md", kind: "edit", status: "pending" });
+      update({ sessionUpdate: "tool_call", toolCallId: "t3", title: "Edit the notes", kind: "edit", status: "pending", locations: [{ path: "/tmp/f.md" }] });
       update({ sessionUpdate: "tool_call_update", toolCallId: "t3", status: "completed", content: [{ type: "content", content: { type: "text", text: "FILE BODY" } }] });
+      // Classified late: first "other", then a command with its real title.
+      update({ sessionUpdate: "tool_call", toolCallId: "t4", title: "Working", kind: "other", status: "pending" });
+      update({ sessionUpdate: "tool_call_update", toolCallId: "t4", kind: "execute", title: "make" });
+      update({ sessionUpdate: "tool_call_update", toolCallId: "t4", status: "completed", content: [{ type: "content", content: { type: "text", text: "BUILD-OK" } }] });
     } else {
       update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "content", content: { type: "text", text: "a\nb" } }] });
     }

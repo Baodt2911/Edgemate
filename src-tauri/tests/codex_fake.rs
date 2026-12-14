@@ -93,7 +93,9 @@ async fn streams_text_and_tools() {
             AgentEvent::Tool { conv_id: "c1".into(), call_id: "c1".into(), kind: ToolKind::Command, title: "ls".into() },
             AgentEvent::ToolDone { conv_id: "c1".into(), call_id: "c1".into(), output: "a\nb".into(), exit_code: Some(2), ok: false },
             AgentEvent::Tool { conv_id: "c1".into(), call_id: "f1".into(), kind: ToolKind::FileEdit, title: "/tmp/notes.md".into() },
-            AgentEvent::ToolDone { conv_id: "c1".into(), call_id: "f1".into(), output: "/tmp/notes.md\n/tmp/b.md".into(), exit_code: None, ok: true },
+            // Every changed path is known at the end: the title takes them all, once.
+            AgentEvent::Tool { conv_id: "c1".into(), call_id: "f1".into(), kind: ToolKind::FileEdit, title: "/tmp/notes.md\n/tmp/b.md".into() },
+            AgentEvent::ToolDone { conv_id: "c1".into(), call_id: "f1".into(), output: String::new(), exit_code: None, ok: true },
             AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "end_turn".into() },
         ]
     );

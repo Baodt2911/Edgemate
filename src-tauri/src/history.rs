@@ -404,7 +404,8 @@ impl History {
 
     pub fn add_tool(&self, conv: &str, seq: i64, call_id: &str, kind: ToolKind, title: &str) -> R<()> {
         self.db.lock().unwrap().execute(
-            "INSERT OR IGNORE INTO tool_calls(conv, seq, call_id, ord, kind, title) VALUES(?1, ?2, ?3, (SELECT COUNT(*) FROM tool_calls WHERE conv=?1), ?4, ?5)",
+            "INSERT INTO tool_calls(conv, seq, call_id, ord, kind, title) VALUES(?1, ?2, ?3, (SELECT COUNT(*) FROM tool_calls WHERE conv=?1), ?4, ?5)
+             ON CONFLICT(conv, seq, call_id) DO UPDATE SET kind=excluded.kind, title=excluded.title",
             params![conv, seq, call_id, kind_str(kind), title],
         )?;
         Ok(())
@@ -1102,6 +1103,18 @@ mod tests {
         assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), Some((0, 5)));
         h.clear_pending("c", AgentKind::Claude).unwrap();
         assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), None);
+    }
+
+    #[test]
+    fn a_tool_seen_again_takes_its_new_title_and_kind() {
+        let h = mem();
+        let (_, a) = h.begin_send("c", "/w", &choice(AgentKind::Agy), "q", &[], 1).unwrap();
+        h.add_tool("c", a, "t1", ToolKind::Other, "Working").unwrap();
+        h.add_tool("c", a, "t1", ToolKind::Command, "make").unwrap();
+        h.finish_tool("c", a, "t1", "BUILD-OK", None, true).unwrap();
+        let cmds: Vec<_> = h.items("c").unwrap().into_iter().filter(|i| i.kind == ItemKind::Command).collect();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!((cmds[0].title.as_str(), cmds[0].text.as_str()), ("make", "BUILD-OK"));
     }
 
     #[test]

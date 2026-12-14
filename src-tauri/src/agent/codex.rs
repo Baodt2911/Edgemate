@@ -69,11 +69,18 @@ fn tool_done(item: &Value) -> Option<(String, Option<i32>, bool)> {
             Some((item.get("aggregatedOutput").and_then(Value::as_str).unwrap_or("").to_string(), code, ok))
         }
         "fileChange" => {
-            let paths: Vec<&str> = item.get("changes").and_then(Value::as_array).into_iter().flatten().filter_map(|c| c.get("path").and_then(Value::as_str)).collect();
-            Some((paths.join("\n"), None, item.get("status").and_then(Value::as_str) == Some("completed")))
+            // The paths are the item's title (sent again at the end): no output is kept.
+            Some((String::new(), None, item.get("status").and_then(Value::as_str) == Some("completed")))
         }
         _ => None,
     }
+}
+
+/// Every path a file change touches, once each, one per line.
+fn change_paths(item: &Value) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let paths: Vec<&str> = item.get("changes").and_then(Value::as_array).into_iter().flatten().filter_map(|c| c.get("path").and_then(Value::as_str)).filter(|p| seen.insert(*p)).collect();
+    paths.join("\n")
 }
 
 /// Tool activity shown for an item, if it is one.
@@ -81,10 +88,7 @@ fn tool_of(item: &Value) -> Option<(ToolKind, String)> {
     let t = item.get("type")?.as_str()?;
     match t {
         "commandExecution" => Some((ToolKind::Command, item.get("command").and_then(Value::as_str).unwrap_or("").to_string())),
-        "fileChange" => Some((
-            ToolKind::FileEdit,
-            item.pointer("/changes/0/path").and_then(Value::as_str).unwrap_or("").to_string(),
-        )),
+        "fileChange" => Some((ToolKind::FileEdit, change_paths(item))),
         "mcpToolCall" => Some((ToolKind::Other, item.get("tool").and_then(Value::as_str).unwrap_or(t).to_string())),
         "dynamicToolCall" | "webSearch" | "imageGeneration" | "collabAgentToolCall" => Some((ToolKind::Other, t.to_string())),
         _ => None,
@@ -257,6 +261,10 @@ impl Conn {
                         let item = p.get("item").cloned().unwrap_or(Value::Null);
                         if let Some((output, exit_code, ok)) = tool_done(&item) {
                             let call_id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                            if item.get("type").and_then(Value::as_str) == Some("fileChange") {
+                                // The full list of paths is only known now.
+                                let _ = t.events.send(AgentEvent::Tool { conv_id: self.conv_id.clone(), call_id: call_id.clone(), kind: ToolKind::FileEdit, title: change_paths(&item) });
+                            }
                             let _ = t.events.send(AgentEvent::ToolDone { conv_id: self.conv_id.clone(), call_id, output, exit_code, ok });
                         }
                     }
