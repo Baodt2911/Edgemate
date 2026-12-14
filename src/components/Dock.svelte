@@ -107,6 +107,8 @@
     const has = unsavedChats.includes(id);
     if (on && !has) unsavedChats = [...unsavedChats, id];
     else if (!on && has) unsavedChats = unsavedChats.filter((x) => x !== id);
+    // Everything was saved after all: quitting no longer loses anything.
+    if (!on && unsavedChats.length === 0) quitBlocked = null;
   };
   /** Quit was put off: how many history writes are still unsaved (the user decides). */
   let quitBlocked = $state<number | null>(null);
@@ -197,9 +199,7 @@
     }));
     un.push(api.onConversationDeleted((id) => {
       convs = removeSummary(convs, id);
-      imageUrls.clear();
-      thumbPaths.clear();
-      imageBytes = 0;
+      dropUnshownImages(); // images of a deleted chat go; the chat on screen keeps its own
       if (id === "*" || id === opening) { openSeq++; opening = null; }
       if (id === "*") saved.clear();
       else { saved.delete(id); drafts.set(id, { text: "", atts: [] }); }
@@ -224,6 +224,7 @@
     whenSubscribed(un, api.dockVisible, onShown).finally(() => (ready = true));
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (quitBlocked !== null) { quitBlocked = null; return; }
       if (menuOpen) { menuOpen = false; return; }
       if (historyOpen) { historyOpen = false; return; }
       if (pickerOpen) { pickerOpen = false; return; }
@@ -242,23 +243,28 @@
   function newChat() {
     openSeq++; // a chat still loading is not shown any more
     if (chat.messages.length === 0) {
-      // Already a new chat: an unsent one whose draft came back is shown instead, if any.
-      const other = composer && !composer.draft().text.trim() && !composer.draft().atts.length ? pickUnsent() : null;
-      if (!other) { composer?.focus(); return; }
+      // Already a new chat: go round the unsent ones whose draft came back (this one waits its turn).
+      const other = pickUnsent();
+      if (!other || emptyDraft(drafts.get(other))) { composer?.focus(); return; }
+      keepDraft();
+      if (composer && !emptyDraft(composer.draft())) unsent.unshift(chat.convId);
       startFresh(other);
       return;
     }
     keepDraft();
     startFresh(pickUnsent());
   }
-  /** The unsent new chat to come back to: the current slot, else one whose draft came back later. */
+  const emptyDraft = (d: { text: string; atts: Att[] }) => !d.text.trim() && d.atts.length === 0;
+  /** The unsent new chat to come back to: the New chat slot when it holds a draft, else one whose
+   *  draft came back later, else the (empty) slot. */
   function pickUnsent(): string | null {
-    if (unsavedId && unsavedId !== chat.convId && !saved.has(unsavedId)) return unsavedId;
+    const slot = unsavedId && unsavedId !== chat.convId && !saved.has(unsavedId) ? unsavedId : null;
+    if (slot && !emptyDraft(drafts.get(slot))) return slot;
     while (unsent.length) {
       const id = unsent.pop()!;
       if (!saved.has(id) && id !== chat.convId) return id;
     }
-    return null;
+    return slot;
   }
   /** Keep what was typed in the chat being left (an unsent new chat keeps its agent and folder too). */
   function keepDraft() {
@@ -276,6 +282,7 @@
     const id = reuse && !saved.has(reuse) ? reuse : crypto.randomUUID();
     unsavedId = id;
     chat = createChat(id);
+    trimImages();
     turns.reset();
     const d = drafts.get(id);
     folder = d.ctx?.folder ?? null;
@@ -455,7 +462,6 @@
   /** Transcript images are small copies (the lightbox reads the original). */
   const THUMB = 480;
   /** Which file a shown small copy is (to read its original for the lightbox). */
-  const thumbPaths = new Map<string, string>();
   /** One read per image at a time; "" when the file could not be read. A missing or foreign file
    *  is remembered as such; a read that failed for now is tried again next time. */
   function imageUrl(p: string): Promise<string> {
@@ -484,7 +490,6 @@
   }
   function remember(p: string, url: string) {
     imageUrls.set(p, url);
-    if (url) thumbPaths.set(url, p);
     imageBytes += url.length;
     trimImages();
   }
@@ -496,17 +501,22 @@
       if (imageUrls.size <= IMAGE_CACHE && imageBytes <= IMAGE_BYTES) break;
       if (!shown.has(k)) {
         imageUrls.delete(k);
-        thumbPaths.delete(v);
         imageBytes -= v.length;
       }
     }
   }
-  /** The lightbox shows the small copy at once and the original once it is read. */
-  function openLightbox(url: string, label: string) {
+  /** Drop every cached image the chat on screen does not show. */
+  function dropUnshownImages() {
+    const shown = new Set(chat.messages.flatMap((m) => m.imagePaths ?? []));
+    for (const [k, v] of imageUrls) {
+      if (!shown.has(k)) { imageUrls.delete(k); imageBytes -= v.length; }
+    }
+  }
+  /** The lightbox shows the small copy at once and the original (its file `path`) once read. */
+  function openLightbox(url: string, label: string, path?: string) {
     lightbox = { url, label };
-    const p = thumbPaths.get(url);
-    if (!p) return;
-    api.imageData(p).then((full) => { if (lightbox?.url === url) lightbox = { url: full, label }; }, () => {});
+    if (!path) return;
+    api.imageData(path).then((full) => { if (lightbox?.url === url) lightbox = { url: full, label }; }, () => {});
   }
   /** "Codex · GPT-6.2-Sol": who gave an answer (the model by its catalog name when known). */
   function answerLabel(m: (typeof chat.messages)[number]): string {
@@ -569,18 +579,21 @@
       const why: MsgKey | "stopped" = e.includes("busy") ? "err_busy" : e.includes("slot_soon") ? "err_slot_soon" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : e.includes("history_failed") ? "err_history" : e.includes("storage_unavailable") ? "err_storage" : e.includes("catalog_unknown") || e.includes("skill_unknown") ? "catalogLoading" : e.includes("not_found") ? "err_gone" : e.includes("stopped") ? "stopped" : e.includes("use_switch") ? "err_use_switch" : "err_send";
       if (e.includes("catalog_unknown") || e.includes("skill_unknown")) loadCatalog(ctx.agent);
       const unsaved = !saved.has(convId);
+      let dropped = 0;
       if (chat.convId === convId) {
         if (mine) chat = removeTurn(chat, mine);
         if (composer) {
           const m = mergeDraft({ text: raw, atts }, composer.draft());
           composer.setDraft(m.text, m.atts);
+          if (m.dropped) dropped = m.dropped;
         }
         // A first send refused: the chat is an unsent new one again.
         if (unsaved && chat.messages.length === 0) unsavedId = convId;
       } else {
         const d = drafts.get(convId);
         const m = mergeDraft({ text: raw, atts }, d);
-        drafts.set(convId, unsaved ? { ...d, ...m, ctx: d.ctx ?? ctx } : { ...d, ...m });
+        if (m.dropped) dropped = m.dropped;
+        drafts.set(convId, unsaved ? { ...d, text: m.text, atts: m.atts, ctx: d.ctx ?? ctx } : { ...d, text: m.text, atts: m.atts });
         // An unsent new chat stays reachable: the New chat slot, or after it.
         if (unsaved) {
           if (!unsavedId) unsavedId = convId;
@@ -588,6 +601,7 @@
         }
       }
       if (why !== "stopped") showToast(t(why, lang), 4000); // the user stopped it: nothing to say
+      if (dropped) showToast(t("tooManyImages", lang), 4000);
     });
     return true;
   }
@@ -688,7 +702,7 @@
         <div class="menu" role="menu">
           <button type="button" role="menuitem" onclick={() => { menuOpen = false; api.hideDock(); }}>{t("hideDock", lang)} <small>{cfg?.hotkey_toggle ?? "Ctrl+Alt+A"}</small></button>
           <button type="button" role="menuitem" onclick={openSettings}>{t("settings", lang)}</button>
-          <button type="button" role="menuitem" onclick={() => api.quitApp(false)}>{t("quit", lang)}</button>
+          <button type="button" role="menuitem" onclick={() => { menuOpen = false; api.quitApp(false); }}>{t("quit", lang)}</button>
         </div>
       {/if}
     </div>
@@ -703,6 +717,7 @@
     <div class="toast persist quitask" role="alertdialog">
       <span>{t("quit_blocked", lang, { n: String(quitBlocked) })}</span>
       <button type="button" class="qa" aria-label={t("quit_retry", lang)} onclick={() => { quitBlocked = null; api.quitApp(false); }}>{t("quit_retry", lang)}</button>
+      <button type="button" class="qa" aria-label={t("quit_stay", lang)} onclick={() => (quitBlocked = null)}>{t("quit_stay", lang)}</button>
       <button type="button" class="qa" aria-label={t("quit_anyway", lang)} onclick={() => { quitBlocked = null; api.quitApp(true); }}>{t("quit_anyway", lang)}</button>
     </div>
   {/if}
@@ -714,7 +729,7 @@
       <div class="empty"><img class="agico big" class:inv={meta.invert} src={meta.icon} alt="" /><div>{t("newChatWith", lang, { agent: agentName })}</div></div>
     {/if}
     {#each chat.messages as m, i (i)}
-      <Message role={m.role} text={m.text} agentName={answerLabel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} onimage={openLightbox} />
+      <Message role={m.role} text={m.text} agentName={answerLabel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} />
     {/each}
     {#if chat.error}
       <div class="err">

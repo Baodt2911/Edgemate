@@ -676,6 +676,9 @@ pub async fn delete_all_conversations(app: AppHandle) -> Result<(), String> {
     }
 }
 
+/// A transcript copy larger than this is re-encoded (whatever its size in pixels).
+pub const THUMB_BYTES: usize = 192 * 1024;
+
 /// A saved image as a data URL (only files Edgemate saved itself); with `max`, a copy at most
 /// `max` pixels wide and high (what the transcript shows; the original is read for the lightbox).
 /// Errors: "not_found" (the file is gone), "read_failed" (could not be read now: try again
@@ -698,17 +701,25 @@ pub fn image_url(data_dir: &Path, path: &Path, max: Option<u32>) -> Result<Strin
     let enc = |mime: &str, b: &[u8]| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b));
     let Some(max) = max else { return Ok(enc(mime, &bytes)) };
     let img = image::load_from_memory(&bytes).map_err(|_| bad())?;
-    if img.width() <= max && img.height() <= max {
+    // Small and light enough: the file itself. Otherwise a re-encoded copy (one frame of a GIF),
+    // so a transcript never holds originals.
+    if img.width() <= max && img.height() <= max && bytes.len() <= THUMB_BYTES {
         return Ok(enc(mime, &bytes));
     }
-    let small = img.thumbnail(max, max);
-    let mut out = std::io::Cursor::new(Vec::new());
-    if small.color().has_alpha() {
+    let mut small = if img.width() <= max && img.height() <= max { img } else { img.thumbnail(max, max) };
+    // JPEG unless some pixel is see-through; a see-through PNG is halved until it is light.
+    let clear = small.color().has_alpha() && small.to_rgba8().pixels().any(|p| p.0[3] < 255);
+    loop {
+        let mut out = std::io::Cursor::new(Vec::new());
+        if !clear {
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&small.to_rgb8()).map_err(|_| bad())?;
+            return Ok(enc("image/jpeg", out.get_ref()));
+        }
         small.write_to(&mut out, image::ImageFormat::Png).map_err(|_| bad())?;
-        Ok(enc("image/png", out.get_ref()))
-    } else {
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&small.to_rgb8()).map_err(|_| bad())?;
-        Ok(enc("image/jpeg", out.get_ref()))
+        if out.get_ref().len() <= THUMB_BYTES || small.width().max(small.height()) <= 64 {
+            return Ok(enc("image/png", out.get_ref()));
+        }
+        small = small.thumbnail(small.width() / 2, small.height() / 2);
     }
 }
 
@@ -747,10 +758,13 @@ pub async fn pick_folder(app: AppHandle) -> Option<String> {
 
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Try the unsaved history writes again a few times; returns how many are still unsaved.
-pub async fn drain_unsaved(rec: &Recorder, tries: u32, pause: std::time::Duration) -> usize {
+/// Try the unsaved history writes again a few times (`saved` gets the list entry of each chat
+/// whose end was written meanwhile); returns how many are still unsaved.
+pub async fn drain_unsaved(rec: &Recorder, tries: u32, pause: std::time::Duration, mut saved: impl FnMut(ConvSummary)) -> usize {
     for i in 0..tries {
-        let _ = rec.flush_all();
+        for s in rec.flush_all() {
+            saved(s);
+        }
         if rec.unsaved() == 0 || i + 1 == tries {
             break;
         }
@@ -759,9 +773,21 @@ pub async fn drain_unsaved(rec: &Recorder, tries: u32, pause: std::time::Duratio
     rec.unsaved()
 }
 
+/// Who asked to quit: the user (menu, tray) is asked about unsaved answers; a signal (logout,
+/// Ctrl+C in a terminal, `kill`) is not answered by anyone, so it always quits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum QuitFrom {
+    User,
+    Signal,
+}
+
+pub fn quit_is_forced(from: QuitFrom) -> bool {
+    from == QuitFrom::Signal
+}
+
 /// Stop every agent and wait until their processes are gone, then exit. Writes the history could
 /// not take yet are tried again; if some still fail, the app stays open and the dock asks the user
-/// (try again, or quit without them) unless `force`. Repeated calls are ignored.
+/// (try again, stay, or quit without them) unless `force`. Repeated calls are ignored.
 pub fn quit(app: &AppHandle, force: bool) {
     if QUITTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
@@ -776,7 +802,13 @@ pub fn quit(app: &AppHandle, force: bool) {
             eprintln!("edgemate: quit did not wait for every agent turn to end");
         }
         let rec = app.state::<Hist>().recorder.clone();
-        let left = drain_unsaved(&rec, 5, std::time::Duration::from_millis(400)).await;
+        let left = drain_unsaved(&rec, 5, std::time::Duration::from_millis(400), |s| {
+            let _ = app.emit("conversation-updated", s);
+        })
+        .await;
+        for n in rec.take_live() {
+            let _ = app.emit("agent-event", n);
+        }
         if left > 0 && !force {
             // An answer the user saw would be lost: ask first (agents start again on the next send).
             mgr.reopen();
@@ -809,7 +841,7 @@ pub fn quit_on_signal(app: &AppHandle) {
                 _ = int.recv() => {}
                 _ = hup.recv() => {}
             }
-            quit(&app, false);
+            quit(&app, quit_is_forced(QuitFrom::Signal));
         });
     }
     #[cfg(not(unix))]
@@ -928,9 +960,12 @@ mod tests {
         rec.on_event(&AgentEvent::TextDelta { conv_id: "c".into(), text: "SEEN-ANSWER".into() }, 2);
         h.fail_writes(true);
         rec.on_event(&AgentEvent::TurnEnd { conv_id: "c".into(), stop_reason: "end_turn".into() }, 3);
-        assert_eq!(drain_unsaved(&rec, 3, std::time::Duration::ZERO).await, 1, "still unsaved: quit asks first");
+        let mut saved = vec![];
+        assert_eq!(drain_unsaved(&rec, 3, std::time::Duration::ZERO, |s| saved.push(s.id)).await, 1, "still unsaved: quit asks first");
         h.fail_writes(false);
-        assert_eq!(drain_unsaved(&rec, 3, std::time::Duration::ZERO).await, 0);
+        assert_eq!(drain_unsaved(&rec, 3, std::time::Duration::ZERO, |s| saved.push(s.id)).await, 0);
+        assert_eq!(saved, vec!["c".to_string()], "the list learns of the chat saved meanwhile");
+        assert!(quit_is_forced(QuitFrom::Signal) && !quit_is_forced(QuitFrom::User), "a signal never waits for the user");
         assert_eq!(h.load("c").unwrap().unwrap().messages[1].text, "SEEN-ANSWER");
     }
 
@@ -1198,6 +1233,27 @@ mod tests {
         let r = image_url(d.path(), &img, Some(320));
         std::fs::set_permissions(&img, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(r, Err("read_failed".to_string()), "worth trying again later");
+    }
+
+    #[test]
+    fn a_small_but_heavy_image_is_still_shown_as_a_light_copy() {
+        use base64::Engine;
+        let d = tempfile::tempdir().unwrap();
+        let att = d.path().join("attachments");
+        std::fs::create_dir(&att).unwrap();
+        let img = att.join("3f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.png");
+        // 460x460 of noise: under 480 px, but far over the light-copy size as a PNG.
+        let mut seed = 7u32;
+        let noise = image::RgbaImage::from_fn(460, 460, |_, _| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            image::Rgba([(seed >> 16) as u8, (seed >> 8) as u8, seed as u8, 255])
+        });
+        noise.save(&img).unwrap();
+        let original = std::fs::metadata(&img).unwrap().len() as usize;
+        assert!(original > THUMB_BYTES, "{original}");
+        let small = image_url(d.path(), &img, Some(480)).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(small.split_once(',').unwrap().1).unwrap();
+        assert!(bytes.len() < original / 2, "{} vs {original}", bytes.len());
     }
 
     #[test]

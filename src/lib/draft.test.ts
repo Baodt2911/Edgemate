@@ -38,9 +38,20 @@ describe("submitDraft", () => {
 describe("mergeDraft", () => {
   it("a refused send goes back before what was typed since, each image with its own token", () => {
     const r = mergeDraft({ text: "A " + token(1), atts: [att("a")] }, { text: "B " + token(1), atts: [att("b")] });
-    expect(r).toEqual({ text: "A " + token(1) + "\n\nB " + token(2), atts: [att("a"), att("b")] });
+    expect(r).toEqual({ text: "A " + token(1) + "\n\nB " + token(2), atts: [att("a"), att("b")], dropped: 0 });
   });
   it("with nothing typed since, the refused send comes back as it was", () => {
-    expect(mergeDraft({ text: "A", atts: [] }, { text: " ", atts: [] })).toEqual({ text: "A", atts: [] });
+    expect(mergeDraft({ text: "A", atts: [] }, { text: " ", atts: [] })).toEqual({ text: "A", atts: [], dropped: 0 });
+  });
+});
+
+describe("mergeDraft image limit", () => {
+  it("never holds more than ten images; the refused send's come first", () => {
+    const six = (p: string) => Array.from({ length: 6 }, (_, i) => att(p + i));
+    const toks = (n: number) => Array.from({ length: n }, (_, i) => token(i + 1)).join(" ");
+    const r = mergeDraft({ text: "A " + toks(6), atts: six("a") }, { text: "B " + toks(6), atts: six("b") });
+    expect(r.atts.length).toBe(10);
+    expect(r.atts.slice(0, 6)).toEqual(six("a"));
+    expect(r.dropped).toBe(2);
   });
 });

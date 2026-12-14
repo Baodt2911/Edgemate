@@ -678,6 +678,19 @@ mod tests {
         assert!(p.text.contains("OLD-Q") && p.text.contains("OLD-A") && p.text.contains("CODEX-Q"), "{}", p.text);
     }
 
+    #[test]
+    fn a_slash_command_with_no_session_never_drops_what_came_between() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Codex, "Q1", &[session(AgentKind::Codex, "th-1"), ev("accepted"), delta("A1"), ev("end")]);
+        // Claude has no session: /review fails before it starts.
+        send(&h, &r, AgentKind::Claude, "/review", &[ev("error")]);
+        send(&h, &r, AgentKind::Codex, "Q2-BETWEEN", &[ev("accepted"), delta("A2-BETWEEN"), ev("end")]);
+        send(&h, &r, AgentKind::Claude, "/cost", &[session(AgentKind::Claude, "s-1"), ev("accepted"), ev("end")]);
+        let p = send(&h, &r, AgentKind::Claude, "Q3", &[]);
+        assert!(p.text.contains("Q2-BETWEEN") && p.text.contains("A2-BETWEEN") && p.text.contains("A1"), "{}", p.text);
+    }
+
     fn notices(r: &Recorder) -> Vec<String> {
         r.take_live().into_iter().filter_map(|e| if let AgentEvent::Notice { code, .. } = e { Some(code) } else { None }).collect()
     }

@@ -865,4 +865,72 @@ describe("fourth review", () => {
     await settle();
     expect(fake.imageReads).toBe(4);
   });
+
+  it("the quit prompt can be put off to stay open", async () => {
+    await launch();
+    handlers.quitBlocked(1);
+    await settle();
+    btn("Stay open").click();
+    await settle();
+    expect(document.querySelector(".quitask")).toBeNull();
+    handlers.quitBlocked(1);
+    await settle();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await settle();
+    expect(document.querySelector(".quitask")).toBeNull();
+    expect(fake.quitApp).not.toHaveBeenCalled();
+  });
+
+  it("the quit prompt goes away once everything is saved", async () => {
+    await launch();
+    type("hi");
+    enter();
+    const conv = fake.sendPrompt.mock.calls[0][0];
+    fake.sends[0].resolve(1);
+    await settle();
+    handlers.agent({ type: "notice", conv_id: conv, code: "history_unsaved" });
+    handlers.quitBlocked(1);
+    await settle();
+    handlers.agent({ type: "notice", conv_id: conv, code: "history_saved" });
+    await settle();
+    expect(document.querySelector(".quitask")).toBeNull();
+  });
+
+  it("Quit closes the menu", async () => {
+    await launch();
+    btn("Menu").click();
+    await settle();
+    (document.querySelectorAll(".menu button")[2] as HTMLButtonElement).click();
+    await settle();
+    expect(document.querySelector(".menu")).toBeNull();
+  });
+
+  it("New chat from a new chat with text goes round the refused drafts", async () => {
+    await launch();
+    type("REFUSED-A");
+    enter();
+    await settle();
+    btn("New chat").click();
+    await settle();
+    type("TYPED-B");
+    fake.sends[0].reject("busy");
+    await settle();
+    btn("New chat").click();
+    await settle();
+    expect(box().value).toBe("REFUSED-A");
+    btn("New chat").click();
+    await settle();
+    expect(box().value).toBe("TYPED-B");
+  });
+
+  it("the lightbox reads the original after another chat is deleted", async () => {
+    fake.userImages = ["/d/attachments/one.png"];
+    await launch();
+    await openRow();
+    handlers.deleted("someone-else");
+    await settle();
+    (document.querySelector(".imgbtn") as HTMLButtonElement).click();
+    await settle();
+    expect(fake.imageArgs.at(-1)).toEqual(["/d/attachments/one.png", undefined]);
+  });
 });

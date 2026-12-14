@@ -1,4 +1,4 @@
-import { shiftTokens, syncTokens, type Att } from "./attachments";
+import { MAX_IMAGES, shiftTokens, syncTokens, type Att } from "./attachments";
 
 /** Send what the composer holds, with its image markers (the dock makes the plain text for the
  *  agent and keeps this one for the transcript and a retry). Tokens are re-synced first (a deleted
@@ -16,8 +16,11 @@ export function handBack(current: { text: string; atts: Att[] }): boolean {
 }
 
 /** A refused send back in its chat's draft: first, then what was typed there since (nothing of
- *  either is lost; each image keeps its own token). */
-export function mergeDraft(refused: { text: string; atts: Att[] }, current: { text: string; atts: Att[] }): { text: string; atts: Att[] } {
-  if (handBack(current)) return { text: refused.text, atts: refused.atts };
-  return syncTokens(refused.text + "\n\n" + shiftTokens(current.text, refused.atts.length), [...refused.atts, ...current.atts]);
+ *  either text is lost; each image keeps its own token). At most ten images: the refused send's
+ *  come first; tokens of images past the limit become plain text (`dropped` says how many). */
+export function mergeDraft(refused: { text: string; atts: Att[] }, current: { text: string; atts: Att[] }): { text: string; atts: Att[]; dropped: number } {
+  if (handBack(current)) return { text: refused.text, atts: refused.atts, dropped: 0 };
+  const all = [...refused.atts, ...current.atts];
+  const r = syncTokens(refused.text + "\n\n" + shiftTokens(current.text, refused.atts.length), all.slice(0, MAX_IMAGES));
+  return { ...r, dropped: Math.max(0, all.length - MAX_IMAGES) };
 }

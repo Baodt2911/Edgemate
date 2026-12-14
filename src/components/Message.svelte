@@ -6,9 +6,9 @@
   import { agentMeta } from "$lib/agents";
   import type { AgentKind, MsgStatus } from "$lib/api";
 
-  let { role, text, agentName = "", status = "done", activity = { commands: 0, files: 0 }, running = false, lang, images = [], onimage }: {
+  let { role, text, agentName = "", status = "done", activity = { commands: 0, files: 0 }, running = false, lang, images = [], paths = [], onimage }: {
     role: "user" | "assistant" | "notice"; text: string; agentName?: string; status?: MsgStatus; activity?: ActivitySummary; running?: boolean; lang: Lang;
-    images?: string[]; onimage?: (url: string, label: string) => void;
+    images?: string[]; paths?: string[]; onimage?: (url: string, label: string, path?: string) => void;
   } = $props();
 
   /** The user's text split around its image tokens (chips with a hover preview); a typed
@@ -62,7 +62,7 @@
           {#if url === "pending"}
             <span class="imgwait" aria-hidden="true"></span>
           {:else if url}
-            <button type="button" class="imgbtn" onclick={() => onimage?.(url, "[Image #" + (i + 1) + "]")}><img src={url} alt={"[Image #" + (i + 1) + "]"} /></button>
+            <button type="button" class="imgbtn" onclick={() => onimage?.(url, "[Image #" + (i + 1) + "]", paths[i])}><img src={url} alt={"[Image #" + (i + 1) + "]"} /></button>
           {:else}
             <span class="imgmissing">{t("imageMissing", lang)}</span>
           {/if}

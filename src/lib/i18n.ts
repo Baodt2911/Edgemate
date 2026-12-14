@@ -34,6 +34,7 @@ const MESSAGES = {
   history_unsaved: { vi: "Một phần chat này chưa lưu được vào lịch sử (đang thử lại). Thoát lúc này sẽ mất phần đó.", en: "Part of this chat could not be saved to the history yet (trying again). Quitting now would lose it." },
   quit_blocked: { vi: "{n} phần trả lời chưa lưu được vào lịch sử. Thoát lúc này sẽ mất chúng.", en: "{n} part(s) of answers could not be saved to the history. Quitting now loses them." },
   quit_retry: { vi: "Thử lại", en: "Try again" },
+  quit_stay: { vi: "Ở lại", en: "Stay open" },
   quit_anyway: { vi: "Vẫn thoát", en: "Quit anyway" },
   settingsSoon: { vi: "Bảng cài đặt sẽ có ở bản tiếp theo. Hiện tại: phím tắt {hotkey}.", en: "The settings panel lands in the next version. Current hotkey: {hotkey}." },
   thinkingLevel: { vi: "Mức suy nghĩ", en: "Thinking level" },

@@ -564,7 +564,16 @@ impl History {
                 // A `/` command carries no handoff: what it skipped is owed as one more gap.
                 let any: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE conv=?1 AND seq>?2 AND seq<?3 AND role!='notice')", params![conv, tail.0, tail.1], |r| r.get(0))?;
                 if any {
-                    tx.execute("INSERT OR IGNORE INTO pending_handoff(conv, agent, since, until) VALUES(?1, ?2, ?3, ?4)", params![conv, a, tail.0, tail.1])?;
+                    // With no session the agent owes the whole chat: one gap replaces the others.
+                    // A gap starting at the same row grows (never shrinks) to the later end.
+                    if session.is_none() {
+                        tx.execute("DELETE FROM pending_handoff WHERE conv=?1 AND agent=?2", params![conv, a])?;
+                    }
+                    tx.execute(
+                        "INSERT INTO pending_handoff(conv, agent, since, until) VALUES(?1, ?2, ?3, ?4)
+                         ON CONFLICT(conv, agent, since) DO UPDATE SET until=MAX(until, excluded.until)",
+                        params![conv, a, tail.0, tail.1],
+                    )?;
                 }
             } else {
                 for (after, before) in ranges {
