@@ -418,8 +418,7 @@ function rpDraw(){const a=st.a,A=AG[a];let h='';
  if(rpKind==='ctx'){const c=CTX[a],cp=Math.round(c.used/c.win*100);
   h='<div class="rp-h">'+'<div><div class="big">'+cp+'%</div><div class="sub">Context đã dùng · '+A.name+' · '+mname(a,st.m[a])+'</div></div></div>'+
   '<div class="unit"><span>'+fmt(c.used)+' / '+fmt(c.win)+' token</span><span>còn '+fmt(c.win-c.used)+'</span></div>'+
-  '<div class="ctxbar">'+c.parts.map(p=>'<i style="width:'+(p[1]/c.win*100)+'%;background:'+p[2]+'"></i>').join('')+'</div>'+
-  '<div class="legend">'+c.parts.map(p=>'<span><i class="sw2" style="background:'+p[2]+'"></i>'+p[0]+'</span><span>'+fmt(p[1])+'</span>').join('')+'</div>'+
+  '<div class="wbar" style="margin:8px 0 4px"><i style="width:'+cp+'%;background:'+(lvl(cp)||'#cfd5de')+'"></i></div>'+
   '<div class="pace" style="margin-top:10px">'+c.auto+'</div>'+
   '<div class="rp-act"><button class="pbtn" onclick="event.stopPropagation();newChat();closeAll()">Hội thoại mới</button></div>';}
  else{h='<div class="rp-h">'+A.mark+'<div><div style="font-weight:600">'+A.name+'</div><div class="sub">Quota tài khoản · từ CLI chính chủ</div></div></div>'+

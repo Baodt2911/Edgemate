@@ -133,6 +133,13 @@ Các phím tắt (đổi được) · hiện quota · độ trong suốt kính �
 - Mục tiêu: RAM của Edgemate (không tính CLI) khi rảnh ≲150 MB; hiện dock bằng phím tắt < 100 ms (giữ webview sống khi ẩn); CPU ~0% khi rảnh; streaming markdown chỉ render phần mới.
 - Mockup tham chiếu: `docs/mockups/dock.html` (bản v7). Nguồn sự thật cho bố cục, màu, chữ, trạng thái.
 
+### 7.7 Các quyết định bổ sung (sau lần rà soát thứ hai, do assistant đề xuất)
+- **Dữ liệu khi chưa có hội thoại**: được chạy tiến trình CLI ngắn, không gửi prompt, để lấy trạng thái đăng nhập (`claude auth status`, `codex login status` / `account/read`, agy), danh sách model (`agy models`, `codex app-server` model list; Claude dùng danh sách alias cố định), quota Codex (`account/rateLimits/read`). Chạy lúc mở app và khi mở popup liên quan, kết quả cache kèm thời điểm. **Quota Claude** chỉ có khi đang có lượt trả lời (`rate_limit_event`): hiện giá trị lần cuối kèm "cập nhật lúc …", chưa có thì vòng xám. Danh sách lệnh `/` của Claude lấy từ message init lần gần nhất (cache), chưa có thì chỉ hiện lệnh của Edgemate.
+- **Context**: CLI chỉ báo tổng token, nên popup context chỉ hiện tổng đã dùng / cửa sổ, còn lại, ghi chú tự nén, nút Hội thoại mới. **Bỏ thanh chia phần** trong mockup (không ước lượng).
+- **Nút "Dùng agent khác" khi hết quota**: mở hội thoại mới với agent đó và chuyển sang **chỉ câu đang gõ dở**, không chuyển lịch sử.
+- **Đăng nhập cần dán mã** (device code / headless): Edgemate không nhận mã; mở terminal của hệ thống chạy đúng lệnh đăng nhập của CLI để người dùng làm bước đó. Luồng mặc định qua trình duyệt thì làm ngay trong app.
+- **Nhiều màn hình**: bản đầu dock luôn nằm ở **màn hình chính**, giới hạn 50% tính theo màn hình đó; README ghi rõ. Chọn màn hình để sau.
+
 ## 8. Để người làm tự quyết
 Framework UI, thư viện markdown, cấu trúc thư mục, cách test, định dạng file cấu hình, icon, auto-update (có thể bỏ ở bản đầu), mục tiêu RAM khi rảnh (~150 MB là hợp lý).
 
