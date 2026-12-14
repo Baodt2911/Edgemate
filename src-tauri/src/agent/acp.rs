@@ -234,6 +234,8 @@ impl AcpBackend {
                                         }
                                     };
                                     tokio::select! {
+                                        // Ordered: a reply that is already in wins over the close fallback.
+                                        biased;
                                         r = &mut fut => break Some(r),
                                         _ = wait => break None,
                                         // The agent exited mid-turn: the pending request may never resolve.

@@ -162,7 +162,8 @@ mod tests {
     #[test]
     fn navigation_only_to_the_app_itself() {
         assert!(navigation_allowed("tauri://localhost/"));
-        assert!(navigation_allowed("http://127.0.0.1:1420/"));
+        assert_eq!(navigation_allowed("http://127.0.0.1:1420/"), cfg!(debug_assertions));
+        assert_eq!(navigation_allowed("http://localhost:1420/"), cfg!(debug_assertions));
         assert!(!navigation_allowed("https://example.com/"));
         assert!(!navigation_allowed("http://localhost:14200/"));
         assert!(!navigation_allowed("http://127.0.0.1:1420.evil.example/"));

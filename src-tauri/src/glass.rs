@@ -152,8 +152,24 @@ pub async fn glass_background(app: tauri::AppHandle) -> Option<String> {
     use base64::Engine;
     use tauri::Manager;
     let p = (*crate::dock::CURRENT.lock().ok()?)?;
-    // Only when the WM honours the strut is nothing but wallpaper behind the dock.
-    if !p.reserved || !strut_honoured(&p) {
+    // Only when the WM honours the strut is nothing but wallpaper behind the dock. The WM may
+    // update the work area a moment after the strut is set: retry briefly while still shown.
+    if !p.reserved {
+        return None;
+    }
+    let mut honoured = strut_honoured(&p);
+    for _ in 0..10 {
+        if honoured {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let still = crate::dock::CURRENT.lock().ok().and_then(|c| *c).is_some_and(|c| c.rect == p.rect && c.reserved);
+        if !still {
+            return None;
+        }
+        honoured = strut_honoured(&p);
+    }
+    if !honoured {
         return None;
     }
     let dir = app.path().app_cache_dir().ok()?;

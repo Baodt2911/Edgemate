@@ -318,3 +318,40 @@ async fn auth_reply_followed_by_exit_keeps_the_login_hint() {
     let evs = drain(&mut rx);
     assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::AuthRequired, hint: Some(_), .. })), "{evs:?}");
 }
+
+fn all_pids(log: &Path) -> Vec<u32> {
+    std::fs::read_to_string(log).unwrap_or_default().lines().filter_map(|l| l.strip_prefix("pid:")).map(|p| p.trim().parse().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn quit_during_a_batch_reap_returns_only_after_every_agent_is_gone() {
+    let log = tmp();
+    let m = Arc::new(SessionManager::new(factory(vec![
+        ("FAKE_IGNORE_EOF", "1".into()), ("FAKE_IGNORE_TERM", "1".into()), ("FAKE_LOG", log.path().display().to_string()),
+    ])));
+    for c in ["c1", "c2", "c3", "c4"] {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        m.send(c, AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await;
+    }
+    let pids = all_pids(log.path());
+    assert_eq!(pids.len(), 4);
+    let m2 = m.clone();
+    let reaper = tokio::spawn(async move { m2.reap_idle(Duration::from_secs(0)).await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    m.shutdown_all().await;
+    for p in &pids {
+        assert!(!alive(*p), "agent {p} alive when shutdown_all returned");
+    }
+    let _ = reaper.await;
+}
+
+#[tokio::test]
+async fn auth_reply_with_immediate_exit_keeps_the_login_hint() {
+    for _ in 0..5 {
+        let m = SessionManager::new(factory(vec![("FAKE_AUTH_ERR", "1".into()), ("FAKE_EXIT_AFTER_REPLY", "now".into())]));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        m.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await;
+        let evs = drain(&mut rx);
+        assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::AuthRequired, hint: Some(h), .. }) if h == "agy acp --login"), "{evs:?}");
+    }
+}

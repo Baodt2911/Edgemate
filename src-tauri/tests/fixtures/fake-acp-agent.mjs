@@ -43,6 +43,7 @@ rl.on("line", (line) => {
       process.stderr.write("token=SECRET-STDERR-123\n");
       send({ id: m.id, error: { code: -32000, message: "Session expired", data: { token: "SECRET-DATA-456" } } });
       if (env.FAKE_EXIT_AFTER_REPLY === "1") setTimeout(() => process.exit(0), 50);
+      if (env.FAKE_EXIT_AFTER_REPLY === "now") process.stdout.write("", () => process.exit(0));
       return;
     }
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello " } });

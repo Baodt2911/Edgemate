@@ -93,8 +93,18 @@ impl SessionManager {
     /// Shut a backend down, counted as active work so Quit waits for the process to be gone.
     async fn retire(&self, b: Arc<dyn AgentBackend>) {
         self.active.fetch_add(1, SeqCst);
-        b.shutdown().await;
-        if self.active.fetch_sub(1, SeqCst) == 1 {
+        self.retire_counted(vec![b]).await;
+    }
+
+    /// Shut down backends already counted in `active` (one count each), all at once.
+    async fn retire_counted(&self, batch: Vec<Arc<dyn AgentBackend>>) {
+        let n = batch.len();
+        let mut set = tokio::task::JoinSet::new();
+        for b in batch {
+            set.spawn(async move { b.shutdown().await });
+        }
+        while set.join_next().await.is_some() {}
+        if n > 0 && self.active.fetch_sub(n, SeqCst) == n {
             self.idle.notify_waiters();
         }
     }
@@ -267,18 +277,25 @@ impl SessionManager {
 
     /// Stop agents with no turn whose last turn ended more than `idle` ago.
     pub async fn reap_idle(&self, idle: Duration) {
+        if self.closing.load(SeqCst) {
+            return;
+        }
         let stale: Vec<Arc<dyn AgentBackend>> = {
             // Hold the sessions lock while checking turns: a send reserves before it looks up its
             // session, so a reserved conversation is never taken from under its new turn.
             let mut s = self.sessions.lock().await;
+            if self.closing.load(SeqCst) {
+                return;
+            }
             let busy: HashSet<String> = self.turns.lock().unwrap().keys().cloned().collect();
             let ids: Vec<String> = s.iter().filter(|(k, e)| !busy.contains(*k) && e.last_used.elapsed() >= idle).map(|(k, _)| k.clone()).collect();
             let mut reset = self.reset.lock().unwrap();
-            ids.into_iter().filter_map(|k| s.remove(&k).map(|e| { reset.insert(k); e.backend })).collect()
+            let batch: Vec<_> = ids.into_iter().filter_map(|k| s.remove(&k).map(|e| { reset.insert(k); e.backend })).collect();
+            // Count the whole batch before the lock is released, so Quit sees it.
+            self.active.fetch_add(batch.len(), SeqCst);
+            batch
         };
-        for b in stale {
-            self.retire(b).await;
-        }
+        self.retire_counted(stale).await;
     }
 
     /// Refuse new turns, stop every turn and agent, and return only when all agent processes are gone.
@@ -297,9 +314,19 @@ impl SessionManager {
                 break;
             }
         }
-        let all: Vec<_> = self.sessions.lock().await.drain().map(|(_, e)| e.backend).collect();
-        for b in all {
-            self.retire(b).await;
+        let all: Vec<_> = {
+            let mut s = self.sessions.lock().await;
+            let all: Vec<_> = s.drain().map(|(_, e)| e.backend).collect();
+            self.active.fetch_add(all.len(), SeqCst);
+            all
+        };
+        self.retire_counted(all).await;
+        // Anything still retiring elsewhere (e.g. a reaper batch) finishes before we return.
+        loop {
+            let notified = self.idle.notified();
+            if self.active.load(SeqCst) == 0 || tokio::time::timeout(Duration::from_secs(5), notified).await.is_err() {
+                break;
+            }
         }
     }
 
