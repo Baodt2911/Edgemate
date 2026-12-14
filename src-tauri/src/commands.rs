@@ -273,6 +273,23 @@ pub fn ui_event(ev: AgentEvent) -> Option<AgentEvent> {
     }
 }
 pub struct Catalogs(pub Arc<CatalogStore>);
+pub struct Quotas(pub Arc<crate::quota::QuotaStore>);
+
+/// The quota of one agent as of now (windows past their reset time are marked expired).
+#[tauri::command]
+pub fn quota_state(quotas: State<Quotas>, agent: AgentKind) -> crate::quota::QuotaState {
+    quotas.0.get(agent, now_secs_i64())
+}
+
+/// The quota of all three agents (agy, codex, claude), as of now.
+#[tauri::command]
+pub fn quota_states(quotas: State<Quotas>) -> Vec<crate::quota::QuotaState> {
+    quotas.0.all(now_secs_i64())
+}
+
+fn now_secs_i64() -> i64 {
+    crate::agent::catalog::now_secs() as i64
+}
 
 /// What one turn sends the dock: `ui_event`, and each tool call once (a later relabel of the
 /// same call only changes the history).

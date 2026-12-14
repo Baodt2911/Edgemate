@@ -8,6 +8,7 @@ pub mod dock;
 pub mod glass;
 pub mod handoff;
 pub mod history;
+pub mod quota;
 pub mod recorder;
 pub mod shell;
 
@@ -119,6 +120,7 @@ pub fn run() {
             commands::quit_on_signal(app.handle());
             app.manage(commands::Agents(mgr));
             app.manage(commands::Catalogs(catalogs));
+            app.manage(commands::Quotas(std::sync::Arc::new(quota::QuotaStore::new(config_dir(app.handle())))));
             commands::refresh_all_catalogs(app.handle());
             Ok(())
         })
@@ -152,7 +154,7 @@ pub fn run() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![get_config, set_config, set_last_agent, set_agent_choice, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quit_app])
+        .invoke_handler(tauri::generate_handler![get_config, set_config, set_last_agent, set_agent_choice, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quota_state, commands::quota_states, commands::quit_app])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
