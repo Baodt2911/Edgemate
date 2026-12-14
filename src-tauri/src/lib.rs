@@ -40,6 +40,9 @@ pub fn run() {
         .setup(|app| {
             let cfg = config::load(&config_dir(app.handle()));
             let _ = std::fs::create_dir_all(&cfg.default_cwd);
+            if let Some(w) = app.get_webview_window(shell::DOCK) {
+                dock::prepare(&w);
+            }
             shell::setup_tray(app.handle(), &cfg)?;
             let _ = shell::register_hotkey(app.handle(), &cfg.hotkey_toggle);
             app.manage(AppState { config: Mutex::new(cfg) });

@@ -787,6 +787,8 @@ name = "edgemate"
 version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
+ "gtk",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tauri",
@@ -795,6 +797,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tempfile",
+ "x11rb",
 ]
 
 [[package]]

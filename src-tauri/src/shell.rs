@@ -42,14 +42,24 @@ pub fn toggle_dock(app: &AppHandle) {
 }
 
 pub fn show(app: &AppHandle) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || show_now(&h));
+}
+
+fn show_now(app: &AppHandle) {
     let Some(win) = app.get_webview_window(DOCK) else { return };
-    crate::dock::before_show(app, &win);
     let _ = win.show();
+    crate::dock::before_show(app, &win);
     let _ = win.set_focus();
     let _ = app.emit("dock-shown", ());
 }
 
 pub fn hide(app: &AppHandle) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || hide_now(&h));
+}
+
+fn hide_now(app: &AppHandle) {
     let Some(win) = app.get_webview_window(DOCK) else { return };
     crate::dock::before_hide(app, &win);
     let _ = win.hide();
