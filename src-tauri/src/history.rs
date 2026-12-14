@@ -253,7 +253,7 @@ CREATE TABLE IF NOT EXISTS sessions(
   native_id TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(conv, agent));
 CREATE INDEX IF NOT EXISTS conv_updated ON conversations(updated_at DESC);
 CREATE INDEX IF NOT EXISTS image_path ON message_images(path);
-INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '2');
+INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '0');
 ";
 
 pub struct History {
@@ -319,32 +319,46 @@ fn migrate(db: &Connection) -> R<()> {
              COMMIT;",
         )?;
     }
-    // Text written before search folded it (empty fold, non-empty text).
-    let stale: Vec<(String, i64, String)> = {
-        let mut st = db.prepare("SELECT conv, seq, text FROM messages WHERE text_fold='' AND text!=''")?;
-        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        rows.collect::<R<_>>()?
-    };
-    for (conv, seq, text) in stale {
-        db.execute("UPDATE messages SET text_fold=?3 WHERE conv=?1 AND seq=?2", params![conv, seq, fold(&text)])?;
+    // Data upgrades run once, by version (a file with no version is an older one).
+    let version: i64 = db.query_row("SELECT CAST(value AS INTEGER) FROM meta WHERE key='schema_version'", [], |r| r.get(0)).optional()?.unwrap_or(0);
+    if version >= 3 {
+        return Ok(());
     }
-    let titles: Vec<(String, String)> = {
-        let mut st = db.prepare("SELECT id, title FROM conversations WHERE title_fold='' AND title!=''")?;
-        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect::<R<_>>()?
-    };
-    for (id, title) in titles {
-        db.execute("UPDATE conversations SET title_fold=?2 WHERE id=?1", params![id, fold(&title)])?;
+    // All at once (and done again from the start if it is interrupted).
+    let tx = db.unchecked_transaction()?;
+    let db = &*tx;
+    if version < 2 {
+        // Older Codex file changes kept the first path as title and every path as output: the title
+        // now holds them all (the handoff reads only the title). A literal prefix test: a LIKE
+        // pattern built from a path has wildcards and a length limit.
+        db.execute(
+            "UPDATE tool_calls SET title=output, output='' WHERE kind='file_edit' AND instr(output, title || char(10)) = 1
+               AND EXISTS(SELECT 1 FROM messages m WHERE m.conv=tool_calls.conv AND m.seq=tool_calls.seq AND m.agent='codex')",
+            [],
+        )?;
     }
-    // Older Codex file changes kept the first path as title and every path as output: the title
-    // now holds them all (the handoff reads only the title).
-    db.execute(
-        "UPDATE tool_calls SET title=output, output='' WHERE kind='file_edit' AND output LIKE title || char(10) || '%'
-           AND EXISTS(SELECT 1 FROM messages m WHERE m.conv=tool_calls.conv AND m.seq=tool_calls.seq AND m.agent='codex')",
-        [],
-    )?;
-    db.execute("UPDATE meta SET value='2' WHERE key='schema_version'", [])?;
-    Ok(())
+    if version < 3 {
+        // Search folds of every row, from the current `fold` (older ones kept decomposed accents
+        // or were empty).
+        let rows: Vec<(String, i64, String)> = {
+            let mut st = db.prepare("SELECT conv, seq, text FROM messages WHERE text!=''")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<R<_>>()?
+        };
+        for (conv, seq, text) in rows {
+            db.execute("UPDATE messages SET text_fold=?3 WHERE conv=?1 AND seq=?2", params![conv, seq, fold(&text)])?;
+        }
+        let titles: Vec<(String, String)> = {
+            let mut st = db.prepare("SELECT id, title FROM conversations WHERE title!=''")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<R<_>>()?
+        };
+        for (id, title) in titles {
+            db.execute("UPDATE conversations SET title_fold=?2 WHERE id=?1", params![id, fold(&title)])?;
+        }
+    }
+    db.execute("UPDATE meta SET value='3' WHERE key='schema_version'", [])?;
+    tx.commit()
 }
 
 type R<T> = rusqlite::Result<T>;
@@ -1284,7 +1298,8 @@ mod tests {
                  INSERT INTO messages(conv, seq, role, text, status, created_at) VALUES('c', 1, 'user', 'Old Câu hỏi', 'done', 1);
                  INSERT INTO messages(conv, seq, role, text, agent, status, created_at) VALUES('c', 2, 'assistant', 'old a', 'codex', 'done', 1);
                  INSERT INTO tool_calls(conv, seq, call_id, ord, kind, title, output) VALUES('c', 1, 't1', 0, 'command', 'ls', 'x');
-                 INSERT INTO tool_calls(conv, seq, call_id, ord, kind, title, output) VALUES('c', 2, 'f1', 1, 'file_edit', '/w/a.md', '/w/a.md\n/w/b.md');",
+                 INSERT INTO tool_calls(conv, seq, call_id, ord, kind, title, output) VALUES('c', 2, 'f1', 1, 'file_edit', '/w/a.md', '/w/a.md\n/w/b.md');
+                 INSERT INTO tool_calls(conv, seq, call_id, ord, kind, title, output) VALUES('c', 2, 'f2', 2, 'file_edit', '/w/x_%', '/w/xYZ\n/w/q');",
             )
             .unwrap();
         }
@@ -1294,10 +1309,45 @@ mod tests {
         assert_eq!(h.list("cau hoi", 0, 10).unwrap().len(), 1, "older text is searchable");
         let edit = h.items("c").unwrap().into_iter().find(|i| i.kind == ItemKind::FileChange).unwrap();
         assert_eq!((edit.title.as_str(), edit.text.as_str()), ("/w/a.md\n/w/b.md", ""), "an older Codex edit names every path");
+        assert!(h.items("c").unwrap().iter().any(|i| i.title == "/w/x_%"), "a path is matched literally (no LIKE wildcards)");
         let a = h.begin_answer("c", &choice(AgentKind::Codex), 2).unwrap();
         h.add_tool("c", a, "t1", ToolKind::Command, "pwd").unwrap();
         assert_eq!(h.items("c").unwrap().iter().filter(|i| i.kind == ItemKind::Command).count(), 2, "same call id, two answers");
         h.add_notice("c", "n", None, 3, Some(a)).unwrap();
+    }
+
+    #[test]
+    fn a_long_edit_title_never_stops_the_history_opening() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("h.sqlite");
+        {
+            let h = History::open(&p).unwrap();
+            h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
+            let a = h.begin_answer("c", &choice(AgentKind::Codex), 1).unwrap();
+            let title = "/w/".to_string() + &"p".repeat(60_000);
+            h.add_tool("c", a, "f1", ToolKind::FileEdit, &title).unwrap();
+            h.finish_tool("c", a, "f1", "", Some(0), true).unwrap();
+        }
+        drop(History::open(&p).unwrap());
+        assert!(History::open(&p).is_ok(), "opened twice");
+    }
+
+    #[test]
+    fn folds_written_by_an_older_build_are_rebuilt_once() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("h.sqlite");
+        {
+            let h = History::open(&p).unwrap();
+            h.begin_send("c", "/w", &choice(AgentKind::Codex), "Cau hoi", &[], 1).unwrap();
+        }
+        {
+            // An older fold kept the decomposed accents, and the file says version 2.
+            let db = Connection::open(&p).unwrap();
+            db.execute_batch("UPDATE messages SET text='Câu hỏi', text_fold='ca\u{0302}u ho\u{0309}i'; UPDATE conversations SET title='x', title_fold='x'; UPDATE meta SET value='2' WHERE key='schema_version';").unwrap();
+            db.execute("UPDATE messages SET text=?1, text_fold=?2", params!["Ca\u{0302}u ho\u{0309}i", "ca\u{0302}u ho\u{0309}i"]).unwrap();
+        }
+        let h = History::open(&p).unwrap();
+        assert_eq!(h.list("cau hoi", 0, 10).unwrap().len(), 1);
     }
 
     #[test]
