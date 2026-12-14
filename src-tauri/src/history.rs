@@ -251,6 +251,7 @@ CREATE TABLE IF NOT EXISTS pending_handoff(
 CREATE TABLE IF NOT EXISTS sessions(
   conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, agent TEXT NOT NULL,
   native_id TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(conv, agent));
+CREATE TABLE IF NOT EXISTS leftover_files(path TEXT PRIMARY KEY);
 CREATE INDEX IF NOT EXISTS conv_updated ON conversations(updated_at DESC);
 CREATE INDEX IF NOT EXISTS image_path ON message_images(path);
 INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '0');
@@ -916,7 +917,26 @@ impl History {
         rows.map(|r| r.map(PathBuf::from)).collect()
     }
 
+    /// Image files of deleted chats not removed yet.
+    pub fn leftovers(&self) -> R<Vec<PathBuf>> {
+        let db = self.db.lock().unwrap();
+        let mut st = db.prepare("SELECT path FROM leftover_files ORDER BY path")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0).map(PathBuf::from))?;
+        rows.collect()
+    }
+
+    /// These left-over files are dealt with (removed, gone, or used by a chat again).
+    pub fn drop_leftovers(&self, done: &[PathBuf]) -> R<()> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        for p in done {
+            tx.execute("DELETE FROM leftover_files WHERE path=?1", [p.display().to_string()])?;
+        }
+        tx.commit()
+    }
+
     pub fn images_in_use(&self) -> R<HashSet<PathBuf>> {
+        self.check_fail("in_use")?;
         let db = self.db.lock().unwrap();
         let mut st = db.prepare("SELECT DISTINCT path FROM message_images")?;
         let rows = st.query_map([], |r| r.get::<_, String>(0))?;
@@ -941,6 +961,8 @@ impl History {
         for p in paths {
             let used: i64 = tx.query_row("SELECT COUNT(*) FROM message_images WHERE path=?1", [&p], |r| r.get(0))?;
             if used == 0 {
+                // Remembered with the delete: removed by the cleanup, even after a crash.
+                tx.execute("INSERT OR IGNORE INTO leftover_files(path) VALUES(?1)", [&p])?;
                 free.push(PathBuf::from(p));
             }
         }
@@ -957,6 +979,9 @@ impl History {
             rows.collect::<R<_>>()?
         };
         tx.execute("DELETE FROM conversations", [])?;
+        for p in &paths {
+            tx.execute("INSERT OR IGNORE INTO leftover_files(path) VALUES(?1)", [p])?;
+        }
         tx.commit()?;
         Ok(paths.into_iter().map(PathBuf::from).collect())
     }

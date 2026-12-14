@@ -103,6 +103,7 @@ pub fn startup_sweep(data_dir: Option<&Path>, h: &History, degraded: bool, older
     if degraded {
         return 0;
     }
+    let _ = cleanup_leftovers(h, dir);
     let Ok(in_use) = h.images_in_use() else { return 0 };
     crate::attachments::sweep(dir, &in_use, older_than)
 }
@@ -118,33 +119,37 @@ pub fn known_folders(picked: &HashSet<PathBuf>, h: &History) -> HashSet<PathBuf>
     k
 }
 
-/// Remove image files, only inside `dir` (paths compared after resolving links).
-/// Images that could not be removed when their chat was deleted: tried again (if still unused) at
-/// the next delete; the startup sweep also takes them once they are a day old.
-static LEFT_OVER: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
-
-fn remove_files(h: &History, data_dir: &Path, files: Vec<PathBuf>) -> Result<usize, String> {
-    let again: Vec<PathBuf> = std::mem::take(&mut *LEFT_OVER.lock().unwrap());
-    if !again.is_empty() {
-        let in_use = h.images_in_use().unwrap_or_default();
-        let free: Vec<PathBuf> = again.into_iter().filter(|p| !in_use.contains(p)).collect();
-        let (_, still) = crate::attachments::remove_owned(data_dir, free);
-        LEFT_OVER.lock().unwrap().extend(still);
+/// Remove the image files deleted chats left (the history file lists them), only inside
+/// `data_dir`'s attachments folder and only once it is known that no chat uses them (paths
+/// compared after resolving links). Run with the files lock held. Err: some are still there
+/// (could not be removed or checked, or what is in use could not be read); they are tried again
+/// at the next delete, every few minutes and at startup.
+pub fn cleanup_leftovers(h: &History, data_dir: &Path) -> Result<(), Vec<PathBuf>> {
+    let Ok(left) = h.leftovers() else { return Err(vec![]) };
+    if left.is_empty() {
+        return Ok(());
     }
-    let (n, failed) = crate::attachments::remove_owned(data_dir, files);
+    // Not knowing what is in use, nothing is removed.
+    let Ok(in_use) = h.images_in_use() else { return Err(left) };
+    let real = |p: &PathBuf| p.canonicalize().unwrap_or_else(|_| p.clone());
+    let in_use: HashSet<PathBuf> = in_use.iter().map(real).collect();
+    let (used, free): (Vec<PathBuf>, Vec<PathBuf>) = left.into_iter().partition(|p| in_use.contains(&real(p)) || in_use.contains(p));
+    let (_, failed) = crate::attachments::remove_owned(data_dir, free.clone());
+    let done: Vec<PathBuf> = used.into_iter().chain(free.into_iter().filter(|p| !failed.contains(p))).collect();
+    let _ = h.drop_leftovers(&done);
     if failed.is_empty() {
-        Ok(n)
+        Ok(())
     } else {
-        LEFT_OVER.lock().unwrap().extend(failed);
-        Err("cleanup_partial".into())
+        Err(failed)
     }
 }
 
 /// Delete a conversation: no new turn may start there meanwhile; its turn and agents stop first
-/// (nothing is deleted if they do not), then it leaves the history and its own images go.
+/// (nothing is deleted if they do not), then it leaves the history, `gone` runs (the recorder
+/// forgets it, the dock is told) while it is still blocked, and its own images go.
 /// `data_dir` holds the attachments folder. Err("cleanup_partial"): the chat is gone, some of its
-/// images could not be removed.
-pub async fn delete_now(mgr: &SessionManager, h: &History, files: &Files, data_dir: &Path, id: &str) -> Result<usize, String> {
+/// images could not be removed yet.
+pub async fn delete_now(mgr: &SessionManager, h: &History, files: &Files, data_dir: &Path, id: &str, gone: impl FnOnce(&str)) -> Result<usize, String> {
     mgr.block(id);
     let r = async {
         if !mgr.discard(id).await {
@@ -152,8 +157,12 @@ pub async fn delete_now(mgr: &SessionManager, h: &History, files: &Files, data_d
         }
         // No send is between checking its images and recording them: what is still in use is known.
         let _f = files.lock().await;
-        let gone = h.delete(id).map_err(|_| "delete_failed".to_string())?.ok_or_else(|| "not_found".to_string())?;
-        remove_files(h, data_dir, gone)
+        let mine = h.delete(id).map_err(|_| "delete_failed".to_string())?.ok_or_else(|| "not_found".to_string())?;
+        gone(id);
+        match cleanup_leftovers(h, data_dir) {
+            Err(left) if left.is_empty() || mine.iter().any(|p| left.contains(p)) => Err("cleanup_partial".to_string()),
+            _ => Ok(mine.len()),
+        }
     }
     .await;
     mgr.unblock(id);
@@ -161,9 +170,10 @@ pub async fn delete_now(mgr: &SessionManager, h: &History, files: &Files, data_d
 }
 
 /// Delete exactly the conversations in `ids` (the list confirmed by the user); no turn may start
-/// anywhere meanwhile. Returns the ids deleted and those that could not be (a turn that would not
-/// stop, a failed write). An image whose file could not be removed is left to the startup sweep.
-pub async fn delete_many(mgr: &SessionManager, h: &History, files: &Files, data_dir: &Path, ids: &[String]) -> (Vec<String>, Vec<String>) {
+/// anywhere meanwhile, and `gone` runs for each deleted one before that ends. Returns the ids
+/// deleted, those that could not be (a turn that would not stop, a failed write), and whether some
+/// of their images are still there (tried again later).
+pub async fn delete_many(mgr: &SessionManager, h: &History, files: &Files, data_dir: &Path, ids: &[String], gone: impl Fn(&str)) -> (Vec<String>, Vec<String>, bool) {
     mgr.block_all(true);
     let (mut done, mut failed) = (vec![], vec![]);
     for id in ids {
@@ -173,16 +183,36 @@ pub async fn delete_many(mgr: &SessionManager, h: &History, files: &Files, data_
         }
         let _f = files.lock().await;
         match h.delete(id) {
-            Ok(Some(gone)) => {
-                let _ = remove_files(h, data_dir, gone); // left over files are retried later
+            Ok(Some(_)) => {
+                gone(id);
                 done.push(id.clone());
             }
             Ok(None) => {} // deleted meanwhile by another delete: no second event
             Err(_) => failed.push(id.clone()),
         }
     }
+    let partial = !done.is_empty() && {
+        let _f = files.lock().await;
+        cleanup_leftovers(h, data_dir).is_err()
+    };
     mgr.block_all(false);
-    (done, failed)
+    (done, failed, partial)
+}
+
+/// Every few minutes: images deleted chats left are tried again.
+pub fn start_cleanup(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(600));
+        loop {
+            tick.tick().await;
+            let (Ok(dir), hist) = (app.path().app_data_dir(), app.state::<Hist>()) else { continue };
+            if hist.degraded {
+                return;
+            }
+            let _f = hist.files.lock().await;
+            let _ = cleanup_leftovers(&hist.history, &dir);
+        }
+    });
 }
 
 /// What the webview may see of an event. Tool titles (commands, paths) can hold secrets typed into
@@ -574,12 +604,13 @@ pub async fn delete_conversation(app: AppHandle, id: String) -> Result<(), Strin
     }
     let dir = app.path().app_data_dir().map_err(|_| "delete_failed".to_string())?;
     let files = app.state::<Hist>().files.clone();
-    let r = delete_now(&mgr, &history, &files, &dir, &id).await;
-    // Gone from the history (even when some of its images could not be removed).
-    if matches!(&r, Ok(_)) || r.as_ref().err().is_some_and(|e| e == "cleanup_partial") {
-        app.state::<Hist>().recorder.forget(&id);
-        let _ = app.emit("conversation-deleted", id);
-    }
+    let recorder = app.state::<Hist>().recorder.clone();
+    // Forgotten and announced while the chat is still blocked (a send reusing the id comes after).
+    let r = delete_now(&mgr, &history, &files, &dir, &id, |id| {
+        recorder.forget(id);
+        let _ = app.emit("conversation-deleted", id.to_string());
+    })
+    .await;
     r.map(|_| ())
 }
 
@@ -592,15 +623,18 @@ pub async fn delete_all_conversations(app: AppHandle) -> Result<(), String> {
     let dir = app.path().app_data_dir().map_err(|_| "delete_failed".to_string())?;
     let ids: Vec<String> = history.list("", 0, u32::MAX).map_err(|_| "delete_failed".to_string())?.into_iter().map(|s| s.id).collect();
     let files = app.state::<Hist>().files.clone();
-    let (done, failed) = delete_many(&mgr, &history, &files, &dir, &ids).await;
-    for id in done {
-        app.state::<Hist>().recorder.forget(&id);
-        let _ = app.emit("conversation-deleted", id);
-    }
-    if failed.is_empty() {
-        Ok(())
-    } else {
+    let recorder = app.state::<Hist>().recorder.clone();
+    let (_, failed, partial) = delete_many(&mgr, &history, &files, &dir, &ids, |id| {
+        recorder.forget(id);
+        let _ = app.emit("conversation-deleted", id.to_string());
+    })
+    .await;
+    if !failed.is_empty() {
         Err("delete_partial".into())
+    } else if partial {
+        Err("cleanup_partial".into())
+    } else {
+        Ok(())
     }
 }
 
@@ -901,7 +935,7 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        assert_eq!(delete_now(&mgr, &h, &Files::default(), dir.path(), "c").await, Ok(1));
+        assert_eq!(delete_now(&mgr, &h, &Files::default(), dir.path(), "c", |_| {}).await, Ok(1));
         run.await.unwrap();
         assert_eq!(mgr.live().await, 0);
         assert!(!img.exists());
@@ -918,7 +952,7 @@ mod tests {
         let snapshot: Vec<String> = h.list("", 0, u32::MAX).unwrap().into_iter().map(|s| s.id).collect();
         h.begin_send("new", "/w", &c, "new", &[], 2).unwrap(); // sent while the delete was confirmed
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(delete_many(&mgr, &h, &Files::default(), dir.path(), &snapshot).await, (vec!["old".to_string()], vec![]));
+        assert_eq!(delete_many(&mgr, &h, &Files::default(), dir.path(), &snapshot, |_| {}).await, (vec!["old".to_string()], vec![], false));
         assert!(h.load("new").unwrap().is_some());
         assert!(mgr.reserve_for("x", crate::config::AgentKind::Agy).is_ok(), "sending works again afterwards");
     }
@@ -932,7 +966,7 @@ mod tests {
         h.begin_send("a", "/w", &c, "a", &[], 1).unwrap();
         h.fail_writes(true);
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(delete_many(&mgr, &h, &Files::default(), dir.path(), &["a".to_string()]).await, (vec![], vec!["a".to_string()]));
+        assert_eq!(delete_many(&mgr, &h, &Files::default(), dir.path(), &["a".to_string()], |_| {}).await, (vec![], vec!["a".to_string()], false));
         h.fail_writes(false);
         assert!(h.load("a").unwrap().is_some());
     }
@@ -953,7 +987,7 @@ mod tests {
         let held = files.clone().lock_owned().await;
         let del = {
             let (mgr, h, files, d) = (mgr.clone(), h.clone(), files.clone(), dir.path().to_path_buf());
-            tokio::spawn(async move { delete_now(&mgr, &h, &files, &d, "a").await })
+            tokio::spawn(async move { delete_now(&mgr, &h, &files, &d, "a", |_| {}).await })
         };
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(h.load("a").unwrap().is_some(), "the delete waits for the send");
@@ -977,11 +1011,80 @@ mod tests {
         std::fs::write(&img, b"x").unwrap();
         h.begin_send("a", "/w", &c, "q", std::slice::from_ref(&img), 1).unwrap();
         std::fs::set_permissions(&att, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let r = delete_now(&mgr, &h, &Files::default(), dir.path(), "a").await;
+        let r = delete_now(&mgr, &h, &Files::default(), dir.path(), "a", |_| {}).await;
         std::fs::set_permissions(&att, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(r, Err("cleanup_partial".to_string()), "the chat is gone, its image is not");
         assert!(h.load("a").unwrap().is_none());
-        assert_eq!(delete_now(&mgr, &h, &Files::default(), dir.path(), "a").await, Err("not_found".to_string()));
+        assert_eq!(delete_now(&mgr, &h, &Files::default(), dir.path(), "a", |_| {}).await, Err("not_found".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_deleted_chat_is_forgotten_before_a_send_can_reach_it_again() {
+        use crate::agent::manager::SessionManager;
+        let mgr = SessionManager::new(crate::agent::launch::default_spec);
+        let h = crate::history::History::open_in_memory().unwrap();
+        let c = crate::history::ConvChoice { agent: crate::config::AgentKind::Agy, model: None, effort: None };
+        h.begin_send("a", "/w", &c, "q", &[], 1).unwrap();
+        h.begin_send("b", "/w", &c, "q", &[], 1).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let seen = std::sync::Mutex::new(vec![]);
+        let check = |id: &str| {
+            assert!(mgr.reserve_for(id, crate::config::AgentKind::Agy).is_err(), "{id} is still blocked while it is forgotten");
+            seen.lock().unwrap().push(id.to_string());
+        };
+        assert_eq!(delete_now(&mgr, &h, &Files::default(), dir.path(), "a", check).await, Ok(0));
+        let (done, failed, partial) = delete_many(&mgr, &h, &Files::default(), dir.path(), &["b".to_string()], check).await;
+        assert_eq!((done, failed, partial), (vec!["b".to_string()], vec![], false));
+        assert_eq!(*seen.lock().unwrap(), vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn images_left_after_a_delete_are_kept_on_disk_and_removed_later() {
+        use crate::agent::manager::SessionManager;
+        use std::os::unix::fs::PermissionsExt;
+        let mgr = SessionManager::new(crate::agent::launch::default_spec);
+        let h = crate::history::History::open_in_memory().unwrap();
+        let c = crate::history::ConvChoice { agent: crate::config::AgentKind::Agy, model: None, effort: None };
+        let dir = tempfile::tempdir().unwrap();
+        let att = dir.path().join("attachments");
+        std::fs::create_dir(&att).unwrap();
+        let img = att.join("3f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.png");
+        std::fs::write(&img, b"x").unwrap();
+        h.begin_send("a", "/w", &c, "q", std::slice::from_ref(&img), 1).unwrap();
+        std::fs::set_permissions(&att, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let (done, _, partial) = delete_many(&mgr, &h, &Files::default(), dir.path(), &["a".to_string()], |_| {}).await;
+        std::fs::set_permissions(&att, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!((done.len(), partial), (1, true), "Delete all says some images are left");
+        assert_eq!(h.leftovers().unwrap(), vec![img.clone()], "remembered in the history file");
+        assert_eq!(cleanup_leftovers(&h, dir.path()), Ok(()));
+        assert!(!img.exists());
+        assert!(h.leftovers().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_left_over_image_another_chat_took_is_never_removed() {
+        use crate::agent::manager::SessionManager;
+        use std::os::unix::fs::PermissionsExt;
+        let mgr = SessionManager::new(crate::agent::launch::default_spec);
+        let h = crate::history::History::open_in_memory().unwrap();
+        let c = crate::history::ConvChoice { agent: crate::config::AgentKind::Agy, model: None, effort: None };
+        let dir = tempfile::tempdir().unwrap();
+        let att = dir.path().join("attachments");
+        std::fs::create_dir(&att).unwrap();
+        let img = att.join("3f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.png");
+        std::fs::write(&img, b"x").unwrap();
+        h.begin_send("a", "/w", &c, "q", std::slice::from_ref(&img), 1).unwrap();
+        std::fs::set_permissions(&att, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let _ = delete_now(&mgr, &h, &Files::default(), dir.path(), "a", |_| {}).await;
+        std::fs::set_permissions(&att, std::fs::Permissions::from_mode(0o755)).unwrap();
+        h.begin_send("b", "/w", &c, "q", std::slice::from_ref(&img), 2).unwrap(); // B adopts it
+        h.fail_only(Some("in_use"));
+        assert!(cleanup_leftovers(&h, dir.path()).is_err(), "what is in use is not known");
+        h.fail_only(None);
+        assert!(img.exists());
+        assert_eq!(cleanup_leftovers(&h, dir.path()), Ok(()));
+        assert!(img.exists(), "B still uses it");
+        assert!(h.leftovers().unwrap().is_empty());
     }
 
     #[test]

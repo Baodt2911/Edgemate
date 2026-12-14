@@ -90,6 +90,7 @@ pub fn run() {
                 catalogs.set_gate(std::sync::Arc::new(move || m.probe_permit().map(|p| Box::new(p) as Box<dyn std::any::Any + Send>)));
             }
             commands::start_reaper(mgr.clone());
+            commands::start_cleanup(app.handle().clone());
             commands::quit_on_signal(app.handle());
             app.manage(commands::Agents(mgr));
             app.manage(commands::Catalogs(catalogs));

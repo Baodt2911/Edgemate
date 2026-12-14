@@ -33,10 +33,12 @@ pub fn store(data_dir: &Path, bytes: &[u8], mime: &str) -> Result<PathBuf, &'sta
     }
     // Saved under the type the content really has.
     let ext = ext_for(sniff(bytes).ok_or("unsupported")?).ok_or("unsupported")?;
-    let dir = data_dir.join("attachments");
-    std::fs::create_dir_all(&dir).map_err(|_| "write_failed")?;
+    std::fs::create_dir_all(data_dir.join("attachments")).map_err(|_| "write_failed")?;
+    // Only into Edgemate's own folder (a linked one could lead anywhere), as a new file.
+    let dir = owned_dir(data_dir).ok_or("write_failed")?;
     let path = dir.join(format!("{}.{ext}", uuid::Uuid::new_v4()));
-    std::fs::write(&path, bytes).map_err(|_| "write_failed")?;
+    use std::io::Write;
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&path).and_then(|mut f| f.write_all(bytes)).map_err(|_| "write_failed")?;
     Ok(path)
 }
 
@@ -262,34 +264,84 @@ pub async fn import_drop(app: tauri::AppHandle, drops: tauri::State<'_, Drops>, 
 }
 
 
-/// `<data_dir>/attachments` when it is a real folder (a link could lead anywhere).
-pub fn owned_dir(data_dir: &Path) -> Option<PathBuf> {
-    let dir = data_dir.canonicalize().ok()?.join("attachments");
-    std::fs::symlink_metadata(&dir).ok().filter(|m| m.file_type().is_dir()).map(|_| dir)
+/// What a path is to Edgemate's image store.
+#[derive(Debug, PartialEq)]
+pub enum Owned {
+    /// A regular file Edgemate saved (resolved path).
+    Mine(PathBuf),
+    /// Missing, or not one of Edgemate's files.
+    Not,
+    /// Could not be checked (permissions, I/O): neither used nor removed now.
+    Unknown,
 }
 
-/// `p` resolved, when it is a regular file (not a link) Edgemate saved: directly in its own
-/// attachments folder, under a name it gives.
-pub fn owned_file(data_dir: &Path, p: &Path) -> Option<PathBuf> {
-    let dir = owned_dir(data_dir)?;
-    let meta = std::fs::symlink_metadata(p).ok()?;
-    if !meta.file_type().is_file() {
-        return None;
+fn missing(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::NotFound
+}
+
+fn owned_dir_checked(data_dir: &Path) -> Result<Option<PathBuf>, ()> {
+    let base = match data_dir.canonicalize() {
+        Ok(b) => b,
+        Err(e) if missing(&e) => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    let dir = base.join("attachments");
+    match std::fs::symlink_metadata(&dir) {
+        Ok(m) => Ok(m.file_type().is_dir().then_some(dir)),
+        Err(e) if missing(&e) => Ok(None),
+        Err(_) => Err(()),
     }
-    let real = p.canonicalize().ok()?;
-    (real.parent() == Some(dir.as_path()) && managed_name(&real)).then_some(real)
+}
+
+/// `<data_dir>/attachments` when it is a real folder (a link could lead anywhere).
+pub fn owned_dir(data_dir: &Path) -> Option<PathBuf> {
+    owned_dir_checked(data_dir).ok().flatten()
+}
+
+/// Whether `p` is a regular file (not a link) Edgemate saved: directly in its own attachments
+/// folder, under a name it gives.
+pub fn classify(data_dir: &Path, p: &Path) -> Owned {
+    let dir = match owned_dir_checked(data_dir) {
+        Ok(Some(d)) => d,
+        Ok(None) => return Owned::Not,
+        Err(()) => return Owned::Unknown,
+    };
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_file() => {}
+        Ok(_) => return Owned::Not,
+        Err(e) if missing(&e) => return Owned::Not,
+        Err(_) => return Owned::Unknown,
+    }
+    match p.canonicalize() {
+        Ok(real) if real.parent() == Some(dir.as_path()) && managed_name(&real) => Owned::Mine(real),
+        Ok(_) => Owned::Not,
+        Err(e) if missing(&e) => Owned::Not,
+        Err(_) => Owned::Unknown,
+    }
+}
+
+/// `p` resolved, when it is a file Edgemate saved (see `classify`).
+pub fn owned_file(data_dir: &Path, p: &Path) -> Option<PathBuf> {
+    match classify(data_dir, p) {
+        Owned::Mine(real) => Some(real),
+        _ => None,
+    }
 }
 
 /// Remove images of a deleted chat (only Edgemate's own files). Returns how many went and the
-/// ones that could not be removed.
+/// ones still there (could not be removed or checked; given as passed in).
 pub fn remove_owned(data_dir: &Path, files: Vec<PathBuf>) -> (usize, Vec<PathBuf>) {
     let mut n = 0;
     let mut failed = vec![];
     for f in files {
-        let Some(real) = owned_file(data_dir, &f) else { continue };
-        match std::fs::remove_file(&real) {
-            Ok(()) => n += 1,
-            Err(_) => failed.push(real),
+        match classify(data_dir, &f) {
+            Owned::Not => {}
+            Owned::Unknown => failed.push(f),
+            Owned::Mine(real) => match std::fs::remove_file(&real) {
+                Ok(()) => n += 1,
+                Err(e) if missing(&e) => {}
+                Err(_) => failed.push(f),
+            },
         }
     }
     (n, failed)
@@ -381,6 +433,31 @@ mod tests {
         let att = d.path().join("attachments");
         std::fs::create_dir(&att).unwrap();
         (d, att)
+    }
+
+    #[test]
+    fn nothing_is_written_through_a_linked_attachments_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), d.path().join("attachments")).unwrap();
+        assert_eq!(store(d.path(), &png(), "image/png"), Err("write_failed"));
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_checked_is_not_taken_as_gone() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let att = d.path().join("attachments");
+        std::fs::create_dir(&att).unwrap();
+        let img = att.join("3f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.png");
+        std::fs::write(&img, b"x").unwrap();
+        std::fs::set_permissions(&att, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let (n, failed) = remove_owned(d.path(), vec![img.clone()]);
+        std::fs::set_permissions(&att, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!((n, failed.len()), (0, 1), "kept for a retry");
+        let (n, failed) = remove_owned(d.path(), vec![att.join("6f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.png")]);
+        assert_eq!((n, failed.len()), (0, 0), "a missing file is simply gone");
     }
 
     #[test]
