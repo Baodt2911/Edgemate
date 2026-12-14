@@ -136,13 +136,8 @@ async fn quit_kills_a_hung_probe() {
     }
     let pid = pid.expect("probe never started");
     tokio::time::timeout(Duration::from_secs(3), store.shutdown()).await.expect("shutdown hung");
-    let alive = || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
-    for _ in 0..40 {
-        if !alive() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    assert!(!alive(), "probe {pid} outlived Quit");
+    // Gone (not merely signalled) by the time shutdown returns.
+    let alive = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
+    assert!(!alive, "probe {pid} outlived Quit");
     assert!(!store.refresh(spec(AgentKind::Codex, &[]), std::env::temp_dir(), T, |_| {}), "no probe may start after Quit");
 }

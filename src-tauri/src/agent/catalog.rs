@@ -232,10 +232,19 @@ async fn agy(p: &mut Probe, cwd: &Path) -> Option<Catalog> {
 
 /// Probe the CLI of `spec.kind` in `cwd`; never longer than `timeout`, the process is gone after.
 pub async fn fetch(spec: &LaunchSpec, cwd: &Path, timeout: Duration) -> Catalog {
+    fetch_tracked(spec, cwd, timeout, None).await
+}
+
+/// As `fetch`, recording the probe's pid in `live` while it runs (so Quit can end it).
+async fn fetch_tracked(spec: &LaunchSpec, cwd: &Path, timeout: Duration, live: Option<&Mutex<HashSet<u32>>>) -> Catalog {
     let kind = spec.kind;
     let here = |s| Catalog { cwd: cwd.display().to_string(), ..Catalog::empty(kind, s) };
     let Ok((program, args)) = resolve(spec) else { return here(CatalogStatus::NotFound) };
     let Ok((child, rx)) = Child::spawn(&program, &args, &spec.envs, cwd).await else { return here(CatalogStatus::Failed) };
+    let pid = child.pid();
+    if let (Some(l), Some(pid)) = (live, pid) {
+        l.lock().unwrap().insert(pid);
+    }
     let mut p = Probe { child, rx, seen: vec![] };
     let work = async {
         match kind {
@@ -246,6 +255,9 @@ pub async fn fetch(spec: &LaunchSpec, cwd: &Path, timeout: Duration) -> Catalog 
     };
     let out = tokio::time::timeout(timeout, work).await.ok().flatten();
     p.child.kill_and_wait().await;
+    if let (Some(l), Some(pid)) = (live, pid) {
+        l.lock().unwrap().remove(&pid);
+    }
     let mut c = out.unwrap_or_else(|| Catalog::empty(kind, CatalogStatus::Failed));
     c.cwd = cwd.display().to_string();
     c
@@ -267,6 +279,8 @@ pub struct CatalogStore {
     tries: Mutex<HashMap<AgentKind, (u64, String)>>,
     closing: std::sync::atomic::AtomicBool,
     tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
+    /// Pids of running probes.
+    live: Arc<Mutex<HashSet<u32>>>,
     disk: Mutex<()>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
@@ -285,6 +299,7 @@ impl CatalogStore {
             tries: Mutex::new(HashMap::new()),
             closing: Default::default(),
             tasks: Mutex::new(vec![]),
+            live: Default::default(),
             disk: Mutex::new(()),
             now: Arc::new(now),
         }
@@ -353,21 +368,23 @@ impl CatalogStore {
     /// probe is already running or the app is quitting.
     pub fn refresh(self: &Arc<Self>, spec: LaunchSpec, cwd: PathBuf, timeout: Duration, done: impl FnOnce(Catalog) + Send + 'static) -> bool {
         let agent = spec.kind;
+        // Admission and registration under one lock with Quit: no probe can slip past shutdown.
+        let mut tasks = self.tasks.lock().unwrap();
         if self.closing() || !self.begin(agent) {
             return false;
         }
         let dir = cwd.display().to_string();
         self.note_attempt(agent, &dir);
         let me = self.clone();
+        let live = self.live.clone();
         let h = tauri::async_runtime::spawn(async move {
-            let c = fetch(&spec, &cwd, timeout).await;
+            let c = fetch_tracked(&spec, &cwd, timeout, Some(&live)).await;
             if !me.closing() {
                 me.put(c);
                 done(me.get(agent, &dir).0);
             }
             me.end(agent);
         });
-        let mut tasks = self.tasks.lock().unwrap();
         tasks.retain(|t| !t.inner().is_finished());
         tasks.push(h);
         true
@@ -375,14 +392,38 @@ impl CatalogStore {
 
     /// Quit: no new probes; running ones are stopped (their process group is killed on drop).
     pub async fn shutdown(&self) {
-        self.closing.store(true, std::sync::atomic::Ordering::SeqCst);
-        let tasks: Vec<_> = std::mem::take(&mut *self.tasks.lock().unwrap());
+        let tasks: Vec<_> = {
+            let mut g = self.tasks.lock().unwrap();
+            self.closing.store(true, std::sync::atomic::Ordering::SeqCst);
+            std::mem::take(&mut *g)
+        };
         for t in &tasks {
             t.abort();
         }
         for t in tasks {
             let _ = t.await;
         }
+        // Aborting dropped each probe (which signals its group); wait until they are really gone.
+        let pids: Vec<u32> = self.live.lock().unwrap().drain().collect();
+        for _ in 0..100 {
+            if !pids.iter().any(|p| process_running(*p)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// A process exists and is not a zombie (Linux /proc; elsewhere assume gone).
+fn process_running(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
     }
 }
 

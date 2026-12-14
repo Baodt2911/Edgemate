@@ -131,13 +131,17 @@ struct Conn {
 }
 
 impl Conn {
-    /// Whether an event for turn `tid` belongs to the running turn.
-    fn ours(&self, tid: Option<&str>) -> bool {
+    /// Whether an event (thread `thread`, turn `tid`) belongs to the running turn. Until the turn's
+    /// start reply names its id, nothing does: events then cannot be told apart from another turn's.
+    fn ours(&self, thread: Option<&str>, tid: Option<&str>) -> bool {
+        if thread.is_some_and(|t| t != self.thread_id) {
+            return false;
+        }
         let Some(t) = self.turn.as_ref() else { return false };
         match (t.id.as_deref(), tid) {
-            (Some(mine), Some(x)) => mine == x,
-            (None, Some(x)) => !self.done_ids.contains(x),
-            (_, None) => true,
+            (Some(mine), Some(x)) => mine == x && !self.done_ids.contains(x),
+            (Some(_), None) => true,
+            (None, _) => false,
         }
     }
 
@@ -193,7 +197,8 @@ impl Conn {
             (Some(m), Some(id)) => {
                 let p = v.get("params").cloned().unwrap_or(Value::Null);
                 let tid = p.get("turnId").and_then(Value::as_str);
-                let stopping = !self.ours(tid) || self.turn.as_ref().is_none_or(|t| t.flag.load(SeqCst));
+                let thread = p.get("threadId").and_then(Value::as_str);
+                let stopping = !self.ours(thread, tid) || self.turn.as_ref().is_none_or(|t| t.flag.load(SeqCst));
                 let reply = match approval_reply(&m, &p, stopping) {
                     Some(r) => json!({ "id": id, "result": r }),
                     None => json!({ "id": id, "error": { "code": -32601, "message": "not supported by this client" } }),
@@ -203,17 +208,8 @@ impl Conn {
             (Some(m), None) => {
                 let p = v.get("params").cloned().unwrap_or(Value::Null);
                 let tid = p.get("turnId").and_then(Value::as_str).or_else(|| p.pointer("/turn/id").and_then(Value::as_str)).map(String::from);
-                if !self.ours(tid.as_deref()) {
-                    return;
-                }
-                // The turn's id, if its start reply has not arrived yet.
-                if m == "turn/started" {
-                    if let (Some(t), Some(id)) = (self.turn.as_mut(), tid.clone()) {
-                        t.id.get_or_insert(id);
-                        if t.want_interrupt {
-                            self.interrupt().await;
-                        }
-                    }
+                let thread = p.get("threadId").and_then(Value::as_str);
+                if !self.ours(thread, tid.as_deref()) {
                     return;
                 }
                 let Some(t) = self.turn.as_ref() else { return };
@@ -236,9 +232,6 @@ impl Conn {
                             _ if stopped => self.end("cancelled"),
                             _ => self.error(turn_error_code(p.pointer("/turn/error").unwrap_or(&Value::Null))),
                         };
-                        if let (Some(t), Some(id)) = (self.turn.as_mut(), tid) {
-                            t.id.get_or_insert(id);
-                        }
                         self.finish(ev);
                     }
                     _ => {}

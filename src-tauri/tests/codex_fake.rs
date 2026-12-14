@@ -305,3 +305,17 @@ async fn approval_after_stop_is_declined() {
     assert!(logged(log.path()).contains(r#"late-approval:"cancel""#), "{}", logged(log.path()));
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn events_of_another_thread_are_ignored_and_refused() {
+    let log = tmp();
+    let b = start(&[("FAKE_FOREIGN", "1".into()), ("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::time::timeout(Duration::from_secs(5), b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false)))).await.expect("turn hung");
+    let evs = drain(&mut rx);
+    assert!(!format!("{evs:?}").contains("FOREIGN"), "{evs:?}");
+    assert_eq!(evs.iter().filter(|e| matches!(e, AgentEvent::TextDelta { .. })).count(), 2, "the foreign completion ended our turn: {evs:?}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(logged(log.path()).contains(r#"foreign-approval:"cancel""#), "{}", logged(log.path()));
+    b.shutdown().await;
+}

@@ -73,6 +73,14 @@ rl.on("line", (line) => {
       log("prompt");
       log("turn:" + JSON.stringify({ input: m.params.input, model: m.params.model ?? null, effort: m.params.effort ?? null }));
       const id = "tu-" + ++turnNo;
+      if (env.FAKE_FOREIGN === "1") {
+        // Events of another thread and of an unknown turn, before our start reply.
+        out({ method: "turn/started", params: { threadId: "th-other", turn: { id: "tu-x", status: "inProgress" } } });
+        out({ method: "turn/completed", params: { threadId: "th-other", turn: { id: "tu-x", items: [], status: "completed", error: null } } });
+        out({ method: "item/agentMessage/delta", params: { threadId: "th-other", turnId: "tu-x", itemId: "z", delta: "FOREIGN" } });
+        pendingServer.set("srv-f", (d) => log("foreign-approval:" + JSON.stringify(d)));
+        out({ id: "srv-f", method: "item/commandExecution/requestApproval", params: { threadId: "th-other", turnId: "tu-x", itemId: "c", kind: "command", startedAtMs: 0, environmentId: null } });
+      }
       if (env.FAKE_LATE_EVENTS === "1" && turnNo > 1) {
         const old = "tu-" + (turnNo - 1);
         out({ method: "item/agentMessage/delta", params: { threadId: "th-1", turnId: old, itemId: "x", delta: "LATE" } });
