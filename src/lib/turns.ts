@@ -1,16 +1,36 @@
-/** The turn a Stop must reach: the id returned by the most recent send of this chat. A Stop
- *  pressed before that send is acknowledged waits for it; an older send's late answer is ignored. */
+/** The send a Stop must reach: its request id (known at once) and, once Rust acknowledged it, its
+ *  turn id. A Stop before the acknowledgment stops the request (Rust then never starts it); an
+ *  older send's late answer is ignored. */
+export interface TurnTarget {
+  req: number | null;
+  id: number | null;
+  /** The send was answered (with a turn id, or refused). */
+  settled: boolean;
+}
+
+let lastReq = 0;
+/** A request id for a send, unique in this window. */
+export function nextRequestId(): number {
+  lastReq = Math.max(lastReq + 1, Date.now() * 1000);
+  return lastReq;
+}
+
 export function createTurnTracker() {
-  let latest: Promise<number | null> = Promise.resolve(null);
+  let cur: TurnTarget = { req: null, id: null, settled: true };
   return {
-    begin(p: Promise<number>) {
-      latest = p.then((id) => id, () => null);
+    begin(p: Promise<number>, req: number) {
+      const mine: TurnTarget = { req, id: null, settled: false };
+      cur = mine;
+      p.then(
+        (id) => { if (cur === mine) cur = { req, id, settled: true }; },
+        () => { if (cur === mine) cur = { req, id: null, settled: true }; },
+      );
     },
-    stopTarget(): Promise<number | null> {
-      return latest;
+    target(): TurnTarget {
+      return cur;
     },
     reset() {
-      latest = Promise.resolve(null);
+      cur = { req: null, id: null, settled: true };
     },
   };
 }

@@ -543,6 +543,17 @@ describe("second review fixes", () => {
 });
 
 describe("third review fixes", () => {
+  it("Stop pressed before the send is acknowledged stops that send right away", async () => {
+    await launch();
+    type("hi");
+    enter();
+    await settle();
+    const [conv, , , , opts] = fake.sendPrompt.mock.calls[0];
+    btn("Stop").click();
+    await settle();
+    expect(fake.cancelPrompt).toHaveBeenCalledWith(conv, null, opts.req);
+  });
+
   it("a send says whether it starts a chat or continues one", async () => {
     await launch();
     type("hi");

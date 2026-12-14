@@ -18,7 +18,7 @@
   import { agentMeta } from "$lib/agents";
   import { canSwitchAgent, chipLabel, imagesAllowed, resolveChoice, effortForModel, acceptCatalog, type Choice } from "$lib/picker";
   import { skillRefs } from "$lib/autocomplete";
-  import { createTurnTracker } from "$lib/turns";
+  import { createTurnTracker, nextRequestId } from "$lib/turns";
 
   let lang = $state<Lang>(detectLanguage(navigator.language));
   let cfg = $state<api.AppConfig | null>(null);
@@ -400,20 +400,21 @@
     const skills = agent === "codex" ? skillRefs(text, catalog?.skills ?? []) : [];
     // Rust learns the chat on screen before the send (a later navigation always comes after).
     api.openConversation(convId).catch(() => {});
-    const sent = api.sendPrompt(convId, agent, text, folder, { fresh: !saved.has(convId), raw, images: imagesInOrder(atts), skills, model: choice?.model ?? null, effort: choice?.effort ?? null });
-    turns.begin(sent);
+    const req = nextRequestId();
+    const sent = api.sendPrompt(convId, agent, text, folder, { req, fresh: !saved.has(convId), raw, images: imagesInOrder(atts), skills, model: choice?.model ?? null, effort: choice?.effort ?? null });
+    turns.begin(sent, req);
     sent.then(() => saved.add(convId), () => {});
     sent.catch((err) => {
       // Refused before the agent got it: the draft comes back, unless something newer was typed
       // meanwhile (then the refused text stays readable in the transcript).
       const e = String(err);
-      const why = e.includes("busy") ? "err_busy" : e.includes("slot_soon") ? "err_slot_soon" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : e.includes("history_failed") ? "err_history" : e.includes("storage_unavailable") ? "err_storage" : e.includes("catalog_unknown") ? "catalogLoading" : e.includes("not_found") ? "err_gone" : null;
+      const why = e.includes("busy") ? "err_busy" : e.includes("slot_soon") ? "err_slot_soon" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : e.includes("history_failed") ? "err_history" : e.includes("storage_unavailable") ? "err_storage" : e.includes("catalog_unknown") ? "catalogLoading" : e.includes("not_found") ? "err_gone" : e.includes("stopped") ? "stopped" : null;
       if (chat.convId !== convId) {
         // The user left that chat: its draft waits there.
         if (why && handBack(drafts.get(convId))) {
           drafts.set(convId, { text: raw, atts });
           if (!unsavedId && !saved.has(convId)) unsavedId = convId;
-          showToast(t(why, lang), 4000);
+          if (why !== "stopped") showToast(t(why, lang), 4000);
         }
         return;
       }
@@ -423,7 +424,7 @@
         if (back) composer.setDraft(raw, atts);
         // A first send refused: the chat is an unsent new one again.
         if (!saved.has(convId) && chat.messages.length === 0) unsavedId = convId;
-        showToast(t(why, lang), 4000);
+        if (why !== "stopped") showToast(t(why, lang), 4000); // the user stopped it: nothing to say
       } else {
         enqueue({ type: "error", conv_id: convId, code: "start_failed" });
       }
@@ -483,11 +484,14 @@
     pickerOpen = true;
     for (const a of ["agy", "codex", "claude"] as const) loadCatalog(a); // a CLI may have been installed or signed in since
   }
-  async function stop() {
+  function stop() {
     const convId = chat.convId;
-    const id = await turns.stopTarget();
-    // A reopened chat that is still replying has no turn id here: stop whatever it runs.
-    if (id !== null || chat.running) api.cancelPrompt(convId, id);
+    const t = turns.target();
+    // Not acknowledged yet: stop the request itself (Rust never starts it, or stops its turn).
+    if (!t.settled && t.req !== null) { api.cancelPrompt(convId, null, t.req); return; }
+    if (t.id !== null) { api.cancelPrompt(convId, t.id); return; }
+    // A reopened chat that is still replying (followed from the history) has no turn id here.
+    if (following === convId || finalizing === convId) api.cancelPrompt(convId, null);
   }
   async function chooseFolder() {
     if (!canChangeFolder(chat)) return;

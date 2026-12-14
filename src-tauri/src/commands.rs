@@ -15,6 +15,36 @@ use tauri::{AppHandle, Emitter, Manager, State};
 pub struct Agents(pub Arc<SessionManager>);
 
 /// The conversation history and the recorder that writes agent events into it.
+/// Sends not acknowledged yet, by the dock's request id: a Stop pressed meanwhile reaches them.
+#[derive(Default)]
+pub struct Requests(std::sync::Mutex<std::collections::HashMap<u64, (String, Option<u64>, bool)>>);
+
+impl Requests {
+    pub fn open(&self, req: u64, conv: &str) {
+        self.0.lock().unwrap().insert(req, (conv.to_string(), None, false));
+    }
+    /// Stop request `req`: its turn id when known (to stop it), else it is marked stopped.
+    pub fn stop(&self, req: u64) -> Option<u64> {
+        let mut g = self.0.lock().unwrap();
+        let e = g.get_mut(&req)?;
+        e.2 = true;
+        e.1
+    }
+    pub fn stopped(&self, req: u64) -> bool {
+        self.0.lock().unwrap().get(&req).is_some_and(|e| e.2)
+    }
+    /// The send reserved turn `turn`; true when it was stopped meanwhile.
+    pub fn attach(&self, req: u64, turn: u64) -> bool {
+        self.0.lock().unwrap().get_mut(&req).is_some_and(|e| {
+            e.1 = Some(turn);
+            e.2
+        })
+    }
+    pub fn close(&self, req: u64) {
+        self.0.lock().unwrap().remove(&req);
+    }
+}
+
 /// Held from checking a send's images until they are recorded, and from counting a deleted chat's
 /// images until they are removed: an image is never removed while a send adopts it.
 pub type Files = tokio::sync::Mutex<()>;
@@ -26,6 +56,7 @@ pub struct Hist {
     /// cleaned up, and new chats last only until the app quits.
     pub degraded: bool,
     pub files: Arc<Files>,
+    pub requests: Arc<Requests>,
 }
 
 impl Hist {
@@ -259,9 +290,25 @@ pub async fn send_prompt(
     model: Option<String>,
     effort: Option<String>,
     fresh: Option<bool>,
+    req: Option<u64>,
 ) -> Result<u64, String> {
     // The dock says whether this is a new chat or a continuation of a saved one.
     let fresh = fresh.unwrap_or(false);
+    let requests = app.state::<Hist>().requests.clone();
+    // Known until this returns: a Stop pressed meanwhile quotes it.
+    struct Open(Arc<Requests>, Option<u64>);
+    impl Drop for Open {
+        fn drop(&mut self) {
+            if let Some(r) = self.1 {
+                self.0.close(r);
+            }
+        }
+    }
+    if let Some(r) = req {
+        requests.open(r, &conv_id);
+    }
+    let _open = Open(requests.clone(), req);
+    let stopped = || req.is_some_and(|r| requests.stopped(r));
     if !valid_id(&conv_id) {
         return Err("bad_request".into());
     }
@@ -286,6 +333,11 @@ pub async fn send_prompt(
         Reject::Limit => "limit".to_string(),
         Reject::Wait => "slot_soon".to_string(),
     })?;
+    // Stopped before anything was recorded: nothing happens.
+    if req.is_some_and(|r| requests.attach(r, turn)) || stopped() {
+        mgr.release(&conv_id, turn);
+        return Err("stopped".into());
+    }
     // Checked with the turn held (a switch blocks the chat, so the two never overlap): a saved
     // chat keeps its agent and folder; a new one runs in an allowed folder.
     // The last answer of this chat must be saved before a follow-up is planned from it.
@@ -333,6 +385,10 @@ pub async fn send_prompt(
         }
     };
     recorder.begin_turn(&conv_id, planned.answer, agent, planned.slash);
+    // Stopped while it was being recorded: the turn ends cancelled without reaching the agent.
+    if stopped() {
+        mgr.cancel_turn(&conv_id, turn).await;
+    }
     // The dock said which chat is on screen before sending (a later navigation comes after it);
     // here the list only learns of the new or moved chat.
     if let Ok(Some(s)) = history.summary(&conv_id) {
@@ -549,12 +605,18 @@ pub fn image_data(app: AppHandle, path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn cancel_prompt(agents: State<'_, Agents>, conv_id: String, turn_id: Option<u64>) -> Result<(), String> {
-    match turn_id {
-        Some(t) => {
+pub async fn cancel_prompt(agents: State<'_, Agents>, hist: State<'_, Hist>, conv_id: String, turn_id: Option<u64>, req: Option<u64>) -> Result<(), String> {
+    match (turn_id, req) {
+        (Some(t), _) => {
             agents.0.cancel_turn(&conv_id, t).await;
         }
-        None => agents.0.cancel(&conv_id).await,
+        // A send not acknowledged yet: stopped by its request (its turn, if reserved already).
+        (None, Some(r)) => {
+            if let Some(t) = hist.requests.stop(r) {
+                agents.0.cancel_turn(&conv_id, t).await;
+            }
+        }
+        (None, None) => agents.0.cancel(&conv_id).await,
     }
     Ok(())
 }
@@ -579,7 +641,11 @@ pub fn quit(app: &AppHandle) {
     let app = app.clone();
     let catalogs = app.state::<Catalogs>().0.clone();
     tauri::async_runtime::spawn(async move {
-        mgr.shutdown_all().await;
+        if !mgr.shutdown_all().await {
+            // Some turn or process did not stop in time: its running answer is marked interrupted
+            // when the history opens next.
+            eprintln!("edgemate: quit did not wait for every agent turn to end");
+        }
         let rec = &app.state::<Hist>().recorder;
         let _ = rec.flush_all();
         if rec.unsaved() > 0 {
@@ -685,6 +751,21 @@ mod tests {
         assert_eq!(allowed_skills(vec![ok.clone()], &cat, "/other"), Err("catalog_unknown".to_string()));
         cat.status = CatalogStatus::Loading;
         assert_eq!(allowed_skills(vec![ok], &cat, "/w"), Err("catalog_unknown".to_string()));
+    }
+
+    #[test]
+    fn a_stop_before_the_turn_is_known_still_reaches_it() {
+        let r = Requests::default();
+        r.open(7, "c");
+        assert_eq!(r.stop(7), None, "no turn yet: the send is marked stopped");
+        assert!(r.stopped(7));
+        assert!(r.attach(7, 41), "the turn reserved afterwards is stopped at once");
+        r.open(8, "c");
+        assert!(!r.attach(8, 42));
+        assert_eq!(r.stop(8), Some(42), "a known turn is stopped by its id");
+        r.close(8);
+        assert_eq!(r.stop(8), None);
+        assert!(!r.stopped(8), "a finished send is forgotten");
     }
 
     #[test]
@@ -844,9 +925,9 @@ mod tests {
     fn degraded_storage_refuses_what_must_last() {
         let h = Arc::new(History::open_in_memory().unwrap());
         let rec = Arc::new(Recorder::new(h.clone(), Arc::new(std::sync::Mutex::new(None))));
-        let hist = Hist { history: h.clone(), recorder: rec.clone(), degraded: true, files: Default::default() };
+        let hist = Hist { history: h.clone(), recorder: rec.clone(), degraded: true, files: Default::default(), requests: Default::default() };
         assert_eq!(hist.durable(), Err("storage_unavailable".to_string()));
-        let hist = Hist { history: h, recorder: rec, degraded: false, files: Default::default() };
+        let hist = Hist { history: h, recorder: rec, degraded: false, files: Default::default(), requests: Default::default() };
         assert_eq!(hist.durable(), Ok(()));
     }
 

@@ -24,13 +24,15 @@ export interface SendOptions {
   raw?: string;
   /** A new chat (true) or a continuation of a saved one: Rust never mixes the two. */
   fresh?: boolean;
+  /** This send's request id (a Stop before the acknowledgment quotes it). */
+  req?: number;
   images?: string[];
   skills?: { name: string; path: string }[];
   model?: string | null;
   effort?: string | null;
 }
 export const sendPrompt = (convId: string, agent: AgentKind, text: string, cwd: string | null, opts: SendOptions = {}) =>
-  invoke<number>("send_prompt", { convId, agent, text, raw: opts.raw ?? null, cwd, images: opts.images ?? [], skills: opts.skills ?? [], model: opts.model ?? null, effort: opts.effort ?? null, fresh: opts.fresh ?? false });
+  invoke<number>("send_prompt", { convId, agent, text, raw: opts.raw ?? null, cwd, images: opts.images ?? [], skills: opts.skills ?? [], model: opts.model ?? null, effort: opts.effort ?? null, fresh: opts.fresh ?? false, req: opts.req ?? null });
 export type CatalogStatus = "ready" | "loading" | "not_found" | "signed_out" | "failed";
 export interface ModelInfo { id: string; name: string; efforts: string[]; default_effort: string | null; is_default: boolean; images: boolean }
 export interface CommandInfo { name: string; description: string }
@@ -53,7 +55,8 @@ export const pasteImage = () => invoke<DroppedFile | null>("paste_image");
 /** Save a pasted image (base64 without the data: prefix); returns its file path. */
 export const saveAttachment = (data: string, mime: string) => invoke<string>("save_attachment", { data, mime });
 /** Stop the turn `turnId` (from sendPrompt); null stops whatever turn the chat is running. */
-export const cancelPrompt = (convId: string, turnId: number | null) => invoke<void>("cancel_prompt", { convId, turnId });
+/** `req`: a send not acknowledged yet (stopped before it starts). */
+export const cancelPrompt = (convId: string, turnId: number | null, req: number | null = null) => invoke<void>("cancel_prompt", { convId, turnId, req });
 export const dockVisible = () => invoke<boolean>("dock_visible");
 export const pickFolder = () => invoke<string | null>("pick_folder");
 export const quitApp = () => invoke<void>("quit_app");
