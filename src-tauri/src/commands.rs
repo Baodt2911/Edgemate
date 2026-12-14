@@ -162,9 +162,8 @@ pub fn refresh_all_catalogs(app: &AppHandle) {
 pub fn agent_catalog(app: AppHandle, catalogs: State<Catalogs>, agent: AgentKind, cwd: Option<String>, cache_only: Option<bool>) -> Catalog {
     let dir = allowed_dir(&app, cwd.as_deref());
     let (c, due) = catalogs.0.get(agent, &dir.display().to_string());
-    // Opening a saved chat only reads the cache, and no probe starts while every agent slot is
-    // busy answering (a probe is one more CLI process).
-    if due && !cache_only.unwrap_or(false) && !app.state::<Agents>().0.at_capacity() {
+    // Opening a saved chat only reads the cache; a probe takes a process slot (or waits for one).
+    if due && !cache_only.unwrap_or(false) {
         refresh(&app, agent, dir);
     }
     c
@@ -266,11 +265,19 @@ pub async fn send_prompt(
     Ok(turn)
 }
 
-/// Records every agent event and tells the dock when a chat's list entry changed.
-pub fn observer(app: AppHandle, recorder: Arc<Recorder>) -> crate::agent::manager::Observer {
+/// Records every agent event and tells the dock when a chat's list entry changed; a turn's end
+/// frees a process slot, so waiting catalog probes get their turn.
+pub fn observer(app: AppHandle, recorder: Arc<Recorder>, catalogs: Arc<CatalogStore>) -> crate::agent::manager::Observer {
     Arc::new(move |ev: &AgentEvent| {
         if let Some(s) = recorder.on_event(ev, now_ms()) {
             let _ = app.emit("conversation-updated", s);
+        }
+        if matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. }) {
+            let c = catalogs.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await; // after the slot is free
+                c.kick();
+            });
         }
     })
 }

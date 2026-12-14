@@ -76,11 +76,17 @@ pub fn run() {
             commands::start_flusher(recorder.clone());
             app.manage(commands::Hist { history, recorder: recorder.clone(), degraded });
             app.manage(AppState { config: Mutex::new(cfg), picked: Mutex::new(Default::default()) });
-            let mgr = std::sync::Arc::new(agent::manager::SessionManager::new(agent::launch::default_spec).with_observer(commands::observer(app.handle().clone(), recorder)));
+            // Catalog probes share the chats' process slots (and wait for one when every slot answers).
+            let catalogs = std::sync::Arc::new(agent::catalog::CatalogStore::new(config_dir(app.handle()), agent::catalog::now_secs));
+            let mgr = std::sync::Arc::new(agent::manager::SessionManager::new(agent::launch::default_spec).with_observer(commands::observer(app.handle().clone(), recorder, catalogs.clone())));
+            {
+                let m = mgr.clone();
+                catalogs.set_gate(std::sync::Arc::new(move || m.probe_permit().map(|p| Box::new(p) as Box<dyn std::any::Any + Send>)));
+            }
             commands::start_reaper(mgr.clone());
             commands::quit_on_signal(app.handle());
             app.manage(commands::Agents(mgr));
-            app.manage(commands::Catalogs(std::sync::Arc::new(agent::catalog::CatalogStore::new(config_dir(app.handle()), agent::catalog::now_secs))));
+            app.manage(commands::Catalogs(catalogs));
             commands::refresh_all_catalogs(app.handle());
             Ok(())
         })

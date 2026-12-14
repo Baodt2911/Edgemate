@@ -171,3 +171,22 @@ async fn a_folder_asked_during_a_probe_is_probed_next() {
     assert!(got.is_ok(), "the folder asked during a probe was never probed");
     assert_eq!(store.get(AgentKind::Codex, &want).0.cwd, want);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn probes_wait_for_a_free_process_slot() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(CatalogStore::new(dir.path().to_path_buf(), || 1000));
+    let free = Arc::new(AtomicBool::new(false));
+    let f2 = free.clone();
+    store.set_gate(Arc::new(move || if f2.load(SeqCst) { Some(Box::new(()) as Box<dyn std::any::Any + Send>) } else { None }));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    assert!(!store.refresh(spec(AgentKind::Codex, &[]), std::env::temp_dir(), T, move |c| {
+        let _ = tx.send(c);
+    }), "no slot: the probe waits");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    free.store(true, SeqCst);
+    store.kick();
+    let c = tokio::time::timeout(Duration::from_secs(10), rx).await.expect("probe ran once a slot was free").unwrap();
+    assert_eq!(c.status, CatalogStatus::Ready);
+}
