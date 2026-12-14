@@ -78,6 +78,9 @@ vi.mock("$lib/api", async () => {
     onWallpaperChanged: listen("wall"),
     onAgentEvent: listen("agent"),
     onOpenSettings: listen("settings"),
+    onConfigUpdated: listen("config"),
+    chooseDefaultFolder: () => Promise.resolve(null),
+    setAutostart: () => Promise.resolve(config),
     onHotkeyError: listen("hotkey"),
     onFilesDropping: listen("dropping"),
     onDragState: listen("drag"),
@@ -154,7 +157,7 @@ beforeEach(() => {
   for (const f of [fake.sendPrompt, fake.listConversations, fake.loadConversation, fake.openConversation, fake.switchAgent, fake.deleteConversation, fake.deleteAllConversations, fake.cancelPrompt]) f.mockClear();
 });
 async function launch() {
-  config = { hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "en", default_agent: "agy", default_cwd: "/w", last_agent: "codex", choices: {} };
+  config = { hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "en", default_agent: "codex", default_cwd: "/w", last_agent: "codex", choices: {} };
   dock = mount(Dock, { target: document.body });
   await settle();
   for (const c of catalogs) handlers.catalog(c);

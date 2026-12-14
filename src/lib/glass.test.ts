@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { createGlass } from "./glass";
+import { createGlass, overlayAlpha } from "./glass";
 
 const later = <T>(v: T, ms: number) => new Promise<T>((r) => setTimeout(() => r(v), ms));
 
@@ -29,5 +29,17 @@ describe("createGlass", () => {
     await g.wallpaperChanged();
     expect(fetchBg).not.toHaveBeenCalled();
     expect(bg).toBe("data:old");
+  });
+});
+
+describe("overlayAlpha", () => {
+  it("full_opacity_keeps_the_original_overlay", () => {
+    expect(overlayAlpha(100)).toBeCloseTo(0.46, 5);
+  });
+  it("zero_gives_a_solid_overlay_and_values_are_clamped", () => {
+    expect(overlayAlpha(0)).toBe(1);
+    expect(overlayAlpha(-30)).toBe(1);
+    expect(overlayAlpha(900)).toBeCloseTo(0.46, 5);
+    expect(overlayAlpha(Number.NaN)).toBeCloseTo(0.46, 5);
   });
 });

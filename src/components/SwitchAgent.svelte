@@ -12,6 +12,12 @@
   let open = $state(false);
   let wrap: HTMLElement;
   const items = $derived(otherAgents(agent, quotas, providers, catalogs, lang, now));
+  // The dock's Esc chain closes this menu through an event (it does not know who holds one).
+  $effect(() => {
+    const close = () => (open = false);
+    window.addEventListener("edgemate:close-menus", close);
+    return () => window.removeEventListener("edgemate:close-menus", close);
+  });
   const away = (e: PointerEvent) => { if (open && wrap && !wrap.contains(e.target as Node)) open = false; };
 </script>
 

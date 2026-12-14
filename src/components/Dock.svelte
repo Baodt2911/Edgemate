@@ -10,9 +10,11 @@
   import { applyEvent, canChangeFolder, chatFromStored, createChat, removeTurn, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
   import { createFrameBatcher } from "$lib/markdown";
   import * as api from "$lib/api";
-  import { createGlass } from "$lib/glass";
+  import { createGlass, overlayAlpha } from "$lib/glass";
   import { whenSubscribed } from "$lib/ready";
   import Picker from "./Picker.svelte";
+  import Settings from "./Settings.svelte";
+  import { handleEscape } from "$lib/escChain";
   import ContextRing from "./ContextRing.svelte";
   import QuotaRing from "./QuotaRing.svelte";
   import QuotaBanner from "./QuotaBanner.svelte";
@@ -36,6 +38,9 @@
   let catalogs = $state<Record<string, api.Catalog>>({});
   const catKey = (a: api.AgentKind, dir: string | null) => a + "|" + (dir ?? "");
   let pickerOpen = $state(false);
+  let settingsOpen = $state(false);
+  /** The agent whose sign-out question is open in the settings panel. */
+  let logoutAsk = $state<api.AgentKind | null>(null);
   let dragging = $state(false);
   let agent = $state<api.AgentKind>("agy");
   // Context of the open chat, quota and sign-in state of every agent (Rust sends them; nothing is asked for a prompt).
@@ -236,7 +241,9 @@
   onMount(() => {
     unsavedId = chat.convId; // the chat shown at start is the unsent new one
     const un: Promise<() => void>[] = [];
-    api.getConfig().then((c) => { cfg = c; agent = c.last_agent ?? "agy"; if (c.language !== "system") lang = c.language; }).catch(() => {});
+    // The default agent decides the start; the last one used only matters inside a running session.
+    api.getConfig().then((c) => { applyCfg(c); agent = c.default_agent ?? c.last_agent ?? "agy"; }).catch(() => {});
+    un.push(api.onConfigUpdated(applyCfg));
     // Kept until dismissed: the dock may first be opened from the tray long after startup.
     api.hotkeyError().then((m) => { if (m) hotkeyWarn = m; }).catch(() => {});
     un.push(api.onDockShown(onShown));
@@ -281,15 +288,10 @@
     un.push(api.onHotkeyError((m) => (hotkeyWarn = m)));
     un.push(api.onQuitBlocked((n) => (quitBlocked = n)));
     whenSubscribed(un, api.dockVisible, onShown).finally(() => (ready = true));
+    // Esc closes one thing, from the top: see escLayers.
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (quitBlocked !== null) { quitBlocked = null; return; }
-      if (ringOpen) { ringOpen = null; return; }
-      if (menuOpen) { menuOpen = false; return; }
-      if (historyOpen) { historyOpen = false; return; }
-      if (pickerOpen) { pickerOpen = false; return; }
-      if (lightbox) return;
-      api.hideDock().catch((err) => showToast(String(err)));
+      if (!handleEscape(escLayers)) api.hideDock().catch((err) => showToast(String(err)));
     };
     window.addEventListener("keydown", esc);
     // Clicking into the dock must give it the keyboard (the WM will not do it for a dock window).
@@ -297,6 +299,20 @@
     window.addEventListener("pointerdown", grabFocus, true);
     return () => { ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
   });
+
+  /** What Esc closes, in order: the first open one only; none open hides the dock.
+   *  (Autocomplete and the image viewer take Esc themselves before it gets here.) */
+  const escLayers: { open: () => boolean; close: () => void }[] = [
+    { open: () => !!lightbox, close: () => (lightbox = null) },
+    { open: () => logoutAsk !== null, close: () => (logoutAsk = null) },
+    { open: () => quitBlocked !== null, close: () => (quitBlocked = null) },
+    { open: () => ringOpen !== null, close: () => (ringOpen = null) },
+    { open: () => !!dockEl?.querySelector(".qmenu"), close: () => window.dispatchEvent(new Event("edgemate:close-menus")) },
+    { open: () => pickerOpen, close: () => (pickerOpen = false) },
+    { open: () => historyOpen, close: () => (historyOpen = false) },
+    { open: () => menuOpen, close: () => (menuOpen = false) },
+    { open: () => settingsOpen, close: () => (settingsOpen = false) },
+  ];
 
   /** A new chat (the unsent one, with its draft, if there is one); the current chat keeps
    *  running and stays in the list (☰). */
@@ -667,7 +683,12 @@
   }
   /** Rust owns the config: the page shows what Rust stored, never its own copy. */
   function applyStored(p: Promise<api.AppConfig>) {
-    p.then((c) => { cfg = c; }).catch(() => {});
+    p.then(applyCfg).catch(() => {});
+  }
+  /** What Rust stored (from a command's answer or `config-updated`) is what the page shows, language included. */
+  function applyCfg(c: api.AppConfig) {
+    cfg = c;
+    lang = c.language === "system" ? detectLanguage(navigator.language) : c.language;
   }
   /** The model/level becomes the agent's default and the open conversation's choice. */
   function saveChoice(c: Choice) {
@@ -740,13 +761,18 @@
       loadCatalog(agent); // project commands and skills come from the chosen folder
     }
   }
-  function openSettings() { menuOpen = false; showToast(t("settingsSoon", lang, { hotkey: cfg?.hotkey_toggle ?? "Ctrl+Alt+A" })); }
+  /** The panel replaces every popover (also when the tray asks for it). */
+  function openSettings() {
+    menuOpen = false; ringOpen = null; pickerOpen = false; historyOpen = false;
+    window.dispatchEvent(new Event("edgemate:close-menus"));
+    settingsOpen = true;
+  }
   async function copyHint(h: string) {
     try { await navigator.clipboard.writeText(h); showToast(t("copied", lang), 1200); } catch { showToast(t("copyFailed", lang), 2000); }
   }
 </script>
 
-<div class="dock" class:away bind:this={dockEl} style={bg ? `background-image:url(${bg})` : ""}>
+<div class="dock" class:away bind:this={dockEl} style={(bg ? `background-image:url(${bg});` : "") + `--ov:${overlayAlpha(cfg?.glass_opacity ?? 100).toFixed(3)}`}>
   <div class="head">
     <button class="ib" type="button" title={t("history", lang)} aria-label={t("history", lang)} aria-expanded={historyOpen} onclick={toggleHistory}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
@@ -830,6 +856,9 @@
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="pickback" onclick={() => (historyOpen = false)}></div>
     <History {lang} items={convs} current={chat.convId} query={histQuery} onquery={searchList} onopen={openConv} ondelete={removeConv} ondeleteall={removeAll} onmore={moreList} />
+  {/if}
+  {#if settingsOpen && cfg}
+    <Settings {lang} {cfg} {providers} bounds={null} glassAvailable={bg !== null} bind:confirming={logoutAsk} onclose={() => (settingsOpen = false)} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} />
   {/if}
   <Lightbox url={lightbox?.url ?? null} label={lightbox?.label ?? ""} {lang} onclose={() => (lightbox = null)} />
 </div>

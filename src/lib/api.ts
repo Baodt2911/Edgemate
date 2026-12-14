@@ -30,6 +30,10 @@ export const setLastAgent = (agent: AgentKind) => invoke<AppConfig>("set_last_ag
 export const setAgentChoice = (agent: AgentKind, model: string, effort: string | null) => invoke<AppConfig>("set_agent_choice", { agent, model, effort });
 /** Rust saved a new config (any command that changes it emits this with the stored value). */
 export const onConfigUpdated = (f: (c: AppConfig) => void): Promise<UnlistenFn> => listen<AppConfig>("config-updated", (e) => f(e.payload));
+/** The folder dialog; `null` = cancelled. Rust makes the folder if it is missing and returns the stored config. */
+export const chooseDefaultFolder = () => invoke<AppConfig | null>("choose_default_folder");
+/** Rejects when the system refused; the setting is then unchanged. */
+export const setAutostart = (enabled: boolean) => invoke<AppConfig>("set_autostart", { enabled });
 export const hideDock = () => invoke<void>("hide_dock");
 export const focusDock = () => invoke<void>("focus_dock");
 export const hotkeyError = () => invoke<string | null>("hotkey_error");

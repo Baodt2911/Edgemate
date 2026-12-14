@@ -50,6 +50,9 @@ vi.mock("$lib/api", async () => {
     onWallpaperChanged: listen("wall"),
     onAgentEvent: listen("agent"),
     onOpenSettings: listen("settings"),
+    onConfigUpdated: listen("config"),
+    chooseDefaultFolder: () => Promise.resolve(null),
+    setAutostart: () => Promise.resolve(config),
     onHotkeyError: listen("hotkey"),
     onQuitBlocked: listen("quitBlocked"),
     onFilesDropping: listen("dropping"),
@@ -108,7 +111,7 @@ beforeEach(() => {
 });
 
 async function firstLaunch(agent: string) {
-  config = { hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "en", default_agent: "agy", default_cwd: "/w", last_agent: agent, choices: {} };
+  config = { hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "en", default_agent: agent, default_cwd: "/w", last_agent: agent, choices: {} };
   dock = mount(Dock, { target: document.body });
   await settle();
   for (const c of catalogs) handlers.catalog(c);

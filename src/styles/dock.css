@@ -7,7 +7,7 @@ button{font:inherit;color:inherit}
 ::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:8px;border:2px solid transparent;background-clip:padding-box}
 ::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.32);border:2px solid transparent;background-clip:padding-box}
 .dock{position:fixed;inset:0;display:flex;flex-direction:column;background:#16171c;background-size:cover;border-left:1px solid var(--edge)}
-.dock::before{content:"";position:absolute;inset:0;background:rgba(16,19,24,.46);pointer-events:none}
+.dock::before{content:"";position:absolute;inset:0;background:rgba(16,19,24,var(--ov,.46));pointer-events:none}
 .dock>*{position:relative}
 /* Hidden content stays invisible until the show animation (Dock.svelte slideIn) brings it in. */
 .dock.away>*{opacity:0}
@@ -189,3 +189,31 @@ button{font:inherit;color:inherit}
 .signcard{margin:12px auto 0;max-width:260px;padding:10px 12px;border-radius:12px;background:var(--g2);border:1px solid rgba(255,255,255,.08);font-size:13px}
 .signcard .signin{justify-content:center;margin-top:8px}
 @media (prefers-reduced-motion: reduce){.qmenu{animation:none}}
+
+/* Settings panel (plan 4): covers the chat, same glass as the sheets */
+.dock>.settings{position:absolute;inset:0;z-index:20;display:flex;flex-direction:column;background:rgba(18,21,27,.97)}
+.shead{display:flex;align-items:center;gap:6px;padding:10px 14px 4px 10px}
+.stitle{font-weight:600;font-size:14px}
+.stabs{display:flex;gap:4px;padding:6px 14px 8px;border-bottom:1px solid rgba(255,255,255,.09)}
+.stabs button{border:0;background:transparent;color:var(--mut);padding:6px 12px;border-radius:10px;cursor:pointer;font-size:13px;transition:background .15s,color .15s}
+.stabs button:hover{color:var(--txt);background:var(--g2)}.stabs button.on{background:var(--g3);color:var(--txt);font-weight:600}
+.sbody{flex:1;overflow:auto;padding:8px 16px 18px}
+.srow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.06);font-size:13px}
+.srow.col{flex-direction:column;align-items:stretch;gap:6px}
+.srow select{background:rgba(255,255,255,.08);color:var(--txt);border:1px solid var(--edge);border-radius:9px;padding:5px 8px;font:inherit;font-size:12.5px}
+.srow select option{background:#1b1e25;color:var(--txt)}
+.srow input[type=range]{width:100%;accent-color:var(--acc)}
+.srow input[type=checkbox]{width:18px;height:18px;accent-color:var(--acc)}
+.sval{font-style:normal;color:var(--mut);margin-left:8px;font-variant-numeric:tabular-nums}
+.snote{color:var(--mut);font-size:12px}
+.sfolder{display:flex;align-items:center;gap:8px}
+.folderval{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left;color:var(--mut);font-size:12.5px}
+.pcard{padding:11px 12px;margin:8px 0;border-radius:14px;background:var(--g2);border:1px solid rgba(255,255,255,.08)}
+.phead{display:flex;align-items:center;gap:9px}
+.pname{flex:1;min-width:0;font-weight:600;font-size:13.5px}
+.pname small{display:block;font-weight:400;color:var(--mut);font-size:11.5px}
+.pstatus{margin:6px 0 4px;color:var(--mut);font-size:12.5px}
+.pcard .signin{margin-top:6px}
+.pcard .hintcmd{margin-top:4px}
+.pconfirm{margin-top:6px;font-size:12.5px}
+@media (prefers-reduced-motion: reduce){.stabs button{transition:none}}
