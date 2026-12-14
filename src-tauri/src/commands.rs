@@ -528,26 +528,34 @@ pub fn switch_agent(agents: State<Agents>, hist: State<Hist>, id: String, choice
     switch_now(&agents.0, &hist.history, &id, &choice)
 }
 
-/// Model or thinking level changed within the same agent (another agent goes through switch_agent).
+/// Model or thinking level changed within the same agent (another agent goes through
+/// switch_agent): only a saved chat, only if it is still set to that agent (one conditional write).
+pub fn choice_now(mgr: &SessionManager, h: &History, id: &str, choice: &ConvChoice) -> Result<(), String> {
+    // Blocked meanwhile, like a switch: a send never sees half a change.
+    mgr.block(id);
+    let r = (|| {
+        if mgr.running(id) {
+            return Err("busy".to_string());
+        }
+        match h.set_choice_if_agent(id, choice).map_err(|_| "history_failed".to_string())? {
+            1 => Ok(()),
+            _ => match h.choice(id).map_err(|_| "history_failed".to_string())? {
+                None => Err("not_found".into()),
+                Some(_) => Err("use_switch".into()),
+            },
+        }
+    })();
+    mgr.unblock(id);
+    r
+}
+
 #[tauri::command]
 pub fn set_choice(agents: State<Agents>, hist: State<Hist>, id: String, choice: ConvChoice) -> Result<(), String> {
     if !valid_id(&id) {
         return Err("bad_request".into());
     }
-    // Blocked meanwhile, like a switch: a send never sees half a change.
-    agents.0.block(&id);
-    let r = (|| {
-        if agents.0.running(&id) {
-            return Err("busy".to_string());
-        }
-        match hist.history.choice(&id).map_err(|_| "history_failed".to_string())? {
-            None => Ok(()), // not saved yet: the first send records the choice
-            Some(cur) if cur.agent != choice.agent => Err("use_switch".into()),
-            Some(_) => hist.history.set_choice(&id, &choice).map_err(|_| "history_failed".into()),
-        }
-    })();
-    agents.0.unblock(&id);
-    r
+    hist.durable()?;
+    choice_now(&agents.0, &hist.history, &id, &choice)
 }
 
 #[tauri::command]
@@ -717,6 +725,19 @@ mod tests {
         // A continuation of a chat that is gone never recreates it; a new chat never reuses an id.
         assert_eq!(send_target(&h, "gone", AgentKind::Codex, false), Err("not_found".to_string()));
         assert_eq!(send_target(&h, "c", AgentKind::Codex, true), Err("bad_request".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_model_change_needs_the_saved_chat_and_its_agent() {
+        use crate::agent::manager::SessionManager;
+        use crate::config::AgentKind;
+        let mgr = SessionManager::new(|_| crate::agent::launch::LaunchSpec { kind: AgentKind::Agy, program: "false".into(), args: vec![], envs: vec![] });
+        let h = codex_chat();
+        let codex = |m: &str| crate::history::ConvChoice { agent: AgentKind::Codex, model: Some(m.into()), effort: None };
+        assert_eq!(choice_now(&mgr, &h, "missing", &codex("m")), Err("not_found".to_string()));
+        assert_eq!(choice_now(&mgr, &h, "c", &crate::history::ConvChoice { agent: AgentKind::Claude, model: None, effort: None }), Err("use_switch".to_string()));
+        assert_eq!(choice_now(&mgr, &h, "c", &codex("gpt-b")), Ok(()));
+        assert_eq!(h.choice("c").unwrap().unwrap().model.as_deref(), Some("gpt-b"));
     }
 
     #[tokio::test]

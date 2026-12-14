@@ -670,6 +670,14 @@ impl History {
         self.db.lock().unwrap().query_row("SELECT folder FROM conversations WHERE id=?1", [conv], |r| r.get(0)).optional()
     }
 
+    /// Model and level of a saved chat still set to `c.agent`; the rows changed (0: missing or another agent).
+    pub fn set_choice_if_agent(&self, conv: &str, c: &ConvChoice) -> R<usize> {
+        self.db.lock().unwrap().execute(
+            "UPDATE conversations SET model=?3, effort=?4 WHERE id=?1 AND agent=?2",
+            params![conv, agent_str(c.agent), c.model, c.effort],
+        )
+    }
+
     pub fn set_choice(&self, conv: &str, c: &ConvChoice) -> R<()> {
         self.db.lock().unwrap().execute(
             "UPDATE conversations SET agent=?2, model=?3, effort=?4 WHERE id=?1",
