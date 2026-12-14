@@ -68,7 +68,7 @@ pub fn startup_sweep(data_dir: Option<&Path>, h: &History, degraded: bool, older
         return 0;
     }
     let Ok(in_use) = h.images_in_use() else { return 0 };
-    crate::attachments::sweep(&dir.join("attachments"), &in_use, older_than)
+    crate::attachments::sweep(dir, &in_use, older_than)
 }
 
 pub fn now_ms() -> i64 {
@@ -574,11 +574,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let att = d.path().join("attachments");
         std::fs::create_dir(&att).unwrap();
-        std::fs::write(att.join("img.png"), b"x").unwrap();
+        std::fs::write(att.join("3f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.png"), b"x").unwrap();
         let h = crate::history::History::open_in_memory().unwrap();
         assert_eq!(startup_sweep(Some(d.path()), &h, true, std::time::Duration::ZERO), 0, "history unavailable: nothing is deleted");
         assert_eq!(startup_sweep(None, &h, false, std::time::Duration::ZERO), 0, "no data folder: nothing is deleted");
-        assert!(att.join("img.png").exists());
+        assert!(att.join("3f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.png").exists());
         assert_eq!(startup_sweep(Some(d.path()), &h, false, std::time::Duration::ZERO), 1);
     }
 

@@ -262,18 +262,31 @@ pub async fn import_drop(app: tauri::AppHandle, drops: tauri::State<'_, Drops>, 
 }
 
 
-/// Remove image files in the attachments folder that no conversation uses and that are older than
-/// `older_than` (pasted into a draft and never sent). Returns how many were removed.
-pub fn sweep(dir: &Path, in_use: &std::collections::HashSet<PathBuf>, older_than: std::time::Duration) -> usize {
-    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+/// A name Edgemate gives a saved image: `<uuid>.<png|jpg|gif|webp>`.
+fn managed_name(p: &Path) -> bool {
+    let (Some(stem), Some(ext)) = (p.file_stem().and_then(|s| s.to_str()), p.extension().and_then(|s| s.to_str())) else { return false };
+    matches!(ext, "png" | "jpg" | "gif" | "webp") && uuid::Uuid::parse_str(stem).is_ok_and(|u| u.hyphenated().to_string() == stem)
+}
+
+/// Remove images Edgemate saved under `<data_dir>/attachments` that no conversation uses and that
+/// are older than `older_than` (pasted into a draft and never sent). An attachments folder that
+/// is a link is left alone (it could lead anywhere), and so is every file Edgemate did not name.
+/// Returns how many were removed.
+pub fn sweep(data_dir: &Path, in_use: &std::collections::HashSet<PathBuf>, older_than: std::time::Duration) -> usize {
+    let Ok(root) = data_dir.canonicalize() else { return 0 };
+    let dir = root.join("attachments");
+    match std::fs::symlink_metadata(&dir) {
+        Ok(m) if m.file_type().is_dir() => {}
+        _ => return 0,
+    }
+    let Ok(rd) = std::fs::read_dir(&dir) else { return 0 };
     // Compared after resolving links: a linked data folder must not hide a file in use.
     let in_use: std::collections::HashSet<PathBuf> = in_use.iter().map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())).collect();
     let mut n = 0;
     for e in rd.flatten() {
         let p = e.path();
         let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
-        let real = p.canonicalize().unwrap_or_else(|_| p.clone());
-        if !meta.file_type().is_file() || in_use.contains(&real) || in_use.contains(&p) {
+        if !meta.file_type().is_file() || !managed_name(&p) || in_use.contains(&p) {
             continue;
         }
         let old = meta.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|age| age >= older_than);
@@ -335,11 +348,22 @@ pub fn save_attachment(app: tauri::AppHandle, data: String, mime: String) -> Res
 mod tests {
     use super::*;
 
+    const U1: &str = "3f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.png";
+    const U2: &str = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d.jpg";
+
+    /// A data folder with an attachments folder in it.
+    fn data() -> (tempfile::TempDir, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let att = d.path().join("attachments");
+        std::fs::create_dir(&att).unwrap();
+        (d, att)
+    }
+
     #[test]
     fn sweep_removes_only_old_unused() {
-        let d = tempfile::tempdir().unwrap();
-        let used = d.path().join("used.png");
-        let unused = d.path().join("unused.png");
+        let (d, att) = data();
+        let used = att.join(U1);
+        let unused = att.join(U2);
         std::fs::write(&used, b"x").unwrap();
         std::fs::write(&unused, b"x").unwrap();
         let in_use: std::collections::HashSet<PathBuf> = [used.clone()].into();
@@ -350,17 +374,41 @@ mod tests {
     }
 
     #[test]
-    fn sweep_matches_paths_through_a_symlinked_folder() {
+    fn sweep_keeps_files_edgemate_did_not_save() {
+        let (d, att) = data();
+        for name in ["notes.txt", "photo.png", "3f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.txt", "3f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b"] {
+            std::fs::write(att.join(name), b"x").unwrap();
+        }
+        assert_eq!(sweep(d.path(), &Default::default(), std::time::Duration::ZERO), 0);
+        assert_eq!(std::fs::read_dir(&att).unwrap().count(), 4);
+    }
+
+    #[test]
+    fn sweep_never_follows_a_linked_attachments_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let shared = d.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::write(shared.join(U1), b"x").unwrap();
+        let root = d.path().join("data");
+        std::fs::create_dir(&root).unwrap();
+        std::os::unix::fs::symlink(&shared, root.join("attachments")).unwrap();
+        assert_eq!(sweep(&root, &Default::default(), std::time::Duration::ZERO), 0);
+        assert!(shared.join(U1).exists());
+    }
+
+    #[test]
+    fn sweep_matches_paths_through_a_linked_data_folder() {
         let d = tempfile::tempdir().unwrap();
         let real = d.path().join("real");
-        std::fs::create_dir(&real).unwrap();
+        std::fs::create_dir_all(real.join("attachments")).unwrap();
         let link = d.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        std::fs::write(real.join("a.png"), b"x").unwrap();
+        std::fs::write(real.join("attachments").join(U1), b"x").unwrap();
+        std::fs::write(real.join("attachments").join(U2), b"x").unwrap();
         // Stored as the canonical path (send validates and canonicalizes); swept through the link.
-        let in_use: std::collections::HashSet<PathBuf> = [real.join("a.png").canonicalize().unwrap()].into();
-        assert_eq!(sweep(&link, &in_use, std::time::Duration::ZERO), 0);
-        assert!(real.join("a.png").exists());
+        let in_use: std::collections::HashSet<PathBuf> = [real.join("attachments").join(U1).canonicalize().unwrap()].into();
+        assert_eq!(sweep(&link, &in_use, std::time::Duration::ZERO), 1);
+        assert!(real.join("attachments").join(U1).exists() && !real.join("attachments").join(U2).exists());
     }
 
     /// A real (tiny) image of the given format.
