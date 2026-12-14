@@ -82,11 +82,13 @@ async fn streams_text_tools_and_allows_permission() {
         vec![
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "Hello ".into() },
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "world".into() },
-            AgentEvent::Tool { conv_id: "c1".into(), kind: ToolKind::Command, title: "ls".into() },
+            AgentEvent::Tool { conv_id: "c1".into(), call_id: "t1".into(), kind: ToolKind::Command, title: "ls".into() },
+            AgentEvent::ToolDone { conv_id: "c1".into(), call_id: "t1".into(), output: "a\nb".into(), exit_code: None, ok: true },
             AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "end_turn".into() },
         ]
     );
     assert!(std::fs::read_to_string(log.path()).unwrap().contains("permission:allow"));
+    assert_eq!(b.native_id().as_deref(), Some("s1"));
 }
 
 #[tokio::test]

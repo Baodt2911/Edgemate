@@ -20,6 +20,7 @@ enum Cmd {
 
 pub struct CodexBackend {
     conv_id: String,
+    thread_id: String,
     tx: mpsc::UnboundedSender<Cmd>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     child: Arc<Child>,
@@ -48,6 +49,25 @@ fn turn_error_code(err: &Value) -> ErrorCode {
         ErrorCode::AuthRequired
     } else {
         ErrorCode::RequestFailed
+    }
+}
+
+/// The text of a finished tool item: command output, or the changed paths.
+fn tool_done(item: &Value) -> Option<(String, Option<i32>, bool)> {
+    match item.get("type")?.as_str()? {
+        "commandExecution" => {
+            let code = item.get("exitCode").and_then(Value::as_i64).map(|c| c as i32);
+            let ok = match code {
+                Some(c) => c == 0,
+                None => item.get("status").and_then(Value::as_str) == Some("completed"),
+            };
+            Some((item.get("aggregatedOutput").and_then(Value::as_str).unwrap_or("").to_string(), code, ok))
+        }
+        "fileChange" => {
+            let paths: Vec<&str> = item.get("changes").and_then(Value::as_array).into_iter().flatten().filter_map(|c| c.get("path").and_then(Value::as_str)).collect();
+            Some((paths.join("\n"), None, item.get("status").and_then(Value::as_str) == Some("completed")))
+        }
+        _ => None,
     }
 }
 
@@ -220,8 +240,17 @@ impl Conn {
                         }
                     }
                     "item/started" => {
-                        if let Some((kind, title)) = p.get("item").and_then(tool_of) {
-                            let _ = t.events.send(AgentEvent::Tool { conv_id: self.conv_id.clone(), kind, title });
+                        let item = p.get("item").cloned().unwrap_or(Value::Null);
+                        if let Some((kind, title)) = tool_of(&item) {
+                            let call_id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                            let _ = t.events.send(AgentEvent::Tool { conv_id: self.conv_id.clone(), call_id, kind, title });
+                        }
+                    }
+                    "item/completed" => {
+                        let item = p.get("item").cloned().unwrap_or(Value::Null);
+                        if let Some((output, exit_code, ok)) = tool_done(&item) {
+                            let call_id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                            let _ = t.events.send(AgentEvent::ToolDone { conv_id: self.conv_id.clone(), call_id, output, exit_code, ok });
                         }
                     }
                     "turn/completed" => {
@@ -341,7 +370,7 @@ impl CodexBackend {
         };
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
-        let conn = Conn { child: child.clone(), conv_id: conv_id.clone(), thread_id, next: 10, turn: None, done_ids: Default::default() };
+        let conn = Conn { child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default() };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {
@@ -350,7 +379,7 @@ impl CodexBackend {
                 child.kill_and_wait().await;
             }
         });
-        Ok(CodexBackend { conv_id, tx, task: Mutex::new(Some(task)), child, dead })
+        Ok(CodexBackend { conv_id, thread_id, tx, task: Mutex::new(Some(task)), child, dead })
     }
 }
 
@@ -381,5 +410,9 @@ impl AgentBackend for CodexBackend {
 
     fn is_alive(&self) -> bool {
         !self.dead.load(SeqCst) && self.task.lock().unwrap().as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    fn native_id(&self) -> Option<String> {
+        Some(self.thread_id.clone())
     }
 }

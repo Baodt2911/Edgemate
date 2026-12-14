@@ -11,6 +11,7 @@ if (env.FAKE_IGNORE_TERM === "1") process.on("SIGTERM", () => log("ignored SIGTE
 
 const ok = (id, response = {}) => out({ type: "control_response", response: { subtype: "success", request_id: id, response } });
 let busy = false;
+let turns = 0;
 const pending = new Map();
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("close", () => { if (env.FAKE_IGNORE_EOF !== "1") process.exit(0); });
@@ -20,7 +21,8 @@ const delta = (text) => out({ type: "stream_event", event: { type: "content_bloc
 
 async function turn() {
   busy = true;
-  out({ type: "system", subtype: "init", session_id: "s-1", model: "claude-fake" });
+  turns++;
+  out({ type: "system", subtype: "init", session_id: "s-" + turns, model: "claude-fake" });
   if (env.FAKE_HANG_TURN === "1") return;
   if (env.FAKE_AUTH_ERR === "1") {
     out({ type: "assistant", error: "authentication_failed", message: { content: [{ type: "text", text: "Please run /login" }] } });
@@ -34,6 +36,10 @@ async function turn() {
     { type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } },
     { type: "tool_use", id: "t2", name: "Edit", input: { file_path: "/tmp/notes.md" } },
     { type: "tool_use", id: "t3", name: "WebFetch", input: { url: "https://example.com" } },
+  ] } });
+  out({ type: "user", message: { role: "user", content: [
+    { type: "tool_result", tool_use_id: "t1", content: "a\nb", is_error: true },
+    { type: "tool_result", tool_use_id: "t2", content: [{ type: "text", text: "edited" }] },
   ] } });
   if (env.FAKE_ASK_PERMISSION === "1") {
     const r = await new Promise((res) => {

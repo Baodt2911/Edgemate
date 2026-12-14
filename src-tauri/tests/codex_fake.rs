@@ -89,11 +89,14 @@ async fn streams_text_and_tools() {
         vec![
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "Hello ".into() },
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "world".into() },
-            AgentEvent::Tool { conv_id: "c1".into(), kind: ToolKind::Command, title: "ls".into() },
-            AgentEvent::Tool { conv_id: "c1".into(), kind: ToolKind::FileEdit, title: "/tmp/notes.md".into() },
+            AgentEvent::Tool { conv_id: "c1".into(), call_id: "c1".into(), kind: ToolKind::Command, title: "ls".into() },
+            AgentEvent::ToolDone { conv_id: "c1".into(), call_id: "c1".into(), output: "a\nb".into(), exit_code: Some(2), ok: false },
+            AgentEvent::Tool { conv_id: "c1".into(), call_id: "f1".into(), kind: ToolKind::FileEdit, title: "/tmp/notes.md".into() },
+            AgentEvent::ToolDone { conv_id: "c1".into(), call_id: "f1".into(), output: "/tmp/notes.md\n/tmp/b.md".into(), exit_code: None, ok: true },
             AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "end_turn".into() },
         ]
     );
+    assert_eq!(b.native_id().as_deref(), Some("th-1"), "the thread id is the session id");
     let thread = logged(log.path()).lines().find(|l| l.starts_with("thread:")).unwrap().to_string();
     assert!(thread.contains(r#""sandbox":"danger-full-access""#) && thread.contains(r#""approvalPolicy":"never""#), "{thread}");
     b.shutdown().await;

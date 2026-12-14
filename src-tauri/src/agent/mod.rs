@@ -39,7 +39,12 @@ pub enum ErrorCode {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
     TextDelta { conv_id: String, text: String },
-    Tool { conv_id: String, kind: ToolKind, title: String },
+    /// A tool call started. `call_id` pairs it with its ToolDone; title and id never reach the webview.
+    Tool { conv_id: String, call_id: String, kind: ToolKind, title: String },
+    /// A tool call ended: its output (for history and handoff only, never shown).
+    ToolDone { conv_id: String, call_id: String, output: String, exit_code: Option<i32>, ok: bool },
+    /// The agent's own session id (to resume it later); recorded, never shown.
+    Session { conv_id: String, agent: AgentKind, native_id: String },
     TurnEnd { conv_id: String, stop_reason: String },
     Error { conv_id: String, code: ErrorCode, hint: Option<String> },
     /// Informational, e.g. code "context_lost" when the agent session was restarted.

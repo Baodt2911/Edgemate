@@ -14,10 +14,13 @@ pub struct Agents(pub Arc<SessionManager>);
 
 /// What the webview may see of an event. Tool titles (commands, paths) can hold secrets typed into
 /// a command line and the dock only shows counts, so they stay in Rust.
-pub fn ui_event(ev: AgentEvent) -> AgentEvent {
+/// What the webview may see of an agent event: tool titles and ids are blanked, tool output and
+/// session ids never leave Rust.
+pub fn ui_event(ev: AgentEvent) -> Option<AgentEvent> {
     match ev {
-        AgentEvent::Tool { conv_id, kind, .. } => AgentEvent::Tool { conv_id, kind, title: String::new() },
-        other => other,
+        AgentEvent::Tool { conv_id, kind, .. } => Some(AgentEvent::Tool { conv_id, call_id: String::new(), kind, title: String::new() }),
+        AgentEvent::ToolDone { .. } | AgentEvent::Session { .. } => None,
+        other => Some(other),
     }
 }
 pub struct Catalogs(pub Arc<CatalogStore>);
@@ -119,7 +122,9 @@ pub fn send_prompt(
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 while let Some(ev) = rx.recv().await {
-                    let _ = app.emit("agent-event", ui_event(ev));
+                    if let Some(ev) = ui_event(ev) {
+                        let _ = app.emit("agent-event", ev);
+                    }
                 }
             })
         };
@@ -218,12 +223,16 @@ mod tests {
     use crate::agent::ToolKind;
 
     #[test]
-    fn tool_titles_never_reach_the_webview() {
-        let ev = AgentEvent::Tool { conv_id: "c".into(), kind: ToolKind::Command, title: "curl -H 'Authorization: Bearer SECRET'".into() };
+    fn tool_details_never_reach_the_webview() {
+        let ev = AgentEvent::Tool { conv_id: "c".into(), call_id: "SECRET-ID".into(), kind: ToolKind::Command, title: "curl -H 'Authorization: Bearer SECRET'".into() };
         let out = serde_json::to_string(&ui_event(ev)).unwrap();
         assert!(!out.contains("SECRET"), "{out}");
+        let done = AgentEvent::ToolDone { conv_id: "c".into(), call_id: "x".into(), output: "SECRET".into(), exit_code: Some(0), ok: true };
+        assert_eq!(ui_event(done), None);
+        let s = AgentEvent::Session { conv_id: "c".into(), agent: crate::config::AgentKind::Codex, native_id: "th-1".into() };
+        assert_eq!(ui_event(s), None);
         let t = AgentEvent::TextDelta { conv_id: "c".into(), text: "hi".into() };
-        assert_eq!(ui_event(t.clone()), t);
+        assert_eq!(ui_event(t.clone()), Some(t));
     }
 
     #[test]

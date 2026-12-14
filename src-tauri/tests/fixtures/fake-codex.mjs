@@ -33,7 +33,9 @@ async function runTurn(id) {
   process.stdout.write("not json at all\n");
   out({ method: "item/agentMessage/delta", params: { threadId: "th-1", turnId: id, itemId: "a1", delta: "world" } });
   out({ method: "item/started", params: { threadId: "th-1", turnId: id, item: { type: "commandExecution", id: "c1", command: "ls", cwd: "/tmp", status: "inProgress", commandActions: [] } } });
+  out({ method: "item/completed", params: { threadId: "th-1", turnId: id, item: { type: "commandExecution", id: "c1", command: "ls", cwd: "/tmp", status: "failed", aggregatedOutput: "a\nb", exitCode: 2, commandActions: [] } } });
   out({ method: "item/started", params: { threadId: "th-1", turnId: id, item: { type: "fileChange", id: "f1", changes: [{ path: "/tmp/notes.md", kind: { type: "update" } }], status: "inProgress" } } });
+  out({ method: "item/completed", params: { threadId: "th-1", turnId: id, item: { type: "fileChange", id: "f1", changes: [{ path: "/tmp/notes.md", kind: { type: "update" } }, { path: "/tmp/b.md", kind: { type: "add" } }], status: "completed" } } });
   if (env.FAKE_PERMISSIONS === "1") {
     const r = await new Promise((res) => {
       pendingServer.set("srv-p", res);

@@ -21,6 +21,7 @@ enum Cmd {
 
 pub struct ClaudeBackend {
     conv_id: String,
+    native: Arc<Mutex<Option<String>>>,
     tx: mpsc::UnboundedSender<Cmd>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     child: Arc<Child>,
@@ -50,6 +51,20 @@ fn user_message(p: &Prompt) -> std::io::Result<Value> {
         content.push(json!({ "type": "image", "source": { "type": "base64", "media_type": media_type(img), "data": data } }));
     }
     Ok(json!({ "type": "user", "message": { "role": "user", "content": content } }))
+}
+
+/// The output of a `tool_result` block: (tool_use_id, text, ok).
+fn tool_result(block: &Value) -> Option<(String, String, bool)> {
+    if block.get("type")?.as_str()? != "tool_result" {
+        return None;
+    }
+    let id = block.get("tool_use_id")?.as_str()?.to_string();
+    let text = match block.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    };
+    Some((id, text, block.get("is_error").and_then(Value::as_bool) != Some(true)))
 }
 
 /// Tool activity for a `tool_use` block.
@@ -92,6 +107,8 @@ impl Turn {
 struct Conn {
     child: Arc<Child>,
     conv_id: String,
+    /// The CLI's session id, from its latest `system`/`init` message.
+    native: Arc<Mutex<Option<String>>>,
     model: Option<String>,
     effort: Option<String>,
     next: u64,
@@ -161,7 +178,24 @@ impl Conn {
                 }
                 for b in v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
                     if let Some((kind, title)) = tool_of(b) {
-                        let _ = t.events.send(AgentEvent::Tool { conv_id: conv_id.clone(), kind, title });
+                        let call_id = b.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                        let _ = t.events.send(AgentEvent::Tool { conv_id: conv_id.clone(), call_id, kind, title });
+                    }
+                }
+            }
+            // Tool results come back as a user message.
+            "user" => {
+                let Some(t) = self.turn.as_ref() else { return };
+                for b in v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
+                    if let Some((call_id, output, ok)) = tool_result(b) {
+                        let _ = t.events.send(AgentEvent::ToolDone { conv_id: self.conv_id.clone(), call_id, output, exit_code: None, ok });
+                    }
+                }
+            }
+            "system" => {
+                if v.get("subtype").and_then(Value::as_str) == Some("init") {
+                    if let Some(id) = v.get("session_id").and_then(Value::as_str) {
+                        *self.native.lock().unwrap() = Some(id.to_string());
                     }
                 }
             }
@@ -369,7 +403,8 @@ impl ClaudeBackend {
         }
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
-        let conn = Conn { child: child.clone(), conv_id: conv_id.clone(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
+        let native = Arc::new(Mutex::new(None));
+        let conn = Conn { child: child.clone(), conv_id: conv_id.clone(), native: native.clone(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {
@@ -378,7 +413,7 @@ impl ClaudeBackend {
                 child.kill_and_wait().await;
             }
         });
-        Ok(ClaudeBackend { conv_id, tx, task: Mutex::new(Some(task)), child, dead })
+        Ok(ClaudeBackend { conv_id, native, tx, task: Mutex::new(Some(task)), child, dead })
     }
 }
 
@@ -409,5 +444,9 @@ impl AgentBackend for ClaudeBackend {
 
     fn is_alive(&self) -> bool {
         !self.dead.load(SeqCst) && self.task.lock().unwrap().as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    fn native_id(&self) -> Option<String> {
+        self.native.lock().unwrap().clone()
     }
 }

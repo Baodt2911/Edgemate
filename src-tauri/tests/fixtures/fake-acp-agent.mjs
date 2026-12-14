@@ -83,6 +83,7 @@ rl.on("line", (line) => {
   }
   if (m.id === 900 && m.result) {
     log("permission:" + (m.result.outcome?.optionId ?? m.result.outcome?.outcome));
+    update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "content", content: { type: "text", text: "a\nb" } }] });
     return send({ id: pendingPrompt, result: { stopReason: "end_turn" } });
   }
   if (m.id === 901 && m.result) {

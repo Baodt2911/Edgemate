@@ -4,7 +4,7 @@ export type ErrorCode = "not_found" | "auth_required" | "start_timeout" | "start
 
 export type AgentEvent =
   | { type: "text_delta"; conv_id: string; text: string }
-  | { type: "tool"; conv_id: string; kind: ToolKind; title: string }
+  | { type: "tool"; conv_id: string; kind: ToolKind; title: string; call_id?: string }
   | { type: "turn_end"; conv_id: string; stop_reason: string }
   | { type: "error"; conv_id: string; code: ErrorCode; hint?: string | null }
   | { type: "notice"; conv_id: string; code: string };

@@ -96,12 +96,26 @@ async fn streams_text_and_tools() {
         vec![
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "Hello ".into() },
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "world".into() },
-            AgentEvent::Tool { conv_id: "c1".into(), kind: ToolKind::Command, title: "ls".into() },
-            AgentEvent::Tool { conv_id: "c1".into(), kind: ToolKind::FileEdit, title: "/tmp/notes.md".into() },
-            AgentEvent::Tool { conv_id: "c1".into(), kind: ToolKind::Other, title: "WebFetch".into() },
+            AgentEvent::Tool { conv_id: "c1".into(), call_id: "t1".into(), kind: ToolKind::Command, title: "ls".into() },
+            AgentEvent::Tool { conv_id: "c1".into(), call_id: "t2".into(), kind: ToolKind::FileEdit, title: "/tmp/notes.md".into() },
+            AgentEvent::Tool { conv_id: "c1".into(), call_id: "t3".into(), kind: ToolKind::Other, title: "WebFetch".into() },
+            AgentEvent::ToolDone { conv_id: "c1".into(), call_id: "t1".into(), output: "a\nb".into(), exit_code: None, ok: false },
+            AgentEvent::ToolDone { conv_id: "c1".into(), call_id: "t2".into(), output: "edited".into(), exit_code: None, ok: true },
             AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "end_turn".into() },
         ]
     );
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn session_id_is_reported_on_each_init() {
+    let b = start(&[], SpawnOpts::default()).await;
+    assert_eq!(b.native_id(), None, "no session before the first turn");
+    let (tx, _rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("one"), tx.clone(), no_stop()).await;
+    assert_eq!(b.native_id().as_deref(), Some("s-1"));
+    b.prompt(Prompt::text("two"), tx, no_stop()).await;
+    assert_eq!(b.native_id().as_deref(), Some("s-2"), "a new id after an init replaces the old one");
     b.shutdown().await;
 }
 

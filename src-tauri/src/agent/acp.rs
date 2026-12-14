@@ -5,7 +5,7 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, ImageContent, InitializeRequest, SetSessionConfigOptionRequest, NewSessionRequest, PermissionOptionKind, PromptRequest,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
-    SessionNotification, SessionUpdate, TextContent, ToolKind as AcpToolKind,
+    SessionNotification, SessionUpdate, TextContent, ToolCallContent, ToolCallStatus, ToolCallUpdateFields, ToolKind as AcpToolKind,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent};
@@ -56,6 +56,8 @@ struct Shared {
     turn_flag: Mutex<Option<Arc<AtomicBool>>>,
     /// The agent's `/` commands (from `available_commands_update`).
     commands: Mutex<Vec<CommandInfo>>,
+    /// The ACP session id once the session is open.
+    native: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -86,8 +88,40 @@ fn map_update(conv_id: &str, u: &SessionUpdate) -> Option<AgentEvent> {
             ContentBlock::Text(t) => Some(AgentEvent::TextDelta { conv_id: conv_id.into(), text: t.text.clone() }),
             _ => None,
         },
-        SessionUpdate::ToolCall(t) => Some(AgentEvent::Tool { conv_id: conv_id.into(), kind: map_tool(&t.kind), title: t.title.clone() }),
+        SessionUpdate::ToolCall(t) => Some(AgentEvent::Tool { conv_id: conv_id.into(), call_id: t.tool_call_id.0.to_string(), kind: map_tool(&t.kind), title: t.title.clone() }),
+        SessionUpdate::ToolCallUpdate(u) => {
+            let ok = match u.fields.status {
+                Some(ToolCallStatus::Completed) => true,
+                Some(ToolCallStatus::Failed) => false,
+                _ => return None,
+            };
+            Some(AgentEvent::ToolDone { conv_id: conv_id.into(), call_id: u.tool_call_id.0.to_string(), output: tool_output(&u.fields), exit_code: None, ok })
+        }
         _ => None,
+    }
+}
+
+/// A finished tool call's text: its text content blocks, else its raw output.
+fn tool_output(f: &ToolCallUpdateFields) -> String {
+    let texts: Vec<String> = f
+        .content
+        .iter()
+        .flatten()
+        .filter_map(|c| match c {
+            ToolCallContent::Content(c) => match &c.content {
+                ContentBlock::Text(t) => Some(t.text.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    if !texts.is_empty() {
+        return texts.join("\n");
+    }
+    match &f.raw_output {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+        None => String::new(),
     }
 }
 
@@ -194,7 +228,10 @@ impl AcpBackend {
                             };
                             let (mut cur_model, mut cur_effort): (Option<String>, Option<String>) = (None, None);
                             let sid = match conn.send_request(NewSessionRequest::new(cwd)).block_task().await {
-                                Ok(s) => s.session_id,
+                                Ok(s) => {
+                                    *shared.native.lock().unwrap() = Some(s.session_id.0.to_string());
+                                    s.session_id
+                                }
                                 Err(e) => {
                                     if let Some(r) = ready.lock().unwrap().take() {
                                         let _ = r.send(Err(classify(&e)));
@@ -432,6 +469,10 @@ impl super::manager::AgentBackend for AcpBackend {
 
     fn is_alive(&self) -> bool {
         !self.shared.dead.load(SeqCst) && self.task.lock().unwrap().as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    fn native_id(&self) -> Option<String> {
+        self.shared.native.lock().unwrap().clone()
     }
 }
 

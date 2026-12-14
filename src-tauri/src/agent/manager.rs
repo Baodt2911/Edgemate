@@ -24,6 +24,8 @@ pub trait AgentBackend: Send + Sync {
     /// Returns once the agent process is gone.
     async fn shutdown(&self);
     fn is_alive(&self) -> bool;
+    /// The agent's own session id once known (Codex thread, Claude session, ACP session).
+    fn native_id(&self) -> Option<String>;
 }
 
 pub type CommandFor = Arc<dyn Fn(AgentKind) -> LaunchSpec + Send + Sync>;
