@@ -3,11 +3,20 @@ import { createFrameBatcher, renderMarkdown } from "./markdown";
 
 const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
 
-test("markdown strips script and wraps code", () => {
+test("markdown strips script and keeps code blocks", () => {
   const h = renderMarkdown("hi<script>x()</script>\n\n```bash\nls\n```");
   expect(h).not.toContain("<script");
-  expect(h).toContain("data-copy");
+  expect(h).toContain("<pre>");
   expect(h).toContain("ls");
+});
+
+test("markdown drops images, forms, styles, data attributes and unsafe links", () => {
+  const h = renderMarkdown(
+    '![x](https://evil.example/p.png)\n\n<form action="https://evil.example"><button data-copy>Copy</button></form>' +
+      '<p style="position:fixed">cover</p>\n\n[bad](javascript:alert(1)) [ok](https://example.com)',
+  );
+  expect(h).not.toMatch(/<img|<form|<button|style=|data-copy|javascript:/);
+  expect(h).toContain('href="https://example.com"');
 });
 
 test("links open outside the dock", () => {

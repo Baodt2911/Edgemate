@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { applyEvent, canChangeFolder, createChat, userMessage } from "./chatStore";
+import { applyEvent, canChangeFolder, canStartNewChat, createChat, userMessage } from "./chatStore";
 import { summarizeActivity } from "./activity";
 
 const d = (text: string) => ({ type: "text_delta", conv_id: "c1", text }) as const;
@@ -14,17 +14,16 @@ test("deltas append to the current assistant message", () => {
 
 test("turn end stops running", () => {
   let s = userMessage(createChat("c1"), "hi");
-  s = applyEvent(s, d("ok"));
   s = applyEvent(s, { type: "turn_end", conv_id: "c1", stop_reason: "end_turn" });
   expect(s.running).toBe(false);
 });
 
-test("error keeps partial text and shows hint", () => {
+test("error keeps partial text and records code and hint", () => {
   let s = userMessage(createChat("c1"), "hi");
   s = applyEvent(s, d("Hel"));
-  s = applyEvent(s, { type: "error", conv_id: "c1", message: "boom", hint: "agy acp --login" });
+  s = applyEvent(s, { type: "error", conv_id: "c1", code: "auth_required", hint: "agy acp --login" });
   expect(s.messages.at(-1)?.text).toBe("Hel");
-  expect(s.error).toEqual({ message: "boom", hint: "agy acp --login" });
+  expect(s.error).toEqual({ code: "auth_required", hint: "agy acp --login" });
   expect(s.running).toBe(false);
 });
 
@@ -46,8 +45,16 @@ test("folder can only change before the first message", () => {
   expect(canChangeFolder(userMessage(s, "hi"))).toBe(false);
 });
 
-test("context lost notice is shown on the conversation", () => {
-  let s = userMessage(createChat("c1"), "again");
+test("context lost notice appears at the turn it happened", () => {
+  let s = userMessage(createChat("c1"), "first");
+  s = applyEvent(s, { type: "turn_end", conv_id: "c1", stop_reason: "end_turn" });
+  s = userMessage(s, "again");
   s = applyEvent(s, { type: "notice", conv_id: "c1", code: "context_lost" });
-  expect(s.notice).toBe("context_lost");
+  expect(s.messages.map((m) => m.role)).toEqual(["user", "assistant", "user", "notice", "assistant"]);
+});
+
+test("new chat is blocked while a turn runs", () => {
+  const s = userMessage(createChat("c1"), "hi");
+  expect(canStartNewChat(s)).toBe(false);
+  expect(canStartNewChat(applyEvent(s, { type: "turn_end", conv_id: "c1", stop_reason: "end_turn" }))).toBe(true);
 });

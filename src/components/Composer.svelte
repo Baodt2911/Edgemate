@@ -18,6 +18,8 @@
     text = "";
   }
   function key(e: KeyboardEvent) {
+    // Enter while an IME (e.g. Vietnamese Telex) is composing confirms the word, not the message.
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
   }
 </script>

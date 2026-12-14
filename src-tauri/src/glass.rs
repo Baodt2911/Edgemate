@@ -45,6 +45,14 @@ pub fn crop_rect(img_w: u32, img_h: u32, screen_w: u32, screen_h: u32, mode: Fit
         FitMode::Wallpaper => return None,
     };
     let (ox, oy) = ((sw - iw * sx) / 2.0, (sh - ih * sy) / 2.0);
+    // If the image does not cover the whole dock (letterbox margins), fall back to solid glass.
+    let covers = ox <= dock.x as f64 + 0.5
+        && oy <= dock.y as f64 + 0.5
+        && ox + iw * sx >= (dock.x as f64 + dock.w as f64) - 0.5
+        && oy + ih * sy >= (dock.y as f64 + dock.h as f64) - 0.5;
+    if !covers {
+        return None;
+    }
     let x0 = ((dock.x as f64 - ox) / sx).max(0.0);
     let y0 = ((dock.y as f64 - oy) / sy).max(0.0);
     let x1 = ((dock.x as f64 + dock.w as f64 - ox) / sx).min(iw);
@@ -73,6 +81,16 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
         }
     }
     Some(PathBuf::from(String::from_utf8(out).ok()?))
+}
+
+/// Screen size and dock rect to crop against: monitor-local for per-monitor fits,
+/// root coordinates for a spanned wallpaper.
+pub fn glass_source(monitor: Rect, root: (u32, u32), mode: FitMode, dock: Rect) -> ((u32, u32), Rect) {
+    if mode == FitMode::Spanned {
+        (root, dock)
+    } else {
+        ((monitor.w, monitor.h), Rect { x: dock.x - monitor.x, y: dock.y - monitor.y, w: dock.w, h: dock.h })
+    }
 }
 
 fn gsettings(schema: &str, key: &str) -> Option<String> {
@@ -120,12 +138,14 @@ pub fn build_from(uri: &str, mode: FitMode, dock: Rect, screen: (u32, u32), out_
 pub async fn glass_background(app: tauri::AppHandle) -> Option<String> {
     use base64::Engine;
     use tauri::Manager;
-    let dock = (*crate::dock::CURRENT.lock().ok()?)?;
-    let m = app.primary_monitor().ok().flatten()?;
-    let screen = (m.position().x as u32 + m.size().width, m.position().y as u32 + m.size().height);
+    let p = (*crate::dock::CURRENT.lock().ok()?)?;
+    if !p.reserved {
+        return None; // other windows may be behind the dock: solid glass
+    }
     let dir = app.path().app_cache_dir().ok()?;
     tauri::async_runtime::spawn_blocking(move || {
         let (uri, mode) = current_wallpaper()?;
+        let (screen, dock) = glass_source(p.monitor, p.screen, mode, p.rect);
         let file = build_from(&uri, mode, dock, screen, &dir)?;
         let bytes = std::fs::read(file).ok()?;
         Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
@@ -163,6 +183,21 @@ mod tests {
         assert_eq!(parse_options("'mosaic'"), None);
         assert_eq!(parse_options("'zoom'"), Some(FitMode::Zoom));
         assert_eq!(crop_rect(100, 100, 1920, 1080, FitMode::Wallpaper, Rect { x: 0, y: 0, w: 10, h: 10 }), None);
+    }
+
+    #[test]
+    fn letterboxed_wallpaper_falls_back() {
+        // A scaled 1000x1000 image on 1920x1080 leaves side margins where the dock sits.
+        let d = Rect { x: 1500, y: 0, w: 420, h: 1044 };
+        assert_eq!(crop_rect(1000, 1000, 1920, 1080, FitMode::Scaled, d), None);
+    }
+
+    #[test]
+    fn source_rect_is_monitor_local_for_offset_monitors() {
+        let monitor = Rect { x: 1920, y: 0, w: 1920, h: 1080 };
+        let dock = Rect { x: 3420, y: 0, w: 420, h: 1080 };
+        assert_eq!(glass_source(monitor, (3840, 1080), FitMode::Zoom, dock), ((1920, 1080), Rect { x: 1500, y: 0, w: 420, h: 1080 }));
+        assert_eq!(glass_source(monitor, (3840, 1080), FitMode::Spanned, dock), ((3840, 1080), dock));
     }
 
     #[test]

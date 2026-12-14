@@ -24,8 +24,16 @@ impl FocusGen {
 }
 pub static FOCUS: FocusGen = FocusGen(std::sync::atomic::AtomicU64::new(0));
 
-/// Last rect the dock was shown at (physical pixels), read by the glass task.
-pub static CURRENT: Mutex<Option<Rect>> = Mutex::new(None);
+/// Where the dock was last shown (physical pixels) and whether the edge is reserved.
+/// Glass is only drawn when reserved: then nothing but the wallpaper sits behind the dock.
+#[derive(Clone, Copy, Debug)]
+pub struct Placement {
+    pub rect: Rect,
+    pub monitor: Rect,
+    pub screen: (u32, u32),
+    pub reserved: bool,
+}
+pub static CURRENT: Mutex<Option<Placement>> = Mutex::new(None);
 
 fn primary_monitor_rect(app: &AppHandle) -> Option<(Rect, f64)> {
     let m = app.primary_monitor().ok().flatten()?;
@@ -40,11 +48,9 @@ pub fn show(app: &AppHandle, win: &WebviewWindow) -> Option<Rect> {
     let w = clamp_width((logical_w as f64 * scale).round() as u32, monitor.w);
 
     #[cfg(target_os = "linux")]
-    let (screen_w, workarea) = x11::screen_and_workarea()
-        .map(|((sw, _), wa)| (sw, wa))
-        .unwrap_or((monitor.x as u32 + monitor.w, monitor));
+    let (screen, workarea) = (x11::screen_size(), x11::workarea().unwrap_or(monitor));
     #[cfg(not(target_os = "linux"))]
-    let (screen_w, workarea) = (monitor.x as u32 + monitor.w, monitor);
+    let (screen, workarea): (Option<(u32, u32)>, Rect) = (None, monitor);
 
     let rect = dock_rect(workarea, monitor, w);
     let _ = win.set_size(PhysicalSize::new(rect.w, rect.h));
@@ -57,8 +63,15 @@ pub fn show(app: &AppHandle, win: &WebviewWindow) -> Option<Rect> {
         gw.set_keep_above(true);
     }
     #[cfg(target_os = "linux")]
+    let mut reserved = false;
+    #[cfg(target_os = "linux")]
     if let Some(id) = x11::xid(win) {
-        let _ = x11::set_strut(id, strut_partial(monitor, screen_w, rect.w).unwrap_or([0; 12]));
+        // Reserve only when the root size is known and the monitor is at its right edge.
+        let strut = screen.and_then(|(sw, _)| strut_partial(monitor, sw, rect.w));
+        reserved = strut.is_some() && x11::set_strut(id, strut.unwrap()).is_some();
+        if !reserved {
+            let _ = x11::set_strut(id, [0; 12]);
+        }
         // The window maps asynchronously; focus it once it is viewable, unless hidden meanwhile.
         let ticket = FOCUS.next();
         std::thread::spawn(move || {
@@ -70,7 +83,8 @@ pub fn show(app: &AppHandle, win: &WebviewWindow) -> Option<Rect> {
             }
         });
     }
-    *CURRENT.lock().unwrap() = Some(rect);
+    let screen = screen.unwrap_or((monitor.x as u32 + monitor.w, monitor.y as u32 + monitor.h));
+    *CURRENT.lock().unwrap() = Some(Placement { rect, monitor, screen, reserved });
     Some(rect)
 }
 

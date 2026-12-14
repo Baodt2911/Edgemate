@@ -141,9 +141,30 @@ pub fn on_second_instance(app: &AppHandle, args: &[String]) {
     }
 }
 
+/// The dock may only show its own UI: dev server, Tauri's local origins. Everything else
+/// (a link that slipped through, a form) is blocked; links open in the system browser instead.
+pub fn navigation_allowed(url: &str) -> bool {
+    ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420", "http://127.0.0.1:1420"]
+        .iter()
+        .any(|p| url == *p || url.starts_with(&format!("{p}/")))
+}
+
+pub fn nav_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("nav-guard").on_navigation(|_w, url| navigation_allowed(url.as_str())).build()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_only_to_the_app_itself() {
+        assert!(navigation_allowed("tauri://localhost/"));
+        assert!(navigation_allowed("http://127.0.0.1:1420/"));
+        assert!(!navigation_allowed("https://example.com/"));
+        assert!(!navigation_allowed("http://localhost:14200/"));
+        assert!(!navigation_allowed("http://127.0.0.1:1420.evil.example/"));
+    }
 
     #[test]
     fn hotkey_status_keeps_the_last_error() {

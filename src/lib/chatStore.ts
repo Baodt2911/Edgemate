@@ -1,14 +1,16 @@
 import type { ToolKind } from "./activity";
 
+export type ErrorCode = "not_found" | "auth_required" | "start_timeout" | "start_failed" | "crashed" | "request_failed" | "busy";
+
 export type AgentEvent =
   | { type: "text_delta"; conv_id: string; text: string }
   | { type: "tool"; conv_id: string; kind: ToolKind; title: string }
   | { type: "turn_end"; conv_id: string; stop_reason: string }
-  | { type: "error"; conv_id: string; message: string; hint?: string | null }
+  | { type: "error"; conv_id: string; code: ErrorCode; hint?: string | null }
   | { type: "notice"; conv_id: string; code: string };
 
 export interface Msg {
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "notice";
   text: string;
   tools: { kind: ToolKind; title: string }[];
 }
@@ -17,8 +19,11 @@ export interface ChatState {
   convId: string;
   messages: Msg[];
   running: boolean;
-  error?: { message: string; hint?: string | null };
-  notice?: string;
+  error?: { code: ErrorCode; hint?: string | null };
+}
+
+export function createChat(convId: string): ChatState {
+  return { convId, messages: [], running: false };
 }
 
 /** The agent starts in the folder chosen before the first message; later changes would be ignored. */
@@ -26,8 +31,9 @@ export function canChangeFolder(s: ChatState): boolean {
   return s.messages.length === 0;
 }
 
-export function createChat(convId: string): ChatState {
-  return { convId, messages: [], running: false };
+/** Leaving a running turn would leave it with no Stop control (plan 1 has one visible chat). */
+export function canStartNewChat(s: ChatState): boolean {
+  return !s.running;
 }
 
 /** Add the user's message and an empty assistant message that events will fill. */
@@ -57,8 +63,13 @@ export function applyEvent(s: ChatState, ev: AgentEvent): ChatState {
     case "turn_end":
       return { ...s, running: false };
     case "error":
-      return { ...s, running: false, error: { message: ev.message, hint: ev.hint } };
-    case "notice":
-      return { ...s, notice: ev.code };
+      return { ...s, running: false, error: { code: ev.code, hint: ev.hint } };
+    case "notice": {
+      // Insert just before the in-progress assistant message of this turn.
+      const msgs = s.messages.slice();
+      const at = msgs.length > 0 && msgs[msgs.length - 1].role === "assistant" ? msgs.length - 1 : msgs.length;
+      msgs.splice(at, 0, { role: "notice", text: ev.code, tools: [] });
+      return { ...s, messages: msgs };
+    }
   }
 }

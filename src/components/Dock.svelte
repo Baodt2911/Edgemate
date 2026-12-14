@@ -2,9 +2,9 @@
   import { onMount } from "svelte";
   import Message from "./Message.svelte";
   import Composer from "./Composer.svelte";
-  import { detectLanguage, t, type Lang } from "$lib/i18n";
+  import { detectLanguage, t, type Lang, type MsgKey } from "$lib/i18n";
   import { summarizeActivity } from "$lib/activity";
-  import { applyEvent, canChangeFolder, createChat, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
+  import { applyEvent, canChangeFolder, canStartNewChat, createChat, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
   import { createFrameBatcher } from "$lib/markdown";
   import * as api from "$lib/api";
 
@@ -13,11 +13,13 @@
   let bg = $state<string | null>(null);
   let toast = $state<string | null>(null);
   let menuOpen = $state(false);
+  let hotkeyWarn = $state<string | null>(null);
   let folder = $state<string | null>(null);
   let chat = $state<ChatState>(createChat(crypto.randomUUID()));
   let composer: Composer;
   let chatEl: HTMLDivElement;
 
+  // Plan 1 runs only agy; other agents arrive with plan 2.
   const agentName = "Antigravity";
   const folderLabel = $derived(folder ? folder.split("/").filter(Boolean).pop() ?? folder : t("folderDefault", lang));
 
@@ -41,11 +43,12 @@
   onMount(() => {
     const un: Promise<() => void>[] = [];
     api.getConfig().then((c) => { cfg = c; if (c.language !== "system") lang = c.language; }).catch(() => {});
-    api.hotkeyError().then((m) => m && showToast(t("hotkeyError", lang, { message: m }))).catch(() => {});
+    // Kept until dismissed: the dock may first be opened from the tray long after startup.
+    api.hotkeyError().then((m) => { if (m) hotkeyWarn = m; }).catch(() => {});
     un.push(api.onDockShown(() => { refreshGlass(); composer?.focus(); }));
     un.push(api.onAgentEvent(enqueue));
     un.push(api.onOpenSettings(() => openSettings()));
-    un.push(api.onHotkeyError((m) => showToast(t("hotkeyError", lang, { message: m }))));
+    un.push(api.onHotkeyError((m) => (hotkeyWarn = m)));
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (menuOpen) { menuOpen = false; return; }
@@ -56,25 +59,33 @@
     return () => { clearInterval(glassTimer); window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
   });
 
-  function newChat() { chat = createChat(crypto.randomUUID()); composer?.focus(); }
+  function newChat() {
+    if (!canStartNewChat(chat)) { showToast(t("newChatBlocked", lang), 3000); return; }
+    chat = createChat(crypto.randomUUID());
+    folder = null;
+    composer?.focus();
+  }
   function send(text: string) {
     chat = userMessage(chat, text);
-    api.sendPrompt(chat.convId, cfg?.default_agent ?? "agy", text, folder).catch((err) => enqueue({ type: "error", conv_id: chat.convId, message: String(err) }));
+    const convId = chat.convId;
+    api.sendPrompt(convId, "agy", text, folder).catch(() => enqueue({ type: "error", conv_id: convId, code: "start_failed" }));
   }
   function stop() { api.cancelPrompt(chat.convId); }
   async function chooseFolder() {
     if (!canChangeFolder(chat)) return;
     const f = await api.pickFolder().catch(() => null);
-    if (f) folder = f;
+    if (f && canChangeFolder(chat)) folder = f;
   }
   function openSettings() { menuOpen = false; showToast(t("settingsSoon", lang, { hotkey: cfg?.hotkey_toggle ?? "Super+A" })); }
-  function copyHint(h: string) { navigator.clipboard?.writeText(h); showToast(t("copied", lang), 1200); }
+  async function copyHint(h: string) {
+    try { await navigator.clipboard.writeText(h); showToast(t("copied", lang), 1200); } catch { showToast(t("copyFailed", lang), 2000); }
+  }
 </script>
 
 <div class="dock" style={bg ? `background-image:url(${bg})` : ""}>
   <div class="head">
     <div class="ctitle">{chat.messages[0]?.text.slice(0, 42) ?? t("newChat", lang)}</div>
-    <button class="ib" type="button" title={t("newChat", lang)} aria-label={t("newChat", lang)} onclick={newChat}>
+    <button class="ib" type="button" title={canStartNewChat(chat) ? t("newChat", lang) : t("newChatBlocked", lang)} aria-label={t("newChat", lang)} disabled={!canStartNewChat(chat)} onclick={newChat}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
     </button>
     <div class="menuwrap">
@@ -90,7 +101,12 @@
       {/if}
     </div>
   </div>
-  {#if toast}<div class="toast">{toast}</div>{/if}
+  {#if hotkeyWarn}
+    <div class="toast persist">
+      <span>{t("hotkeyError", lang, { message: hotkeyWarn })}</span>
+      <button type="button" class="ib sm" aria-label={t("dismiss", lang)} onclick={() => (hotkeyWarn = null)}>✕</button>
+    </div>
+  {:else if toast}<div class="toast">{toast}</div>{/if}
   <div class="chat" bind:this={chatEl}>
     {#if chat.messages.length === 0}
       <div class="empty">{t("newChatWith", lang, { agent: agentName })}</div>
@@ -98,16 +114,12 @@
     {#each chat.messages as m, i (i)}
       <Message role={m.role} text={m.text} {agentName} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} />
     {/each}
-    {#if chat.notice === "context_lost"}
-      <div class="notice">{t("contextLost", lang)}</div>
-    {/if}
     {#if chat.error}
       <div class="err">
-        <div>{t("errorTitle", lang)}: {chat.error.message}</div>
+        <div>{t(`err_${chat.error.code}` as MsgKey, lang)}</div>
         {#if chat.error.hint}
           <div style="margin-top:6px">{t("runThis", lang)}</div>
-          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-          <code title={t("copy", lang)} onclick={() => copyHint(chat.error!.hint!)}>{chat.error.hint}</code>
+          <button type="button" class="hintcmd" title={t("copy", lang)} onclick={() => copyHint(chat.error!.hint!)}><code>{chat.error.hint}</code></button>
         {/if}
       </div>
     {/if}

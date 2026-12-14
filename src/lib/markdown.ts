@@ -12,11 +12,18 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
-/** Markdown → sanitized HTML; every <pre> gets a wrapper with a Copy button (data-copy). */
+const ALLOWED_TAGS = ["p", "br", "strong", "b", "em", "i", "del", "code", "pre", "blockquote", "ul", "ol", "li", "a", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "table", "thead", "tbody", "tr", "th", "td"];
+
+/** Markdown → sanitized HTML: text formatting only. No images, forms, styles, classes or data
+ * attributes; links limited to http(s)/mailto. Copy buttons are added by the UI as real DOM nodes. */
 export function renderMarkdown(src: string): string {
   const raw = marked.parse(src, { async: false }) as string;
-  const clean = DOMPurify.sanitize(raw);
-  return clean.replace(/<pre>/g, '<div class="code"><button class="copy" data-copy type="button">Copy</button><pre>').replace(/<\/pre>/g, "</pre></div>");
+  return DOMPurify.sanitize(raw, {
+    ALLOWED_TAGS,
+    ALLOWED_ATTR: ["href", "title"],
+    ALLOW_DATA_ATTR: false,
+    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:)/i,
+  });
 }
 
 /** Queue items and hand them to `apply` together, at most once per animation frame. */

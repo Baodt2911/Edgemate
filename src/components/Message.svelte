@@ -4,30 +4,53 @@
   import { t, type Lang } from "$lib/i18n";
 
   let { role, text, agentName = "", activity = { commands: 0, files: 0 }, running = false, lang }: {
-    role: "user" | "assistant"; text: string; agentName?: string; activity?: ActivitySummary; running?: boolean; lang: Lang;
+    role: "user" | "assistant" | "notice"; text: string; agentName?: string; activity?: ActivitySummary; running?: boolean; lang: Lang;
   } = $props();
 
   const html = $derived(role === "assistant" ? renderMarkdown(text) : "");
   const act = $derived(activityLabel(activity, lang));
 
-  function onClick(e: MouseEvent) {
-    const b = (e.target as HTMLElement).closest("[data-copy]") as HTMLButtonElement | null;
-    if (!b) return;
-    const code = b.parentElement?.querySelector("pre")?.textContent ?? "";
-    navigator.clipboard?.writeText(code);
-    b.textContent = t("copied", lang);
-    setTimeout(() => (b.textContent = t("copy", lang)), 1200);
+  async function copy(btn: HTMLButtonElement, code: string) {
+    try {
+      if (!navigator.clipboard) throw new Error("no clipboard");
+      await navigator.clipboard.writeText(code);
+      btn.textContent = t("copied", lang);
+    } catch {
+      btn.textContent = t("copyFailed", lang);
+    }
+    setTimeout(() => (btn.textContent = t("copy", lang)), 1500);
+  }
+
+  /** Add trusted Copy buttons to code blocks after each render (never parsed from markdown). */
+  function codeButtons(node: HTMLElement, _html: string) {
+    const apply = () => {
+      for (const pre of node.querySelectorAll("pre")) {
+        if (pre.parentElement?.classList.contains("code")) continue;
+        const wrap = document.createElement("div");
+        wrap.className = "code";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "copy";
+        btn.textContent = t("copy", lang);
+        btn.addEventListener("click", () => copy(btn, pre.textContent ?? ""));
+        pre.replaceWith(wrap);
+        wrap.append(btn, pre);
+      }
+    };
+    apply();
+    return { update: apply };
   }
 </script>
 
 {#if role === "user"}
   <div class="msg me">{text}</div>
+{:else if role === "notice"}
+  <div class="notice">{t("contextLost", lang)}</div>
 {:else}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="msg ai" onclick={onClick}>
+  <div class="msg ai">
     <div class="who">{agentName}</div>
-    {#if text}<div class="md">{@html html}</div>{/if}
-    {#if act}<div class="act">▸ {act}</div>{/if}
+    {#if text}<div class="md" use:codeButtons={html}>{@html html}</div>{/if}
+    {#if act}<div class="act">{act}</div>{/if}
     {#if running && !text}<div class="typing">{t("replying", lang)}</div>{/if}
   </div>
 {/if}

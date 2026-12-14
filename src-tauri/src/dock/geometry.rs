@@ -21,6 +21,17 @@ pub fn dock_rect(workarea: Rect, monitor: Rect, dock_w: u32) -> Rect {
     }
 }
 
+/// Pick the current desktop's tuple from _NET_WORKAREA (4 values per desktop); desktop 0 if the
+/// current one is unknown or out of range.
+pub fn workarea_for(values: &[u32], current_desktop: Option<u32>) -> Option<Rect> {
+    let n = values.len() / 4;
+    if n == 0 {
+        return None;
+    }
+    let i = current_desktop.map(|d| d as usize).filter(|&d| d < n).unwrap_or(0) * 4;
+    Some(Rect { x: values[i] as i32, y: values[i + 1] as i32, w: values[i + 2], h: values[i + 3] })
+}
+
 /// _NET_WM_STRUT_PARTIAL for a right-edge dock on `monitor` (screen width `screen_w`).
 /// None when the monitor is not at the screen's right edge: a right strut is measured from
 /// the root window edge and would also reserve the monitors in between, so the dock floats instead.
@@ -51,6 +62,15 @@ mod tests {
     fn no_strut_when_primary_is_left_of_another_monitor() {
         let m = Rect { x: 0, y: 0, w: 1920, h: 1080 };
         assert_eq!(strut_partial(m, 3840, 420), None);
+    }
+
+    #[test]
+    fn workarea_uses_the_current_desktop() {
+        let v = [0, 0, 1920, 1040, 0, 30, 1920, 1010];
+        assert_eq!(workarea_for(&v, Some(1)), Some(Rect { x: 0, y: 30, w: 1920, h: 1010 }));
+        assert_eq!(workarea_for(&v, None), Some(Rect { x: 0, y: 0, w: 1920, h: 1040 }));
+        assert_eq!(workarea_for(&v, Some(5)), Some(Rect { x: 0, y: 0, w: 1920, h: 1040 }));
+        assert_eq!(workarea_for(&[], Some(0)), None);
     }
 
     #[test]

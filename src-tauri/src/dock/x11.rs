@@ -18,24 +18,27 @@ pub fn xid(win: &impl raw_window_handle::HasWindowHandle) -> Option<u32> {
     }
 }
 
-/// Screen size and current work area (first desktop) from the root window.
-pub fn screen_and_workarea() -> Option<((u32, u32), Rect)> {
+/// Root window size (always known when X11 is reachable).
+pub fn screen_size() -> Option<(u32, u32)> {
     let (conn, screen_num) = x11rb::connect(None).ok()?;
-    let screen = &conn.setup().roots[screen_num];
-    let size = (screen.width_in_pixels as u32, screen.height_in_pixels as u32);
+    let s = &conn.setup().roots[screen_num];
+    Some((s.width_in_pixels as u32, s.height_in_pixels as u32))
+}
+
+/// Work area of the current desktop, or None when the WM does not publish one.
+pub fn workarea() -> Option<Rect> {
+    let (conn, screen_num) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots[screen_num].root;
+    let cur_atom = atom(&conn, "_NET_CURRENT_DESKTOP")?;
+    let current = conn
+        .get_property(false, root, cur_atom, AtomEnum::CARDINAL, 0, 1)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .and_then(|r| r.value32().and_then(|mut v| v.next()));
     let wa_atom = atom(&conn, "_NET_WORKAREA")?;
-    let reply = conn
-        .get_property(false, screen.root, wa_atom, AtomEnum::CARDINAL, 0, 4)
-        .ok()?
-        .reply()
-        .ok()?;
+    let reply = conn.get_property(false, root, wa_atom, AtomEnum::CARDINAL, 0, 4 * 64).ok()?.reply().ok()?;
     let v: Vec<u32> = reply.value32()?.collect();
-    let wa = if v.len() >= 4 {
-        Rect { x: v[0] as i32, y: v[1] as i32, w: v[2], h: v[3] }
-    } else {
-        Rect { x: 0, y: 0, w: size.0, h: size.1 }
-    };
-    Some((size, wa))
+    super::geometry::workarea_for(&v, current)
 }
 
 /// Set (or clear, with zeros) the strut on a window.
