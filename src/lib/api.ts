@@ -177,3 +177,12 @@ export const login = (agent: AgentKind) => invoke<void>("login", { agent });
 export const cancelLogin = (agent: AgentKind) => invoke<void>("cancel_login", { agent });
 /** Errors: busy, not_found, failed. */
 export const logout = (agent: AgentKind) => invoke<void>("logout", { agent });
+
+// ---- dock width (plan 4)
+export interface DockBounds { min_width: number; max_width: number }
+/** Limits for the dock width on the primary monitor, in logical px. */
+export const dockBounds = () => invoke<DockBounds>("dock_bounds");
+/** Logical px; the answer is the width Rust used (clamped). `commit`: false while dragging (only the window follows), true saves it. */
+export const setDockWidth = (width: number, commit: boolean) => invoke<number>("set_dock_width", { width: Math.round(width), commit });
+/** A committed width is in place (the glass must be cut again). */
+export const onDockResized = (f: () => void): Promise<UnlistenFn> => listen("dock-resized", () => f());

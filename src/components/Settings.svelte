@@ -21,6 +21,7 @@
   // What the controls show: the stored value, until the user changes it (then Rust's answer or the old value again).
   let autostart = $derived(cfg.autostart);
   let glass = $derived(cfg.glass_opacity);
+  let dockWidth = $derived(cfg.dock_width);
   const failed = (key: MsgKey) => ontoast(t(key, lang));
 
   /** Save part of the page's settings; the returned config is what the page then shows. */
@@ -104,6 +105,13 @@
           onchange={(e) => { glass = clampGlass(e.currentTarget.valueAsNumber); patch({ glass_opacity: glass }); }} />
         {#if !glassAvailable}<small class="snote">{t("glassNone", lang)}</small>{/if}
       </div>
+      {#if bounds}
+        <div class="srow col"><span>{t("setWidth", lang)}<em class="sval dwval">{dockWidth} px</em></span>
+          <input type="range" class="dwidth" min={bounds.min_width} max={bounds.max_width} step="1" value={dockWidth}
+            oninput={(e) => { dockWidth = e.currentTarget.valueAsNumber; api.setDockWidth(dockWidth, false).catch(() => {}); }}
+            onchange={(e) => { dockWidth = e.currentTarget.valueAsNumber; api.setDockWidth(dockWidth, true).then((w) => (dockWidth = w), () => { dockWidth = cfg.dock_width; failed("err_send"); }); }} />
+        </div>
+      {/if}
       <label class="srow"><span>{t("setShowQuota", lang)}</span>
         <input type="checkbox" class="showquota" checked={cfg.show_quota} onchange={(e) => patch({ show_quota: e.currentTarget.checked })} />
       </label>

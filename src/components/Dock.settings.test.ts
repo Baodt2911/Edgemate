@@ -4,6 +4,7 @@ import catalogs from "./fixtures/catalogs.json";
 
 // The dock with quota warnings, switching agent in the chat, and sign-in prompts, against a fake Rust side.
 const handlers: Record<string, (p: unknown) => void> = {};
+const hiddenListeners: ((p: unknown) => void)[] = [];
 let config: Record<string, unknown>;
 const NOW = Math.floor(Date.now() / 1000);
 const win = (o: Record<string, unknown> = {}) => ({ id: "w", kind: "five_hour", window_mins: 300, bucket_name: null, used_percent: 94, resets_at: NOW + 4800, status: "ok", expired: false, ...o });
@@ -16,6 +17,8 @@ const fake = {
   switchAgent: vi.fn(),
   switchResult: "ok" as "ok" | "busy",
   hideDock: vi.fn(),
+  glass: vi.fn(),
+  dockWidth: vi.fn(),
   setHotkey: vi.fn(),
   login: vi.fn(),
   cancelLogin: vi.fn(),
@@ -26,6 +29,9 @@ vi.mock("$lib/api", async () => {
     getConfig: () => Promise.resolve(config),
     setConfig: (p: Record<string, unknown>) => { config = { ...config, ...p }; return Promise.resolve(config); },
     onConfigUpdated: listen("config"),
+    dockBounds: () => Promise.resolve({ min_width: 320, max_width: 960 }),
+    setDockWidth: (w: number, c: boolean) => { (globalThis as { __dw?: (w: number, c: boolean) => void }).__dw?.(w, c); return Promise.resolve(w); },
+    onDockResized: listen("resized"),
     chooseDefaultFolder: () => Promise.resolve(null),
     setAutostart: () => Promise.resolve(config),
     setHotkey: (...a: unknown[]) => { fake.setHotkey(...a); return Promise.resolve(config); },
@@ -33,13 +39,14 @@ vi.mock("$lib/api", async () => {
     setAgentChoice: () => Promise.resolve(config),
     hotkeyError: () => Promise.resolve(null),
     dockVisible: () => Promise.resolve(true),
-    glassBackground: () => Promise.resolve(null),
+    glassBackground: () => { fake.glass(); return Promise.resolve(null); },
     focusDock: () => Promise.resolve(),
     hideDock: () => { fake.hideDock(); return Promise.resolve(); },
     agentCatalog: (agent: string) => Promise.resolve(fake.catalogs.find((c) => c.agent === agent)),
     onCatalogUpdated: listen("catalog"),
     onDockShown: listen("shown"),
-    onDockHidden: listen("hidden"),
+    // the dock and the resize handle both listen: every listener hears it
+    onDockHidden: (f: (p: unknown) => void) => { hiddenListeners.push(f); handlers.hidden = (p) => hiddenListeners.forEach((l) => l(p)); return Promise.resolve(() => {}); },
     onWallpaperChanged: listen("wall"),
     onAgentEvent: listen("agent"),
     onOpenSettings: listen("settings"),
@@ -87,6 +94,7 @@ window.matchMedia = ((q: string) => ({ matches: false, media: q, addEventListene
 Element.prototype.animate = (() => ({ cancel() {}, finished: Promise.resolve() })) as unknown as typeof Element.prototype.animate;
 Element.prototype.scrollIntoView = () => {};
 
+(globalThis as { __dw?: unknown }).__dw = (w: number, c: boolean) => fake.dockWidth(w, c);
 const { default: Dock } = await import("./Dock.svelte");
 
 async function settle() {
@@ -98,11 +106,12 @@ let dock: ReturnType<typeof mount> | null = null;
 afterEach(() => { if (dock) unmount(dock); dock = null; document.body.innerHTML = ""; });
 beforeEach(() => {
   for (const k of Object.keys(handlers)) delete handlers[k];
+  hiddenListeners.length = 0;
   fake.quotas = [quota("codex", [win()])];
   fake.providers = [];
   fake.catalogs = catalogs as typeof fake.catalogs;
   fake.switchResult = "ok";
-  fake.sendPrompt.mockClear(); fake.hideDock.mockClear(); fake.setHotkey.mockClear(); fake.switchAgent.mockClear(); fake.login.mockClear(); fake.cancelLogin.mockClear();
+  fake.sendPrompt.mockClear(); fake.hideDock.mockClear(); fake.glass.mockClear(); fake.dockWidth.mockClear(); fake.setHotkey.mockClear(); fake.switchAgent.mockClear(); fake.login.mockClear(); fake.cancelLogin.mockClear();
 });
 
 async function launch(agent = "codex", extra: Record<string, unknown> = {}) {
@@ -249,5 +258,41 @@ describe("in-dock hotkeys", () => {
     handlers.hidden(undefined);
     await settle();
     expect(f().textContent).not.toContain("Press");
+  });
+});
+
+describe("dock width", () => {
+  const handle = () => document.querySelector(".rhandle") as HTMLElement;
+  const ptr = (el: Element, type: string, screenX: number) => {
+    const e = new MouseEvent(type, { bubbles: true, cancelable: true, screenX });
+    Object.defineProperty(e, "pointerId", { value: 1 });
+    el.dispatchEvent(e);
+    flushSync();
+  };
+  it("the_left_edge_handle_previews_then_commits_the_width", async () => {
+    await launch();
+    await settle();
+    expect(handle()).not.toBeNull();
+    handle().setPointerCapture = () => {};
+    ptr(handle(), "pointerdown", 1500);
+    ptr(handle(), "pointermove", 1450);
+    expect(fake.dockWidth).toHaveBeenLastCalledWith(470, false);
+    ptr(handle(), "pointerup", 1450);
+    expect(fake.dockWidth).toHaveBeenLastCalledWith(470, true);
+  });
+  it("dock_resized_refreshes_the_glass", async () => {
+    await launch();
+    await settle();
+    const before = fake.glass.mock.calls.length;
+    handlers.resized(undefined);
+    await settle();
+    expect(fake.glass.mock.calls.length).toBe(before + 1);
+  });
+  it("settings_slider_gets_the_bounds_from_rust", async () => {
+    await launch();
+    handlers.settings(undefined);
+    await settle();
+    const s = document.querySelector("input.dwidth") as HTMLInputElement;
+    expect([s.min, s.max]).toEqual(["320", "960"]);
   });
 });

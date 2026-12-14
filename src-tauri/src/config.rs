@@ -93,10 +93,23 @@ pub fn apply_patch(current: &AppConfig, p: ConfigPatch) -> AppConfig {
     c
 }
 
-/// Clamp a dock width to [320, 50% of the monitor width].
-pub fn clamp_width(w: u32, monitor_w: u32) -> u32 {
-    let max = (monitor_w / 2).max(WIDTH_MIN);
-    w.clamp(WIDTH_MIN, max)
+/// What the user may choose for the dock width, in logical px.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DockBounds {
+    pub min_width: u32,
+    pub max_width: u32,
+}
+
+/// Width limits for a screen `screen_logical_w` logical px wide: at least 320, at most half of it.
+pub fn dock_bounds_for(screen_logical_w: u32) -> DockBounds {
+    DockBounds { min_width: WIDTH_MIN, max_width: (screen_logical_w / 2).max(WIDTH_MIN) }
+}
+
+/// Clamp a dock width to the limits for the screen. Both are logical px (divide a monitor's
+/// physical width by its scale first).
+pub fn clamp_width(w: u32, screen_logical_w: u32) -> u32 {
+    let b = dock_bounds_for(screen_logical_w);
+    w.clamp(b.min_width, b.max_width)
 }
 
 /// Load config; a missing or unreadable file gives the defaults.
@@ -252,6 +265,25 @@ mod tests {
         assert_eq!(clamp_width(200, 1920), 320);
         assert_eq!(clamp_width(2000, 1920), 960);
         assert_eq!(clamp_width(500, 1920), 500);
+    }
+
+    #[test]
+    fn dock_bounds_for_1920_is_320_to_960() {
+        assert_eq!(dock_bounds_for(1920), DockBounds { min_width: 320, max_width: 960 });
+    }
+
+    #[test]
+    fn dock_bounds_for_tiny_screen_never_below_min() {
+        assert_eq!(dock_bounds_for(500), DockBounds { min_width: 320, max_width: 320 });
+        assert_eq!(dock_bounds_for(0), DockBounds { min_width: 320, max_width: 320 });
+    }
+
+    #[test]
+    fn clamp_width_is_logical_on_hidpi() {
+        // A 3840 px monitor at scale 2 is 1920 logical px: the limit is 960 logical, not 1920.
+        let screen_logical = (3840.0_f64 / 2.0).round() as u32;
+        assert_eq!(clamp_width(2000, screen_logical), 960);
+        assert_eq!(clamp_width(100, screen_logical), 320);
     }
 
     #[test]

@@ -21,6 +21,23 @@ pub fn dock_rect(workarea: Rect, monitor: Rect, dock_w: u32) -> Rect {
     }
 }
 
+/// One change to the window. Position and size are set separately, so the order matters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Move { x: i32, y: i32 },
+    Resize { w: u32, h: u32 },
+}
+
+/// How to give the dock another width while its right edge stays where it is: widening moves
+/// left first and then grows, narrowing shrinks first and then moves right, so no step ever
+/// reaches past the right edge (off the screen).
+pub fn resize_steps(old: Rect, new_w: u32) -> [Step; 2] {
+    let right = old.x + old.w as i32;
+    let mv = Step::Move { x: right - new_w as i32, y: old.y };
+    let rs = Step::Resize { w: new_w, h: old.h };
+    if new_w >= old.w { [mv, rs] } else { [rs, mv] }
+}
+
 /// Pick the current desktop's tuple from _NET_WORKAREA (4 values per desktop); desktop 0 if the
 /// current one is unknown or out of range.
 pub fn workarea_for(values: &[u32], current_desktop: Option<u32>) -> Option<Rect> {
@@ -78,5 +95,39 @@ mod tests {
         let wa = Rect { x: 0, y: 0, w: 1920, h: 1044 };
         let m = Rect { x: 0, y: 0, w: 1920, h: 1080 };
         assert_eq!(dock_rect(wa, m, 420), Rect { x: 1500, y: 0, w: 420, h: 1044 });
+    }
+
+    /// Apply the steps one by one; no state may reach past the final right edge (off the screen).
+    fn run(old: Rect, steps: [Step; 2]) -> Vec<Rect> {
+        let mut r = old;
+        let mut seen = vec![];
+        for s in steps {
+            match s {
+                Step::Move { x, y } => { r.x = x; r.y = y; }
+                Step::Resize { w, h } => { r.w = w; r.h = h; }
+            }
+            seen.push(r);
+        }
+        seen
+    }
+
+    #[test]
+    fn resize_order_never_moves_right_edge() {
+        let old = Rect { x: 1500, y: 0, w: 420, h: 1044 };
+        let right = 1920;
+        // Widening: move left first, then grow; narrowing: shrink first, then move right.
+        let wide = resize_steps(old, 500);
+        assert_eq!(wide, [Step::Move { x: 1420, y: 0 }, Step::Resize { w: 500, h: 1044 }]);
+        let narrow = resize_steps(old, 400);
+        assert_eq!(narrow, [Step::Resize { w: 400, h: 1044 }, Step::Move { x: 1520, y: 0 }]);
+        for (steps, w) in [(wide, 500), (narrow, 400)] {
+            let seen = run(old, steps);
+            assert!(seen.iter().all(|r| r.x + r.w as i32 <= right), "an intermediate state reached past the edge: {seen:?}");
+            let last = seen[1];
+            assert_eq!((last.x + last.w as i32, last.w), (right, w));
+        }
+        // Same width: nothing changes whatever the order.
+        let same = run(old, resize_steps(old, 420));
+        assert_eq!(same[1], old);
     }
 }

@@ -138,6 +138,7 @@ const MESSAGES = {
   signOutAsk: { vi: "Đăng xuất {agent}? Các chat {agent} đang chạy sẽ dừng.", en: "Sign out of {agent}? Running {agent} chats will stop." },
   signOutFailed: { vi: "Không đăng xuất được", en: "Could not sign out" },
   versionLabel: { vi: "phiên bản {v}", en: "version {v}" },
+  setWidth: { vi: "Độ rộng dock", en: "Dock width" },
   tabShortcuts: { vi: "Phím tắt", en: "Shortcuts" },
   hkRecording: { vi: "Nhấn tổ hợp phím…", en: "Press the keys…" },
   hkDefault: { vi: "Mặc định", en: "Default" },

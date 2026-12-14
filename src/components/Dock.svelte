@@ -14,6 +14,7 @@
   import { whenSubscribed } from "$lib/ready";
   import Picker from "./Picker.svelte";
   import Settings from "./Settings.svelte";
+  import ResizeHandle from "./ResizeHandle.svelte";
   import { handleEscape } from "$lib/escChain";
   import { matchesEvent } from "$lib/hotkeys";
   import ContextRing from "./ContextRing.svelte";
@@ -40,6 +41,8 @@
   const catKey = (a: api.AgentKind, dir: string | null) => a + "|" + (dir ?? "");
   let pickerOpen = $state(false);
   let settingsOpen = $state(false);
+  /** Width limits of the primary monitor (logical px); null until Rust answers. */
+  let bounds = $state<api.DockBounds | null>(null);
   /** A shortcut is being recorded in the settings (in-dock hotkeys pause). */
   let recording = $state(false);
   /** Bumped when the dock hides: a recording in progress is cancelled. */
@@ -241,7 +244,8 @@
       (el as HTMLElement).animate([from, to], { duration: 260, easing: "cubic-bezier(.2,.8,.2,1)", fill: "backwards" });
     }
   }
-  const onShown = () => { nowSec = Math.floor(Date.now() / 1000); slideIn(); away = false; glass.refresh(); composer?.focus(); };
+  const loadBounds = () => api.dockBounds().then((b) => (bounds = b)).catch(() => {});
+  const onShown = () => { loadBounds(); nowSec = Math.floor(Date.now() / 1000); slideIn(); away = false; glass.refresh(); composer?.focus(); };
 
   onMount(() => {
     unsavedId = chat.convId; // the chat shown at start is the unsent new one
@@ -249,6 +253,8 @@
     // The default agent decides the start; the last one used only matters inside a running session.
     api.getConfig().then((c) => { applyCfg(c); agent = c.default_agent ?? c.last_agent ?? "agy"; }).catch(() => {});
     un.push(api.onConfigUpdated(applyCfg));
+    un.push(api.onDockResized(() => glass.refresh()));
+    loadBounds();
     // Kept until dismissed: the dock may first be opened from the tray long after startup.
     api.hotkeyError().then((m) => { if (m) hotkeyWarn = m; }).catch(() => {});
     un.push(api.onDockShown(onShown));
@@ -786,6 +792,9 @@
 </script>
 
 <div class="dock" class:away bind:this={dockEl} style={(bg ? `background-image:url(${bg});` : "") + `--ov:${overlayAlpha(cfg?.glass_opacity ?? 100).toFixed(3)}`}>
+  {#if bounds}
+    <ResizeHandle {lang} {bounds} width={cfg?.dock_width ?? 420} onpreview={(w) => { api.setDockWidth(w, false).catch(() => {}); }} oncommit={(w) => { api.setDockWidth(w, true).catch(() => showToast(t("err_send", lang), 3000)); }} />
+  {/if}
   <div class="head">
     <button class="ib" type="button" title={t("history", lang)} aria-label={t("history", lang)} aria-expanded={historyOpen} onclick={toggleHistory}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
@@ -871,7 +880,7 @@
     <History {lang} items={convs} current={chat.convId} query={histQuery} onquery={searchList} onopen={openConv} ondelete={removeConv} ondeleteall={removeAll} onmore={moreList} />
   {/if}
   {#if settingsOpen && cfg}
-    <Settings {lang} {cfg} {providers} bounds={null} glassAvailable={bg !== null} bind:confirming={logoutAsk} resetTick={hideTick} onrecording={(on) => (recording = on)} onclose={() => (settingsOpen = false)} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} />
+    <Settings {lang} {cfg} {providers} {bounds} glassAvailable={bg !== null} bind:confirming={logoutAsk} resetTick={hideTick} onrecording={(on) => (recording = on)} onclose={() => (settingsOpen = false)} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} />
   {/if}
   <Lightbox url={lightbox?.url ?? null} label={lightbox?.label ?? ""} {lang} onclose={() => (lightbox = null)} />
 </div>

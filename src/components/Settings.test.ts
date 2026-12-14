@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   setAutostart: vi.fn(),
   refreshProvider: vi.fn(),
   logout: vi.fn(),
+  setDockWidth: vi.fn(),
 }));
 vi.mock("$lib/api", () => api);
 const { default: Settings } = await import("./Settings.svelte");
@@ -113,6 +114,31 @@ describe("Settings general tab", () => {
     render();
     q("button.sback").click();
     expect(props.onclose).toHaveBeenCalled();
+  });
+});
+
+describe("Settings width slider", () => {
+  it("width_slider_previews_on_input_and_commits_on_change", async () => {
+    api.setDockWidth.mockImplementation(async (w: number) => w);
+    render();
+    const s = q<HTMLInputElement>("input.dwidth");
+    expect([s.min, s.max, s.value]).toEqual(["320", "960", "420"]);
+    s.value = "500";
+    s.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect(api.setDockWidth).toHaveBeenLastCalledWith(500, false);
+    expect(q(".dwval").textContent).toBe("500 px");
+    s.dispatchEvent(new Event("change", { bubbles: true }));
+    await flush();
+    expect(api.setDockWidth).toHaveBeenLastCalledWith(500, true);
+  });
+  it("width_row_is_absent_without_bounds", () => {
+    render({ bounds: null });
+    expect(document.body.querySelector("input.dwidth")).toBeNull();
+  });
+  it("width_slider_follows_the_stored_width", () => {
+    render({ cfg: cfg({ dock_width: 640 }) });
+    expect(q<HTMLInputElement>("input.dwidth").value).toBe("640");
   });
 });
 
