@@ -3,7 +3,90 @@
 use edgemate_lib::agent::catalog::{fetch, CatalogStatus};
 use edgemate_lib::agent::launch::default_spec;
 use edgemate_lib::config::AgentKind;
+use edgemate_lib::agent::manager::SessionManager;
+use edgemate_lib::agent::{AgentEvent, Prompt};
 use std::time::Duration;
+use tokio::sync::mpsc;
+
+/// A cheap model and low effort per agent (all three CLIs report these on the dev machine).
+fn cheap(kind: AgentKind) -> (&'static str, &'static str) {
+    match kind {
+        AgentKind::Agy => ("gemini-4-neon", "low"),
+        AgentKind::Codex => ("gpt-5.6-luna", "low"),
+        AgentKind::Claude => ("haiku", "low"),
+    }
+}
+
+async fn turn(m: &SessionManager, conv: &str, kind: AgentKind, p: Prompt) -> Vec<AgentEvent> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    m.reserve(conv).unwrap();
+    m.run_reserved(conv, kind, std::env::temp_dir(), p, tx).await;
+    let mut v = vec![];
+    while let Ok(e) = rx.try_recv() {
+        v.push(e);
+    }
+    v
+}
+
+fn text(evs: &[AgentEvent]) -> String {
+    evs.iter().filter_map(|e| if let AgentEvent::TextDelta { text, .. } = e { Some(text.as_str()) } else { None }).collect()
+}
+
+/// One short answer, an image question, a model/effort change, then Stop — per agent. Uses quota.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_turns() {
+    let img = std::env::temp_dir().join("edgemate-live-red.png");
+    image::RgbImage::from_pixel(64, 64, image::Rgb([220, 20, 20])).save(&img).unwrap();
+    for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::Agy] {
+        let m = SessionManager::new(default_spec);
+        let conv = format!("live-{kind:?}");
+        let (model, effort) = cheap(kind);
+        let p = Prompt { text: "Reply with the single word ok".into(), model: Some(model.into()), effort: Some(effort.into()), ..Default::default() };
+        let evs = turn(&m, &conv, kind, p).await;
+        println!("{kind:?} ok-turn: {:?} last={:?}", text(&evs), evs.last());
+        assert!(text(&evs).to_lowercase().contains("ok"), "{kind:?} {evs:?}");
+        assert!(matches!(evs.last(), Some(AgentEvent::TurnEnd { .. })), "{kind:?} {evs:?}");
+
+        let p = Prompt {
+            text: "What colour is [Image #1]? Answer with one word.".into(),
+            images: vec![img.clone()],
+            model: Some(model.into()),
+            effort: Some("medium".into()),
+            ..Default::default()
+        };
+        let evs = turn(&m, &conv, kind, p).await;
+        println!("{kind:?} image-turn: {:?} last={:?}", text(&evs), evs.last());
+        assert!(text(&evs).to_lowercase().contains("red"), "{kind:?} {evs:?}");
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let turn_id = m.reserve(&conv).unwrap();
+        let p = Prompt { text: "Count slowly from 1 to 200, one number per line, no other text.".into(), ..Default::default() };
+        let m = std::sync::Arc::new(m);
+        let run = tokio::spawn({
+            let (m, conv) = (m.clone(), conv.clone());
+            async move { m.run_reserved(&conv, kind, std::env::temp_dir(), p, tx).await }
+        });
+        let mut first = None;
+        while let Some(e) = tokio::time::timeout(Duration::from_secs(90), rx.recv()).await.ok().flatten() {
+            if matches!(e, AgentEvent::TextDelta { .. }) {
+                first = Some(e);
+                break;
+            }
+        }
+        assert!(first.is_some(), "{kind:?}: no text before stop");
+        let t0 = std::time::Instant::now();
+        assert!(m.cancel_turn(&conv, turn_id).await);
+        tokio::time::timeout(Duration::from_secs(10), run).await.expect("stop took too long").unwrap();
+        let mut rest = vec![];
+        while let Ok(e) = rx.try_recv() {
+            rest.push(e);
+        }
+        println!("{kind:?} stop after {:?}: last={:?}", t0.elapsed(), rest.last());
+        assert!(matches!(rest.last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"), "{kind:?} {rest:?}");
+        m.shutdown_all().await;
+    }
+}
 
 #[tokio::test]
 #[ignore]
