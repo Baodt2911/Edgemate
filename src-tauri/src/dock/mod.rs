@@ -11,6 +11,19 @@ use geometry::{dock_rect, strut_partial, Rect};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
+/// Each show/hide takes a new generation; a pending focus retry only acts while its ticket is current.
+#[derive(Default)]
+pub struct FocusGen(std::sync::atomic::AtomicU64);
+impl FocusGen {
+    pub fn next(&self) -> u64 {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+    }
+    pub fn is_current(&self, t: u64) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst) == t
+    }
+}
+pub static FOCUS: FocusGen = FocusGen(std::sync::atomic::AtomicU64::new(0));
+
 /// Last rect the dock was shown at (physical pixels), read by the glass task.
 pub static CURRENT: Mutex<Option<Rect>> = Mutex::new(None);
 
@@ -45,12 +58,13 @@ pub fn show(app: &AppHandle, win: &WebviewWindow) -> Option<Rect> {
     }
     #[cfg(target_os = "linux")]
     if let Some(id) = x11::xid(win) {
-        let _ = x11::set_strut(id, strut_partial(monitor, screen_w, rect.w));
-        // The window maps asynchronously; focus it once it is viewable.
+        let _ = x11::set_strut(id, strut_partial(monitor, screen_w, rect.w).unwrap_or([0; 12]));
+        // The window maps asynchronously; focus it once it is viewable, unless hidden meanwhile.
+        let ticket = FOCUS.next();
         std::thread::spawn(move || {
             for _ in 0..10 {
                 std::thread::sleep(std::time::Duration::from_millis(40));
-                if x11::activate(id).is_some() {
+                if !FOCUS.is_current(ticket) || x11::activate(id).is_some() {
                     break;
                 }
             }
@@ -62,6 +76,7 @@ pub fn show(app: &AppHandle, win: &WebviewWindow) -> Option<Rect> {
 
 /// Release the reserved edge before hiding. Call on the main thread.
 pub fn hide(_app: &AppHandle, win: &WebviewWindow) {
+    FOCUS.next();
     #[cfg(target_os = "linux")]
     if let Some(id) = x11::xid(win) {
         let _ = x11::set_strut(id, [0; 12]);
@@ -84,4 +99,18 @@ pub fn before_show(app: &AppHandle, win: &WebviewWindow) {
 }
 pub fn before_hide(app: &AppHandle, win: &WebviewWindow) {
     hide(app, win);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hide_invalidates_pending_focus() {
+        let g = FocusGen::default();
+        let ticket = g.next();
+        assert!(g.is_current(ticket));
+        g.next(); // a hide or a new show
+        assert!(!g.is_current(ticket));
+    }
 }

@@ -35,6 +35,8 @@ type Sink = Arc<Mutex<Option<mpsc::UnboundedSender<AgentEvent>>>>;
 
 pub struct AcpBackend {
     conv_id: String,
+    /// Set when the connection is being torn down (e.g. Stop timed out), before the task ends.
+    dead: Arc<std::sync::atomic::AtomicBool>,
     tx: mpsc::UnboundedSender<Cmd>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -90,6 +92,11 @@ fn snake(v: impl serde::Serialize) -> String {
 impl AcpBackend {
     /// Spawn the agent, initialize, and open a session in `cwd`.
     pub async fn spawn(cmd: AcpCommand, conv_id: String, cwd: PathBuf) -> anyhow::Result<AcpBackend> {
+        Self::spawn_with_grace(cmd, conv_id, cwd, std::time::Duration::from_secs(5)).await
+    }
+
+    /// Like `spawn`; `cancel_grace` is how long Stop waits for the agent before killing it.
+    pub async fn spawn_with_grace(cmd: AcpCommand, conv_id: String, cwd: PathBuf, cancel_grace: std::time::Duration) -> anyhow::Result<AcpBackend> {
         let program = find_program(&cmd.program).ok_or_else(|| anyhow::anyhow!("{} not found (looked in PATH and ~/.local/bin); install the CLI first", cmd.program))?;
         let config = AcpAgentConfig::new(program).args(cmd.args.clone()).envs(cmd.envs.clone());
         let agent = AcpAgent::new(config);
@@ -99,6 +106,8 @@ impl AcpBackend {
         let ready = Arc::new(Mutex::new(Some(ready_tx)));
         let sink: Sink = Arc::new(Mutex::new(None));
         let cid = conv_id.clone();
+        let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dead_in = dead.clone();
 
         let task = tokio::spawn({
             let ready = ready.clone();
@@ -148,11 +157,30 @@ impl AcpBackend {
                                         let req = PromptRequest::new(sid.clone(), vec![ContentBlock::Text(TextContent::new(text))]);
                                         let fut = conn.send_request(req).block_task();
                                         tokio::pin!(fut);
+                                        let mut deadline: Option<tokio::time::Instant> = None;
                                         let result = loop {
+                                            let wait = async {
+                                                match deadline {
+                                                    Some(d) => tokio::time::sleep_until(d).await,
+                                                    None => std::future::pending::<()>().await,
+                                                }
+                                            };
                                             tokio::select! {
                                                 r = &mut fut => break r,
+                                                _ = wait => {
+                                                    // The agent ignored Stop: end the turn and drop the connection,
+                                                    // which kills the agent process.
+                                                    *sink.lock().unwrap() = None;
+                                                    dead_in.store(true, std::sync::atomic::Ordering::SeqCst);
+                                                    let _ = events.send(AgentEvent::TurnEnd { conv_id: cid.clone(), stop_reason: "cancelled".into() });
+                                                    let _ = done.send(());
+                                                    return Ok(());
+                                                }
                                                 c = rx.recv() => match c {
-                                                    Some(Cmd::Cancel) => { let _ = conn.send_notification(CancelNotification::new(sid.clone())); }
+                                                    Some(Cmd::Cancel) => {
+                                                        let _ = conn.send_notification(CancelNotification::new(sid.clone()));
+                                                        deadline.get_or_insert(tokio::time::Instant::now() + cancel_grace);
+                                                    }
                                                     Some(Cmd::Shutdown) | None => return Ok(()),
                                                     Some(Cmd::Prompt(_, ev2, d2)) => {
                                                         let _ = ev2.send(AgentEvent::Error { conv_id: cid.clone(), message: "busy".into(), hint: None });
@@ -162,11 +190,19 @@ impl AcpBackend {
                                             }
                                         };
                                         *sink.lock().unwrap() = None;
+                                        let failed = result.is_err();
+                                        if failed {
+                                            // The connection broke (agent crashed): end this backend.
+                                            dead_in.store(true, std::sync::atomic::Ordering::SeqCst);
+                                        }
                                         let _ = events.send(match result {
                                             Ok(resp) => AgentEvent::TurnEnd { conv_id: cid.clone(), stop_reason: snake(resp.stop_reason) },
                                             Err(e) => AgentEvent::Error { conv_id: cid.clone(), message: e.to_string(), hint: None },
                                         });
                                         let _ = done.send(());
+                                        if failed {
+                                            return Ok(());
+                                        }
                                     }
                                     Cmd::Cancel => {}
                                     Cmd::Shutdown => break,
@@ -187,7 +223,7 @@ impl AcpBackend {
 
         let mut guard = AbortOnDrop(Some(task));
         match ready_rx.await {
-            Ok(Ok(())) => Ok(AcpBackend { conv_id, tx, task: Mutex::new(guard.0.take()) }),
+            Ok(Ok(())) => Ok(AcpBackend { conv_id, dead, tx, task: Mutex::new(guard.0.take()) }),
             Ok(Err(e)) => Err(e),
             Err(_) => Err(anyhow::anyhow!("agent task ended during start")),
         }
@@ -217,12 +253,16 @@ impl AgentBackend for AcpBackend {
     async fn shutdown(&self) {
         let _ = self.tx.send(Cmd::Shutdown);
         let t = self.task.lock().unwrap().take();
-        if let Some(t) = t {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(3), t).await;
+        if let Some(mut t) = t {
+            if tokio::time::timeout(std::time::Duration::from_secs(3), &mut t).await.is_err() {
+                // Abort so the connection (and the agent process it owns) is dropped.
+                t.abort();
+                let _ = t.await;
+            }
         }
     }
 
     fn is_alive(&self) -> bool {
-        self.task.lock().unwrap().as_ref().is_some_and(|t| !t.is_finished())
+        !self.dead.load(std::sync::atomic::Ordering::SeqCst) && self.task.lock().unwrap().as_ref().is_some_and(|t| !t.is_finished())
     }
 }

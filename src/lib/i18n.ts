@@ -11,6 +11,7 @@ const MESSAGES = {
   folderDefault: { vi: "Thư mục mặc định", en: "Default folder" },
   chooseFolder: { vi: "Thư mục làm việc (tuỳ chọn)", en: "Working folder (optional)" },
   folderLocked: { vi: "Thư mục đã cố định cho hội thoại này. Mở hội thoại mới để đổi.", en: "The folder is fixed for this chat. Start a new chat to change it." },
+  contextLost: { vi: "Agent đã được khởi động lại sau thời gian rảnh và không còn nhớ các tin nhắn trước trong hội thoại này.", en: "The agent was restarted after being idle and no longer remembers earlier messages in this chat." },
   replying: { vi: "Đang trả lời…", en: "Replying…" },
   errorTitle: { vi: "Có lỗi xảy ra", en: "Something went wrong" },
   runThis: { vi: "Chạy lệnh này trong terminal:", en: "Run this in a terminal:" },

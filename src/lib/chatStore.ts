@@ -4,7 +4,8 @@ export type AgentEvent =
   | { type: "text_delta"; conv_id: string; text: string }
   | { type: "tool"; conv_id: string; kind: ToolKind; title: string }
   | { type: "turn_end"; conv_id: string; stop_reason: string }
-  | { type: "error"; conv_id: string; message: string; hint?: string | null };
+  | { type: "error"; conv_id: string; message: string; hint?: string | null }
+  | { type: "notice"; conv_id: string; code: string };
 
 export interface Msg {
   role: "user" | "assistant";
@@ -17,6 +18,7 @@ export interface ChatState {
   messages: Msg[];
   running: boolean;
   error?: { message: string; hint?: string | null };
+  notice?: string;
 }
 
 /** The agent starts in the folder chosen before the first message; later changes would be ignored. */
@@ -56,5 +58,7 @@ export function applyEvent(s: ChatState, ev: AgentEvent): ChatState {
       return { ...s, running: false };
     case "error":
       return { ...s, running: false, error: { message: ev.message, hint: ev.hint } };
+    case "notice":
+      return { ...s, notice: ev.code };
   }
 }

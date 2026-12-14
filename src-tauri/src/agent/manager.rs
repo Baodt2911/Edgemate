@@ -2,7 +2,7 @@
 use super::acp::{AcpBackend, AcpCommand};
 use super::{hint_for_error, spawn_error_event, AgentBackend, AgentEvent};
 use crate::config::AgentKind;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,7 +19,11 @@ pub struct SessionManager {
     sessions: Mutex<HashMap<String, Entry>>,
     /// Conversations whose agent is still starting; sending () cancels the start.
     starting: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    /// Conversations whose idle agent was stopped; the next message warns that context was lost.
+    reaped: Mutex<HashSet<String>>,
+    closing: std::sync::atomic::AtomicBool,
     start_timeout: Duration,
+    cancel_grace: Duration,
 }
 
 /// Command for each agent in plan 1 (only agy speaks ACP here).
@@ -31,7 +35,12 @@ pub fn default_command(agent: AgentKind) -> AcpCommand {
 
 impl SessionManager {
     pub fn new(command_for: fn(AgentKind) -> AcpCommand) -> Self {
-        Self { command_for, sessions: Mutex::new(HashMap::new()), starting: Mutex::new(HashMap::new()), start_timeout: Duration::from_secs(30) }
+        Self { command_for, sessions: Mutex::new(HashMap::new()), starting: Mutex::new(HashMap::new()), reaped: Mutex::new(HashSet::new()), closing: std::sync::atomic::AtomicBool::new(false), start_timeout: Duration::from_secs(30), cancel_grace: Duration::from_secs(5) }
+    }
+
+    pub fn with_cancel_grace(mut self, d: Duration) -> Self {
+        self.cancel_grace = d;
+        self
     }
 
     pub fn with_start_timeout(mut self, d: Duration) -> Self {
@@ -57,14 +66,29 @@ impl SessionManager {
             }
         });
 
-        let existing = self.sessions.lock().await.get(conv_id).map(|e| e.backend.clone());
+        if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = tx.send(AgentEvent::TurnEnd { conv_id: conv_id.into(), stop_reason: "cancelled".into() });
+            return;
+        }
+        // Look up and mark running in one critical section so the reaper cannot take it in between.
+        let existing = {
+            let mut s = self.sessions.lock().await;
+            s.get_mut(conv_id).map(|e| {
+                e.running = true;
+                e.last_used = Instant::now();
+                e.backend.clone()
+            })
+        };
         let backend = match existing {
             Some(b) => b,
             None => {
+                if self.reaped.lock().await.remove(conv_id) {
+                    let _ = tx.send(AgentEvent::Notice { conv_id: conv_id.into(), code: "context_lost".into() });
+                }
                 let (cancel_tx, cancel_rx) = oneshot::channel();
                 self.starting.lock().await.insert(conv_id.to_string(), cancel_tx);
                 let started = tokio::select! {
-                    r = tokio::time::timeout(self.start_timeout, AcpBackend::spawn((self.command_for)(agent), conv_id.to_string(), cwd)) => Some(r),
+                    r = tokio::time::timeout(self.start_timeout, AcpBackend::spawn_with_grace((self.command_for)(agent), conv_id.to_string(), cwd, self.cancel_grace)) => Some(r),
                     _ = cancel_rx => None,
                 };
                 self.starting.lock().await.remove(conv_id);
@@ -84,13 +108,12 @@ impl SessionManager {
                     }
                     Some(Ok(Ok(b))) => {
                         let b: Arc<dyn AgentBackend> = Arc::new(b);
-                        self.sessions.lock().await.insert(conv_id.to_string(), Entry { backend: b.clone(), last_used: Instant::now(), running: false });
+                        self.sessions.lock().await.insert(conv_id.to_string(), Entry { backend: b.clone(), last_used: Instant::now(), running: true });
                         b
                     }
                 }
             }
         };
-        self.mark(conv_id, true).await;
         let _ = backend.prompt(text, inner_tx).await;
         let _ = fwd.await;
         self.mark(conv_id, false).await;
@@ -123,7 +146,8 @@ impl SessionManager {
         let stale: Vec<Arc<dyn AgentBackend>> = {
             let mut s = self.sessions.lock().await;
             let ids: Vec<String> = s.iter().filter(|(_, e)| !e.running && e.last_used.elapsed() >= idle).map(|(k, _)| k.clone()).collect();
-            ids.into_iter().filter_map(|k| s.remove(&k)).map(|e| e.backend).collect()
+            let mut reaped = self.reaped.lock().await;
+            ids.into_iter().filter_map(|k| s.remove(&k).map(|e| { reaped.insert(k); e.backend })).collect()
         };
         for b in stale {
             b.shutdown().await;
@@ -131,6 +155,10 @@ impl SessionManager {
     }
 
     pub async fn shutdown_all(&self) {
+        self.closing.store(true, std::sync::atomic::Ordering::SeqCst);
+        for (_, c) in self.starting.lock().await.drain() {
+            let _ = c.send(());
+        }
         let all: Vec<_> = self.sessions.lock().await.drain().map(|(_, e)| e.backend).collect();
         for b in all {
             b.shutdown().await;

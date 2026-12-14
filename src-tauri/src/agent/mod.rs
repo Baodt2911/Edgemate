@@ -21,6 +21,8 @@ pub enum AgentEvent {
     Tool { conv_id: String, kind: ToolKind, title: String },
     TurnEnd { conv_id: String, stop_reason: String },
     Error { conv_id: String, message: String, hint: Option<String> },
+    /// Informational, e.g. code "context_lost" when an idle agent was restarted.
+    Notice { conv_id: String, code: String },
 }
 
 #[async_trait::async_trait]

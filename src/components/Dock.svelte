@@ -30,7 +30,13 @@
   });
 
   function showToast(msg: string, ms = 6000) { toast = msg; setTimeout(() => (toast = null), ms); }
-  async function refreshGlass() { bg = await api.glassBackground().catch(() => null); }
+  // Refresh the glass on show and every 20 s while open (wallpaper may change); ignore stale results.
+  let glassReq = 0;
+  async function refreshGlass() {
+    const id = ++glassReq;
+    const v = await api.glassBackground().catch(() => null);
+    if (id === glassReq) bg = v;
+  }
 
   onMount(() => {
     const un: Promise<() => void>[] = [];
@@ -46,7 +52,8 @@
       api.hideDock().catch((err) => showToast(String(err)));
     };
     window.addEventListener("keydown", esc);
-    return () => { window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
+    const glassTimer = setInterval(() => { if (document.visibilityState === "visible") refreshGlass(); }, 20000);
+    return () => { clearInterval(glassTimer); window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
   });
 
   function newChat() { chat = createChat(crypto.randomUUID()); composer?.focus(); }
@@ -91,6 +98,9 @@
     {#each chat.messages as m, i (i)}
       <Message role={m.role} text={m.text} {agentName} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} />
     {/each}
+    {#if chat.notice === "context_lost"}
+      <div class="notice">{t("contextLost", lang)}</div>
+    {/if}
     {#if chat.error}
       <div class="err">
         <div>{t("errorTitle", lang)}: {chat.error.message}</div>

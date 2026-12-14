@@ -45,3 +45,9 @@ test("folder can only change before the first message", () => {
   expect(canChangeFolder(s)).toBe(true);
   expect(canChangeFolder(userMessage(s, "hi"))).toBe(false);
 });
+
+test("context lost notice is shown on the conversation", () => {
+  let s = userMessage(createChat("c1"), "again");
+  s = applyEvent(s, { type: "notice", conv_id: "c1", code: "context_lost" });
+  expect(s.notice).toBe("context_lost");
+});

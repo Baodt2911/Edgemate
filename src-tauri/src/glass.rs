@@ -56,6 +56,25 @@ pub fn crop_rect(img_w: u32, img_h: u32, screen_w: u32, screen_h: u32, mode: Fit
     Some(Rect { x: x as i32, y: y as i32, w: ((x1 - x0).round() as u32).max(1), h: ((y1 - y0).round() as u32).max(1) })
 }
 
+/// Local path of a `file://` URI, percent-decoded (spaces, non-ASCII names).
+pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() + 0 && i + 2 <= bytes.len() - 1 {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(PathBuf::from(String::from_utf8(out).ok()?))
+}
+
 fn gsettings(schema: &str, key: &str) -> Option<String> {
     let out = std::process::Command::new("gsettings").args(["get", schema, key]).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -77,7 +96,7 @@ pub fn current_wallpaper() -> Option<(String, FitMode)> {
 /// Crop, resize to the dock size, blur, and cache as JPEG. Any failure → None.
 pub fn build_from(uri: &str, mode: FitMode, dock: Rect, screen: (u32, u32), out_dir: &Path) -> Option<PathBuf> {
     use std::hash::{Hash, Hasher};
-    let path = PathBuf::from(uri.strip_prefix("file://")?);
+    let path = uri_to_path(uri)?;
     let mtime = std::fs::metadata(&path).ok()?.modified().ok()?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (uri, mtime, mode, dock.x, dock.y, dock.w, dock.h, screen).hash(&mut h);
@@ -144,6 +163,12 @@ mod tests {
         assert_eq!(parse_options("'mosaic'"), None);
         assert_eq!(parse_options("'zoom'"), Some(FitMode::Zoom));
         assert_eq!(crop_rect(100, 100, 1920, 1080, FitMode::Wallpaper, Rect { x: 0, y: 0, w: 10, h: 10 }), None);
+    }
+
+    #[test]
+    fn file_uri_is_percent_decoded() {
+        assert_eq!(uri_to_path("file:///home/a/My%20Wall%C3%A9.png"), Some(std::path::PathBuf::from("/home/a/My Wallé.png")));
+        assert_eq!(uri_to_path("https://x/y.png"), None);
     }
 
     #[test]
