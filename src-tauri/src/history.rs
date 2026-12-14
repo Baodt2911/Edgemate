@@ -73,6 +73,8 @@ pub struct Conversation {
     pub running: bool,
     pub choice: ConvChoice,
     pub messages: Vec<StoredMessage>,
+    /// Some of it is not written to the history file yet (shown from memory; lost at a crash).
+    pub unsaved: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,9 +258,11 @@ INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '2');
 
 pub struct History {
     db: Mutex<Connection>,
-    /// Tests: make the answer writes fail, as a full disk would.
+    /// Tests: make the recorder's writes fail, as a full disk would (all of them, or one kind).
     #[cfg(test)]
     fail: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    fail_on: Mutex<Option<&'static str>>,
 }
 
 /// What a send was recorded as, and what the agent has not seen yet (read in the same transaction).
@@ -365,6 +369,8 @@ impl History {
             db: Mutex::new(db),
             #[cfg(test)]
             fail: Default::default(),
+            #[cfg(test)]
+            fail_on: Default::default(),
         };
         h.close_interrupted()?;
         Ok(h)
@@ -427,7 +433,7 @@ impl History {
     }
 
     pub fn append_answer(&self, conv: &str, seq: i64, text: &str) -> R<()> {
-        self.check_fail()?;
+        self.check_fail("text")?;
         self.db.lock().unwrap().execute(
             "UPDATE messages SET text = text || ?3, text_fold = text_fold || ?4 WHERE conv=?1 AND seq=?2",
             params![conv, seq, text, fold(text)],
@@ -441,6 +447,7 @@ impl History {
     }
 
     pub fn add_tool(&self, conv: &str, seq: i64, call_id: &str, kind: ToolKind, title: &str) -> R<()> {
+        self.check_fail("tool")?;
         self.db.lock().unwrap().execute(
             "INSERT INTO tool_calls(conv, seq, call_id, ord, kind, title) VALUES(?1, ?2, ?3, (SELECT COUNT(*) FROM tool_calls WHERE conv=?1), ?4, ?5)
              ON CONFLICT(conv, seq, call_id) DO UPDATE SET kind=excluded.kind, title=excluded.title",
@@ -450,8 +457,11 @@ impl History {
     }
 
     pub fn finish_tool(&self, conv: &str, seq: i64, call_id: &str, output: &str, exit_code: Option<i32>, ok: bool) -> R<()> {
+        self.check_fail("tool_done")?;
+        // A call whose start was never seen is still kept (as "other", with no title).
         self.db.lock().unwrap().execute(
-            "UPDATE tool_calls SET output=?4, exit_code=?5, ok=?6 WHERE conv=?1 AND seq=?2 AND call_id=?3",
+            "INSERT INTO tool_calls(conv, seq, call_id, ord, kind, title, output, exit_code, ok) VALUES(?1, ?2, ?3, (SELECT COUNT(*) FROM tool_calls WHERE conv=?1), 'other', '', ?4, ?5, ?6)
+             ON CONFLICT(conv, seq, call_id) DO UPDATE SET output=excluded.output, exit_code=excluded.exit_code, ok=excluded.ok",
             params![conv, seq, call_id, tail(output, TOOL_OUTPUT_MAX), exit_code, ok],
         )?;
         Ok(())
@@ -468,6 +478,7 @@ impl History {
 
     /// A notice; `turn` (an answer's seq) places it before that answer, as the dock shows it live.
     pub fn add_notice(&self, conv: &str, code: &str, agent: Option<AgentKind>, now: i64, turn: Option<i64>) -> R<i64> {
+        self.check_fail("notice")?;
         let db = self.db.lock().unwrap();
         let seq = Self::next_seq(&db, conv)?;
         db.execute(
@@ -520,11 +531,15 @@ impl History {
             tx.query_row("SELECT native_id, seen FROM sessions WHERE conv=?1 AND agent=?2", params![conv, a], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         let pending = Self::pending_in(&tx, conv, c.agent)?;
         let (question, answer) = Self::insert_send(&tx, conv, folder, c, raw, images, now)?;
-        let seen = session.as_ref().map_or(0, |s| s.1);
         // The gaps owed (oldest first), then what came after the last of them or the last row seen.
-        let last_until = pending.last().map_or(0, |p| p.1.min(question));
-        let tail = (seen.max(last_until - 1), question);
-        let mut ranges: Vec<(i64, i64)> = pending.iter().map(|&(s, u)| (s, u.min(question))).collect();
+        // An agent with no session has seen nothing: it owes the whole chat, whatever gaps are left.
+        let (tail, mut ranges) = match &session {
+            None => ((0, question), vec![]),
+            Some((_, seen)) => {
+                let last_until = pending.last().map_or(0, |p| p.1.min(question));
+                ((*seen.max(&(last_until - 1)), question), pending.iter().map(|&(s, u)| (s, u.min(question))).collect::<Vec<_>>())
+            }
+        };
         ranges.push(tail);
         let mut missed = vec![];
         if had_history {
@@ -572,7 +587,7 @@ impl History {
     /// The end of a turn in one write: the last streamed text, the answer's status, the
     /// conversation no longer running (unless another answer is) and unread unless shown.
     pub fn finish_with_text(&self, conv: &str, seq: i64, text: &str, status: MsgStatus, unread: bool, now: i64) -> R<()> {
-        self.check_fail()?;
+        self.check_fail("finish")?;
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         tx.execute(
@@ -592,9 +607,16 @@ impl History {
         self.fail.store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
-    fn check_fail(&self) -> R<()> {
+    /// Tests: only writes of kind `op` fail from now on (None: back to normal).
+    #[cfg(test)]
+    pub fn fail_only(&self, op: Option<&'static str>) {
+        *self.fail_on.lock().unwrap() = op;
+    }
+
+    #[cfg_attr(not(test), allow(unused_variables))]
+    fn check_fail(&self, op: &str) -> R<()> {
         #[cfg(test)]
-        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) || *self.fail_on.lock().unwrap() == Some(op) {
             return Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(13), Some("disk full (test)".into())));
         }
         Ok(())
@@ -623,18 +645,31 @@ impl History {
     }
 
     /// The agent took the answer row `seq` in session `native`: what it has seen moves up and, for
-    /// a question that carried the handoff, nothing is owed any more (one write).
-    pub fn accept(&self, conv: &str, agent: AgentKind, seq: i64, native: Option<&str>, settles: bool) -> R<()> {
-        self.check_fail()?;
+    /// a question that carried the handoff, nothing is owed any more (one write). Another session
+    /// (a stale id) changes nothing.
+    pub fn accept(&self, conv: &str, agent: AgentKind, seq: i64, native: &str, settles: bool) -> R<()> {
+        self.check_fail("accept")?;
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
-        tx.execute(
-            "UPDATE sessions SET seen=MAX(seen, ?3) WHERE conv=?1 AND agent=?2 AND (?4 IS NULL OR native_id=?4)",
+        let n = tx.execute(
+            "UPDATE sessions SET seen=MAX(seen, ?3) WHERE conv=?1 AND agent=?2 AND native_id=?4",
             params![conv, agent_str(agent), seq, native],
         )?;
-        if settles {
+        if settles && n > 0 {
             tx.execute("DELETE FROM pending_handoff WHERE conv=?1 AND agent=?2", params![conv, agent_str(agent)])?;
         }
+        tx.commit()
+    }
+
+    /// The agent's session was lost: it is forgotten and the agent owes everything before
+    /// `until` (one write).
+    pub fn reset_session(&self, conv: &str, agent: AgentKind, until: i64) -> R<()> {
+        self.check_fail("reset")?;
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM sessions WHERE conv=?1 AND agent=?2", params![conv, agent_str(agent)])?;
+        tx.execute("DELETE FROM pending_handoff WHERE conv=?1 AND agent=?2", params![conv, agent_str(agent)])?;
+        tx.execute("INSERT INTO pending_handoff(conv, agent, since, until) VALUES(?1, ?2, 0, ?3)", params![conv, agent_str(agent), until])?;
         tx.commit()
     }
 
@@ -698,7 +733,7 @@ impl History {
 
     /// Store the agent's native session id; a changed id keeps what the agent has seen.
     pub fn set_session(&self, conv: &str, agent: AgentKind, native_id: &str) -> R<()> {
-        self.check_fail()?;
+        self.check_fail("session")?;
         self.db.lock().unwrap().execute(
             "INSERT INTO sessions(conv, agent, native_id) VALUES(?1, ?2, ?3) ON CONFLICT(conv, agent) DO UPDATE SET native_id=excluded.native_id",
             params![conv, agent_str(agent), native_id],
@@ -807,7 +842,7 @@ impl History {
                 messages[i].tools.push(ToolSummary { kind: kind_of(&kind) });
             }
         }
-        Ok(Some(Conversation { id: conv.to_string(), folder, running, choice, messages }))
+        Ok(Some(Conversation { id: conv.to_string(), folder, running, choice, messages, unsaved: false }))
     }
 
     /// Everything a handoff may use, in order: each answer's tool calls come before its text.
@@ -877,7 +912,7 @@ impl History {
     /// Delete a conversation; returns its image files that no other conversation uses.
     /// None when there was no such conversation (deleted already).
     pub fn delete(&self, conv: &str) -> R<Option<Vec<PathBuf>>> {
-        self.check_fail()?;
+        self.check_fail("delete")?;
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         let paths: Vec<String> = {
@@ -928,6 +963,30 @@ mod tests {
     }
     fn mem() -> History {
         History::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn with_no_session_the_whole_history_is_owed() {
+        let h = History::open_in_memory().unwrap();
+        let c = ConvChoice { agent: AgentKind::Claude, model: None, effort: None };
+        h.begin_send("c", "/w", &c, "ROW-ONE", &[], 1).unwrap();
+        h.begin_send("c", "/w", &c, "ROW-THREE", &[], 1).unwrap();
+        // The old session saw rows 1-2 and owed (2,5); it is gone now.
+        h.add_pending("c", AgentKind::Claude, 2, 5).unwrap();
+        let p = h.begin_send_plan("c", "/w", &c, "q", &[], 2, false).unwrap();
+        assert!(p.missed.iter().any(|i| i.text == "ROW-ONE"), "{:?}", p.missed);
+    }
+
+    #[test]
+    fn an_accept_for_another_session_settles_nothing() {
+        let h = History::open_in_memory().unwrap();
+        let c = ConvChoice { agent: AgentKind::Claude, model: None, effort: None };
+        h.begin_send("c", "/w", &c, "q", &[], 1).unwrap();
+        h.set_session("c", AgentKind::Claude, "s-2").unwrap();
+        h.add_pending("c", AgentKind::Claude, 0, 5).unwrap();
+        h.accept("c", AgentKind::Claude, 2, "s-1", true).unwrap();
+        assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), vec![(0, 5)]);
+        assert_eq!(h.session("c", AgentKind::Claude).unwrap(), Some(("s-2".into(), 0)));
     }
 
     #[test]

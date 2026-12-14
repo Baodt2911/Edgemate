@@ -101,6 +101,15 @@
   // The list answers one query at a time; paging waits for the query's first page.
   let histReady = false;
   let menuOpen = $state(false);
+  /** Chats with writes the history has not taken yet (Rust retries them). */
+  let unsavedChats = $state<string[]>([]);
+  const markUnsaved = (id: string, on: boolean) => {
+    const has = unsavedChats.includes(id);
+    if (on && !has) unsavedChats = [...unsavedChats, id];
+    else if (!on && has) unsavedChats = unsavedChats.filter((x) => x !== id);
+  };
+  /** Quit was put off: how many history writes are still unsaved (the user decides). */
+  let quitBlocked = $state<number | null>(null);
   let hotkeyWarn = $state<string | null>(null);
   let folder = $state<string | null>(null);
   let chat = $state<ChatState>(createChat(crypto.randomUUID()));
@@ -137,6 +146,11 @@
   /** A chat shown from the history (followed, or loading its final snapshot) ignores its stream,
    *  decided as each event arrives, so nothing queued before the final snapshot is added again. */
   function arrive(e: AgentEvent) {
+    // Whether a chat is fully saved is shown as a warning, not as a transcript row.
+    if (e.type === "notice" && (e.code === "history_unsaved" || e.code === "history_saved")) {
+      markUnsaved(e.conv_id, e.code === "history_unsaved");
+      return;
+    }
     if (following === e.conv_id) {
       if (e.type === "turn_end" || e.type === "error") stopFollowing(true);
       return;
@@ -203,6 +217,7 @@
     // (config arrives asynchronously; the default folder is resolved in Rust when none is given)
     un.push(api.onOpenSettings(() => openSettings()));
     un.push(api.onHotkeyError((m) => (hotkeyWarn = m)));
+    un.push(api.onQuitBlocked((n) => (quitBlocked = n)));
     whenSubscribed(un, api.dockVisible, onShown).finally(() => (ready = true));
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -305,6 +320,7 @@
     else closed = id;
   }
   function show(c: api.Conversation) {
+    markUnsaved(c.id, !!c.unsaved);
     view++;
     chat = { ...chatFromStored(c), running: c.running };
     loadImages(c.id);
@@ -366,6 +382,7 @@
     if (my === openSeq) opening = null;
     if (!c || my !== openSeq) return; // a later open (or New chat) won
     saved.add(id);
+    markUnsaved(id, !!c.unsaved);
     keepDraft(); // what was typed until now, in the chat being left
     stopFollowing(false);
     finalizing = null;
@@ -638,7 +655,7 @@
         <div class="menu" role="menu">
           <button type="button" role="menuitem" onclick={() => { menuOpen = false; api.hideDock(); }}>{t("hideDock", lang)} <small>{cfg?.hotkey_toggle ?? "Ctrl+Alt+A"}</small></button>
           <button type="button" role="menuitem" onclick={openSettings}>{t("settings", lang)}</button>
-          <button type="button" role="menuitem" onclick={() => api.quitApp()}>{t("quit", lang)}</button>
+          <button type="button" role="menuitem" onclick={() => api.quitApp(false)}>{t("quit", lang)}</button>
         </div>
       {/if}
     </div>
@@ -649,6 +666,16 @@
       <button type="button" class="ib sm" aria-label={t("dismiss", lang)} onclick={() => (hotkeyWarn = null)}>✕</button>
     </div>
   {:else if toast}<div class="toast">{toast}</div>{/if}
+  {#if quitBlocked !== null}
+    <div class="toast persist quitask" role="alertdialog">
+      <span>{t("quit_blocked", lang, { n: String(quitBlocked) })}</span>
+      <button type="button" class="qa" aria-label={t("quit_retry", lang)} onclick={() => { quitBlocked = null; api.quitApp(false); }}>{t("quit_retry", lang)}</button>
+      <button type="button" class="qa" aria-label={t("quit_anyway", lang)} onclick={() => { quitBlocked = null; api.quitApp(true); }}>{t("quit_anyway", lang)}</button>
+    </div>
+  {/if}
+  {#if unsavedChats.includes(chat.convId)}
+    <div class="toast persist unsaved" role="status">{t("history_unsaved", lang)}</div>
+  {/if}
   <div class="chat" bind:this={chatEl}>
     {#if chat.messages.length === 0}
       <div class="empty"><img class="agico big" class:inv={meta.invert} src={meta.icon} alt="" /><div>{t("newChatWith", lang, { agent: agentName })}</div></div>

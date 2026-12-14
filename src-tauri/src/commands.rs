@@ -193,7 +193,8 @@ pub fn ui_event(ev: AgentEvent) -> Option<AgentEvent> {
     match ev {
         AgentEvent::Tool { conv_id, kind, .. } => Some(AgentEvent::Tool { conv_id, call_id: String::new(), kind, title: String::new() }),
         AgentEvent::ToolDone { .. } | AgentEvent::Session { .. } | AgentEvent::Accepted { .. } => None,
-        AgentEvent::Notice { ref code, .. } if code == "context_moved" => None,
+        // Notices reach the dock once, from the recorder (which decides what the user is told).
+        AgentEvent::Notice { .. } => None,
         other => Some(other),
     }
 }
@@ -384,7 +385,7 @@ pub async fn send_prompt(
             return Err("history_failed".into());
         }
     };
-    recorder.begin_turn(&conv_id, planned.answer, agent, planned.slash);
+    recorder.begin_turn(&conv_id, planned.answer, agent, planned.slash, planned.start.resume.clone());
     // Stopped while it was being recorded: the turn ends cancelled without reaching the agent.
     if stopped() {
         mgr.cancel_turn(&conv_id, turn).await;
@@ -443,6 +444,9 @@ pub fn start_flusher(app: AppHandle, recorder: Arc<Recorder>) {
             for s in recorder.flush_all() {
                 let _ = app.emit("conversation-updated", s);
             }
+            for n in recorder.take_live() {
+                let _ = app.emit("agent-event", n);
+            }
         }
     });
 }
@@ -456,8 +460,7 @@ pub fn list_conversations(hist: State<Hist>, query: String, offset: u32, limit: 
 /// A saved chat with what is buffered for it so far (a running reply continues from there).
 #[tauri::command]
 pub fn load_conversation(hist: State<Hist>, id: String) -> Option<Conversation> {
-    hist.recorder.flush_conv(&id);
-    hist.history.load(&id).ok().flatten()
+    hist.recorder.load(&id)
 }
 
 /// The dock shows conversation `id` (None: a new, unsaved one): its replies are seen.
@@ -639,9 +642,22 @@ pub async fn pick_folder(app: AppHandle) -> Option<String> {
 
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Stop every agent and wait until their processes are gone, then exit.
-/// Used by the in-app menu and the tray; repeated calls are ignored.
-pub fn quit(app: &AppHandle) {
+/// Try the unsaved history writes again a few times; returns how many are still unsaved.
+pub async fn drain_unsaved(rec: &Recorder, tries: u32, pause: std::time::Duration) -> usize {
+    for i in 0..tries {
+        let _ = rec.flush_all();
+        if rec.unsaved() == 0 || i + 1 == tries {
+            break;
+        }
+        tokio::time::sleep(pause).await;
+    }
+    rec.unsaved()
+}
+
+/// Stop every agent and wait until their processes are gone, then exit. Writes the history could
+/// not take yet are tried again; if some still fail, the app stays open and the dock asks the user
+/// (try again, or quit without them) unless `force`. Repeated calls are ignored.
+pub fn quit(app: &AppHandle, force: bool) {
     if QUITTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
@@ -654,10 +670,18 @@ pub fn quit(app: &AppHandle) {
             // when the history opens next.
             eprintln!("edgemate: quit did not wait for every agent turn to end");
         }
-        let rec = &app.state::<Hist>().recorder;
-        let _ = rec.flush_all();
-        if rec.unsaved() > 0 {
-            eprintln!("edgemate: {} answer end(s) could not be saved to the history", rec.unsaved());
+        let rec = app.state::<Hist>().recorder.clone();
+        let left = drain_unsaved(&rec, 5, std::time::Duration::from_millis(400)).await;
+        if left > 0 && !force {
+            // An answer the user saw would be lost: ask first (agents start again on the next send).
+            mgr.reopen();
+            QUITTING.store(false, std::sync::atomic::Ordering::SeqCst);
+            crate::shell::show(&app);
+            let _ = app.emit("quit-blocked", left);
+            return;
+        }
+        if left > 0 {
+            eprintln!("edgemate: quit without {left} unsaved history write(s), as asked");
         }
         catalogs.shutdown().await;
         app.exit(0);
@@ -680,16 +704,17 @@ pub fn quit_on_signal(app: &AppHandle) {
                 _ = int.recv() => {}
                 _ = hup.recv() => {}
             }
-            quit(&app);
+            quit(&app, false);
         });
     }
     #[cfg(not(unix))]
     let _ = app;
 }
 
+/// Quit; `force`: also when some history writes could not be saved (the user chose to).
 #[tauri::command]
-pub fn quit_app(app: AppHandle) {
-    quit(&app);
+pub fn quit_app(app: AppHandle, force: Option<bool>) {
+    quit(&app, force.unwrap_or(false));
 }
 
 /// Background reaper: agents idle for 10 minutes after their last turn are stopped.
@@ -789,6 +814,22 @@ mod tests {
         assert!(!r.stopped(8), "a finished send is forgotten");
     }
 
+    #[tokio::test]
+    async fn quit_waits_for_unsaved_answers_and_says_how_many() {
+        let h = Arc::new(crate::history::History::open_in_memory().unwrap());
+        let rec = Recorder::new(h.clone(), Default::default());
+        let c = crate::history::ConvChoice { agent: crate::config::AgentKind::Codex, model: None, effort: None };
+        let p = plan_send(&h, "c", "/w", &c, "q", "q", &[], 1).unwrap();
+        rec.begin_turn("c", p.answer, c.agent, false, None);
+        rec.on_event(&AgentEvent::TextDelta { conv_id: "c".into(), text: "SEEN-ANSWER".into() }, 2);
+        h.fail_writes(true);
+        rec.on_event(&AgentEvent::TurnEnd { conv_id: "c".into(), stop_reason: "end_turn".into() }, 3);
+        assert_eq!(drain_unsaved(&rec, 3, std::time::Duration::ZERO).await, 1, "still unsaved: quit asks first");
+        h.fail_writes(false);
+        assert_eq!(drain_unsaved(&rec, 3, std::time::Duration::ZERO).await, 0);
+        assert_eq!(h.load("c").unwrap().unwrap().messages[1].text, "SEEN-ANSWER");
+    }
+
     #[test]
     fn a_relabelled_tool_reaches_the_dock_once() {
         let tool = |title: &str| AgentEvent::Tool { conv_id: "c".into(), call_id: "f1".into(), kind: ToolKind::FileEdit, title: title.into() };
@@ -803,8 +844,9 @@ mod tests {
         // The recorder tells the dock what really happened once the fresh start is known.
         let n = AgentEvent::Notice { conv_id: "c".into(), code: "context_moved".into() };
         assert_eq!(ui_event(n), None);
-        let other = AgentEvent::Notice { conv_id: "c".into(), code: "images_unsupported".into() };
-        assert_eq!(ui_event(other.clone()), Some(other));
+        // Every notice reaches the dock once, from the recorder (never also from the stream).
+        let other = AgentEvent::Notice { conv_id: "c".into(), code: "effort_next_chat".into() };
+        assert_eq!(ui_event(other), None);
     }
 
     #[test]

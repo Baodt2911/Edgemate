@@ -4,7 +4,7 @@ use crate::agent::manager::{Fallback, Start};
 use crate::agent::{AgentEvent, Prompt};
 use crate::config::AgentKind;
 use crate::handoff::{build, with_question, Mode, DEFAULT_BUDGET};
-use crate::history::{ConvChoice, ConvSummary, History, MsgStatus};
+use crate::history::{ConvChoice, ConvSummary, Conversation, History, MsgStatus};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -36,40 +36,33 @@ struct Rec {
     last: Instant,
 }
 
-/// A small write that failed and is tried again on every tick.
-enum Retry {
-    Session { conv: String, agent: AgentKind, native: String },
-    Accept { conv: String, agent: AgentKind, seq: i64, native: Option<String>, settles: bool },
-}
-
-impl Retry {
-    fn conv(&self) -> &str {
-        match self {
-            Retry::Session { conv, .. } | Retry::Accept { conv, .. } => conv,
-        }
-    }
-}
-
-struct Ending {
-    conv: String,
-    rec: Rec,
-    status: MsgStatus,
-    at: i64,
-    unread: bool,
+/// One write of a chat's history. A chat's writes land in the order they were made: one that
+/// fails is kept, with every later write of that chat behind it, and tried again on every tick.
+#[derive(Clone, Debug)]
+enum Op {
+    Session { agent: AgentKind, native: String },
+    /// The agent took answer `seq` in session `native`.
+    Accept { agent: AgentKind, seq: i64, native: String, settles: bool },
+    Tool { seq: i64, call_id: String, kind: crate::agent::ToolKind, title: String },
+    ToolDone { seq: i64, call_id: String, output: String, exit_code: Option<i32>, ok: bool },
+    Notice { code: String, at: i64, turn: Option<i64> },
+    /// The agent's session was lost: it owes everything before `until` (one write).
+    Reset { agent: AgentKind, until: i64 },
+    /// A turn's end: its last text, status, the time it ended and whether it was read then.
+    Finish { seq: i64, text: String, status: MsgStatus, at: i64, unread: bool },
 }
 
 pub struct Recorder {
     history: Arc<History>,
     /// The conversation the dock shows: its finished replies are not marked unread. Held while
-    /// the unread flag is written, so opening a chat and a reply ending never race.
+    /// the unread flag is decided, so opening a chat and a reply ending never race.
     pub open: Arc<Mutex<Option<String>>>,
     turns: Mutex<HashMap<String, Rec>>,
-    /// Ended turns whose last write failed: tried again on every tick, with the time they ended
-    /// and whether they were read then.
-    ending: Mutex<Vec<Ending>>,
-    /// Session and acceptance writes that failed (kept in order, before any end).
-    retries: Mutex<Vec<Retry>>,
-    /// Notices for the dock, decided once the turn's fate is known (taken by the observer).
+    /// Writes that failed, by chat and in order (with every later write of that chat).
+    queue: Mutex<Vec<(String, Op)>>,
+    /// Chats the dock was told have unsaved writes (told again once they are saved).
+    unsaved: Mutex<std::collections::HashSet<String>>,
+    /// Notices for the dock (taken by the observer and the flusher).
     live: Mutex<Vec<AgentEvent>>,
 }
 
@@ -88,12 +81,17 @@ fn conv_of(ev: &AgentEvent) -> &str {
 
 impl Recorder {
     pub fn new(history: Arc<History>, open: Arc<Mutex<Option<String>>>) -> Self {
-        Self { history, open, turns: Mutex::new(HashMap::new()), ending: Mutex::new(vec![]), retries: Mutex::new(vec![]), live: Mutex::new(vec![]) }
+        Self { history, open, turns: Mutex::new(HashMap::new()), queue: Mutex::new(vec![]), unsaved: Mutex::new(Default::default()), live: Mutex::new(vec![]) }
     }
 
-    /// A turn starts on answer row `answer` (written by `plan_send`).
-    pub fn begin_turn(&self, conv: &str, answer: i64, agent: AgentKind, slash: bool) {
-        self.turns.lock().unwrap().insert(conv.to_string(), Rec { seq: answer, agent, slash, accepted: false, native: None, lost: false, buf: String::new(), last: Instant::now() });
+    /// A turn starts on answer row `answer` (written by `plan_send`), in session `native` when
+    /// it resumes one.
+    pub fn begin_turn(&self, conv: &str, answer: i64, agent: AgentKind, slash: bool, native: Option<String>) {
+        self.turns.lock().unwrap().insert(conv.to_string(), Rec { seq: answer, agent, slash, accepted: false, native, lost: false, buf: String::new(), last: Instant::now() });
+    }
+
+    fn live_notice(&self, conv: &str, code: &str) {
+        self.live.lock().unwrap().push(AgentEvent::Notice { conv_id: conv.to_string(), code: code.to_string() });
     }
 
     /// Write the buffered text; it is kept if the write fails (tried again later).
@@ -104,8 +102,8 @@ impl Recorder {
         r.last = Instant::now();
     }
 
-    /// Write every buffered text now and retry ended turns whose last write failed (periodic
-    /// tick, and before quitting). Returns the list entries those retries changed.
+    /// Write every buffered text now and retry the writes that failed (periodic tick, and
+    /// before quitting). Returns the list entries those retries changed.
     pub fn flush_all(&self) -> Vec<ConvSummary> {
         {
             let mut t = self.turns.lock().unwrap();
@@ -118,19 +116,32 @@ impl Recorder {
         self.retry(|_| true)
     }
 
-    fn write(&self, r: &Retry) -> bool {
-        match r {
-            Retry::Session { conv, agent, native } => self.history.set_session(conv, *agent, native).is_ok(),
-            Retry::Accept { conv, agent, seq, native, settles } => self.history.accept(conv, *agent, *seq, native.as_deref(), *settles).is_ok(),
+    fn write(&self, conv: &str, op: &Op) -> bool {
+        let h = &self.history;
+        match op {
+            Op::Session { agent, native } => h.set_session(conv, *agent, native).is_ok(),
+            Op::Accept { agent, seq, native, settles } => h.accept(conv, *agent, *seq, native, *settles).is_ok(),
+            Op::Tool { seq, call_id, kind, title } => h.add_tool(conv, *seq, call_id, *kind, title).is_ok(),
+            Op::ToolDone { seq, call_id, output, exit_code, ok } => h.finish_tool(conv, *seq, call_id, output, *exit_code, *ok).is_ok(),
+            Op::Notice { code, at, turn } => h.add_notice(conv, code, None, *at, *turn).is_ok(),
+            Op::Reset { agent, until } => h.reset_session(conv, *agent, *until).is_ok(),
+            Op::Finish { seq, text, status, at, unread } => h.finish_with_text(conv, *seq, text, *status, *unread, *at).is_ok(),
         }
     }
 
-    /// Write now, or keep for a retry (after any earlier write still waiting, to keep the order).
-    fn write_or_keep(&self, r: Retry) {
-        let mut list = self.retries.lock().unwrap();
-        if list.iter().any(|x| x.conv() == r.conv()) || !self.write(&r) {
-            list.push(r);
+    /// Write now, or keep it behind the chat's earlier writes still waiting (the dock is told
+    /// once that the chat has unsaved writes).
+    fn submit(&self, conv: &str, op: Op) -> bool {
+        let mut q = self.queue.lock().unwrap();
+        if !q.iter().any(|(c, _)| c == conv) && self.write(conv, &op) {
+            return true;
         }
+        q.push((conv.to_string(), op));
+        drop(q);
+        if self.unsaved.lock().unwrap().insert(conv.to_string()) {
+            self.live_notice(conv, "history_unsaved");
+        }
+        false
     }
 
     /// Notices decided since the last call (the observer sends them to the dock).
@@ -138,71 +149,67 @@ impl Recorder {
         std::mem::take(&mut *self.live.lock().unwrap())
     }
 
-    /// Retry the unsaved writes and ends matching `which` (one retry at a time: the locks are held).
+    /// Retry the waiting writes of the chats matching `which`, each chat in order (stopping at
+    /// its first failure). Returns the list entries of the chats whose end was written.
     fn retry(&self, which: impl Fn(&str) -> bool) -> Vec<ConvSummary> {
-        {
-            let mut small = self.retries.lock().unwrap();
-            let mut stuck: Vec<String> = vec![];
-            let mut kept = vec![];
-            for r in std::mem::take(&mut *small) {
-                if !which(r.conv()) || stuck.iter().any(|c| c == r.conv()) || !self.write(&r) {
-                    stuck.push(r.conv().to_string());
-                    kept.push(r);
-                }
-            }
-            *small = kept;
-        }
-        let mut list = self.ending.lock().unwrap();
         let mut changed = vec![];
+        let mut q = self.queue.lock().unwrap();
+        let mut stuck: std::collections::HashSet<String> = Default::default();
         let mut kept = vec![];
-        for e in std::mem::take(&mut *list) {
-            if !which(&e.conv) {
-                kept.push(e);
-            } else if self.history.finish_with_text(&e.conv, e.rec.seq, &e.rec.buf, e.status, e.unread, e.at).is_ok() {
-                changed.extend(self.history.summary(&e.conv).ok().flatten());
-            } else {
-                kept.push(e);
+        for (conv, op) in std::mem::take(&mut *q) {
+            if !which(&conv) || stuck.contains(&conv) || !self.write(&conv, &op) {
+                stuck.insert(conv.clone());
+                kept.push((conv, op));
+            } else if matches!(op, Op::Finish { .. }) {
+                changed.extend(self.history.summary(&conv).ok().flatten());
             }
         }
-        *list = kept;
+        *q = kept;
+        let mut unsaved = self.unsaved.lock().unwrap();
+        let done: Vec<String> = unsaved.iter().filter(|c| !q.iter().any(|(x, _)| x == *c)).cloned().collect();
+        drop(q);
+        for c in done {
+            unsaved.remove(&c);
+            self.live_notice(&c, "history_saved");
+        }
         changed
     }
 
-    /// The chat's last answer is saved (retried now if it was not): a follow-up plans from it.
+    /// Every write of this chat is saved (retried now if one was not): a follow-up plans from it.
     pub fn settle(&self, conv: &str) -> bool {
         self.retry(|c| c == conv);
-        !self.ending.lock().unwrap().iter().any(|e| e.conv == conv) && !self.retries.lock().unwrap().iter().any(|r| r.conv() == conv)
+        !self.queue.lock().unwrap().iter().any(|(c, _)| c == conv)
     }
 
-    /// Ends still unsaved (reported at Quit).
+    /// Writes still unsaved (checked at Quit).
     pub fn unsaved(&self) -> usize {
-        self.ending.lock().unwrap().len() + self.retries.lock().unwrap().len()
+        self.queue.lock().unwrap().len()
     }
 
     /// A deleted chat: nothing of it is written any more (its id may be used again).
     pub fn forget(&self, conv: &str) {
-        self.ending.lock().unwrap().retain(|e| e.conv != conv);
-        self.retries.lock().unwrap().retain(|r| r.conv() != conv);
+        self.queue.lock().unwrap().retain(|(c, _)| c != conv);
+        self.unsaved.lock().unwrap().remove(conv);
         self.turns.lock().unwrap().remove(conv);
     }
 
     /// A notice in the transcript, and for the dock now.
     fn notice(&self, conv: &str, code: &str, now: i64, turn: Option<i64>) {
-        let _ = self.history.add_notice(conv, code, None, now, turn);
-        self.live.lock().unwrap().push(AgentEvent::Notice { conv_id: conv.to_string(), code: code.to_string() });
+        self.submit(conv, Op::Notice { code: code.to_string(), at: now, turn });
+        self.live_notice(conv, code);
     }
 
-    /// Write a turn's end (text, status, unread) in one go; a failed write is kept for a retry.
+    /// Write a turn's end (text, status, unread) in one go, after the chat's earlier writes.
     fn finish(&self, conv: String, r: Rec, status: MsgStatus, now: i64) -> Option<ConvSummary> {
         let open = self.open.lock().unwrap();
         let unread = open.as_deref() != Some(conv.as_str());
-        if self.history.finish_with_text(&conv, r.seq, &r.buf, status, unread, now).is_err() {
-            drop(open);
-            self.ending.lock().unwrap().push(Ending { conv, rec: r, status, at: now, unread });
-            return None;
-        }
+        let ok = self.submit(&conv, Op::Finish { seq: r.seq, text: r.buf, status, at: now, unread });
         drop(open);
-        self.history.summary(&conv).ok().flatten()
+        if ok {
+            self.history.summary(&conv).ok().flatten()
+        } else {
+            None
+        }
     }
 
     /// Write one conversation's buffered text (before it is loaded for the dock).
@@ -215,11 +222,51 @@ impl Recorder {
         }
     }
 
-    /// Mark the conversation `id` as the one shown (its replies are seen).
+    /// A chat as the dock shows it: what is saved, with what is still waiting to be written on
+    /// top (an answer whose end could not be written is shown as it ended, marked unsaved).
+    pub fn load(&self, conv: &str) -> Option<Conversation> {
+        self.flush_conv(conv);
+        let mut c = self.history.load(conv).ok().flatten()?;
+        let at = |c: &Conversation, seq: i64| c.messages.iter().position(|m| m.seq == seq);
+        if let Some(r) = self.turns.lock().unwrap().get(conv) {
+            if let Some(i) = at(&c, r.seq) {
+                c.messages[i].text.push_str(&r.buf);
+            }
+        }
+        let q = self.queue.lock().unwrap();
+        for (_, op) in q.iter().filter(|(x, _)| x == conv) {
+            c.unsaved = true;
+            match op {
+                Op::Finish { seq, text, status, .. } => {
+                    if let Some(i) = at(&c, *seq) {
+                        c.messages[i].text.push_str(text);
+                        c.messages[i].status = *status;
+                    }
+                }
+                Op::Tool { seq, kind, .. } => {
+                    if let Some(i) = at(&c, *seq) {
+                        c.messages[i].tools.push(crate::history::ToolSummary { kind: *kind });
+                    }
+                }
+                _ => {}
+            }
+        }
+        drop(q);
+        c.running = c.messages.iter().any(|m| m.status == MsgStatus::Running);
+        Some(c)
+    }
+
+    /// Mark the conversation `id` as the one shown (its replies are seen, also those still
+    /// waiting to be written).
     pub fn open_conv(&self, id: Option<String>) -> Option<ConvSummary> {
         let mut open = self.open.lock().unwrap();
         *open = id.clone();
         let id = id?;
+        for (c, op) in self.queue.lock().unwrap().iter_mut() {
+            if let (true, Op::Finish { unread, .. }) = (*c == id, op) {
+                *unread = false;
+            }
+        }
         let _ = self.history.set_unread(&id, false);
         self.history.summary(&id).ok().flatten()
     }
@@ -233,16 +280,18 @@ impl Recorder {
                 let r = turns.get_mut(&conv)?;
                 r.accepted = true;
                 // The agent has the question and owns this answer, whatever happens next: what it has
-                // seen moves up and (for a question that carried the handoff) nothing is owed.
-                let acc = Retry::Accept { conv: conv.clone(), agent: r.agent, seq: r.seq, native: r.native.clone(), settles: !r.slash };
-                if r.lost {
-                    // Now it is known what the fresh session got.
-                    r.lost = false;
-                    let code = if r.slash { "context_pending" } else { "context_moved" };
-                    self.notice(&conv, code, now, Some(r.seq));
-                }
+                // seen moves up and (for a question that carried the handoff) nothing is owed. Only
+                // for the session it runs in (written when that becomes known).
+                let acc = r.native.clone().map(|native| Op::Accept { agent: r.agent, seq: r.seq, native, settles: !r.slash });
+                let lost = std::mem::take(&mut r.lost).then_some((r.slash, r.seq));
                 drop(turns);
-                self.write_or_keep(acc);
+                if let Some((slash, seq)) = lost {
+                    // Now it is known what the fresh session got.
+                    self.notice(&conv, if slash { "context_pending" } else { "context_moved" }, now, Some(seq));
+                }
+                if let Some(acc) = acc {
+                    self.submit(&conv, acc);
+                }
                 None
             }
             AgentEvent::Session { agent, native_id, .. } => {
@@ -251,9 +300,9 @@ impl Recorder {
                     (r.accepted, r.seq, r.slash)
                 });
                 drop(turns);
-                self.write_or_keep(Retry::Session { conv: conv.clone(), agent: *agent, native: native_id.clone() });
+                self.submit(&conv, Op::Session { agent: *agent, native: native_id.clone() });
                 if let Some((true, seq, slash)) = accepted {
-                    self.write_or_keep(Retry::Accept { conv, agent: *agent, seq, native: Some(native_id.clone()), settles: !slash });
+                    self.submit(&conv, Op::Accept { agent: *agent, seq, native: native_id.clone(), settles: !slash });
                 }
                 None
             }
@@ -263,9 +312,11 @@ impl Recorder {
                     if let Some(r) = turns.get_mut(&conv) {
                         // The old session is gone: until a fresh one takes a question, the agent owes
                         // everything before this turn. The user is told once that is known.
-                        let _ = self.history.drop_session(&conv, r.agent);
-                        let _ = self.history.force_pending(&conv, r.agent, 0, r.seq - 1);
+                        let reset = Op::Reset { agent: r.agent, until: r.seq - 1 };
+                        r.native = None;
                         r.lost = true;
+                        drop(turns);
+                        self.submit(&conv, reset);
                         return None;
                     }
                 }
@@ -282,13 +333,15 @@ impl Recorder {
                 None
             }
             AgentEvent::Tool { call_id, kind, title, .. } => {
-                let r = turns.get(&conv)?;
-                let _ = self.history.add_tool(&conv, r.seq, call_id, *kind, title);
+                let op = Op::Tool { seq: turns.get(&conv)?.seq, call_id: call_id.clone(), kind: *kind, title: title.clone() };
+                drop(turns);
+                self.submit(&conv, op);
                 None
             }
             AgentEvent::ToolDone { call_id, output, exit_code, ok, .. } => {
-                let r = turns.get(&conv)?;
-                let _ = self.history.finish_tool(&conv, r.seq, call_id, output, *exit_code, *ok);
+                let op = Op::ToolDone { seq: turns.get(&conv)?.seq, call_id: call_id.clone(), output: output.clone(), exit_code: *exit_code, ok: *ok };
+                drop(turns);
+                self.submit(&conv, op);
                 None
             }
             AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. } => {
@@ -371,7 +424,7 @@ mod tests {
     /// One send as the dock makes it: plan, record the turn, play the agent's events.
     fn send(h: &Arc<History>, r: &Recorder, agent: AgentKind, q: &str, events: &[AgentEvent]) -> Planned {
         let p = plan_send(h, "c", "/w", &ch(agent), q, q, &[], 1).unwrap();
-        r.begin_turn("c", p.answer, agent, p.slash);
+        r.begin_turn("c", p.answer, agent, p.slash, p.start.resume.clone());
         for e in events {
             r.on_event(e, 2);
         }
@@ -623,6 +676,80 @@ mod tests {
         send(&h, &r, AgentKind::Claude, "/review", &[AgentEvent::Notice { conv_id: "c".into(), code: "context_moved".into() }, session(AgentKind::Claude, "s-2"), ev("accepted"), ev("end")]);
         let p = send(&h, &r, AgentKind::Claude, "next", &[]);
         assert!(p.text.contains("OLD-Q") && p.text.contains("OLD-A") && p.text.contains("CODEX-Q"), "{}", p.text);
+    }
+
+    fn notices(r: &Recorder) -> Vec<String> {
+        r.take_live().into_iter().filter_map(|e| if let AgentEvent::Notice { code, .. } = e { Some(code) } else { None }).collect()
+    }
+
+    #[test]
+    fn an_unsaved_answer_stays_readable_and_is_reported() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Codex, "q", &[session(AgentKind::Codex, "th-1"), ev("accepted"), delta("whole answer")]);
+        h.fail_writes(true);
+        r.on_event(&ev("end"), 3);
+        assert!(notices(&r).contains(&"history_unsaved".to_string()), "the dock is told at the first failure");
+        // Reopened meanwhile: the answer is shown as it ended, marked unsaved.
+        let c = r.load("c").unwrap();
+        assert_eq!((c.messages[1].text.as_str(), c.messages[1].status, c.running, c.unsaved), ("whole answer", MsgStatus::Done, false, true));
+        h.fail_writes(false);
+        r.flush_all();
+        assert!(notices(&r).contains(&"history_saved".to_string()));
+        let c = r.load("c").unwrap();
+        assert_eq!((c.messages[1].text.as_str(), c.unsaved), ("whole answer", false), "written once");
+    }
+
+    #[test]
+    fn every_write_of_a_turn_is_kept_in_order_until_it_is_saved() {
+        let h = hist();
+        let r = rec(&h);
+        let p = send(&h, &r, AgentKind::Codex, "q", &[]);
+        // The session write fails: nothing after it for this chat may land before it.
+        h.fail_only(Some("session"));
+        r.on_event(&session(AgentKind::Codex, "th-1"), 2);
+        h.fail_only(Some("tool"));
+        r.on_event(&AgentEvent::Tool { conv_id: "c".into(), call_id: "t1".into(), kind: ToolKind::Command, title: "make".into() }, 2);
+        r.on_event(&AgentEvent::ToolDone { conv_id: "c".into(), call_id: "t1".into(), output: "BUILD-OK".into(), exit_code: Some(0), ok: true }, 2);
+        r.on_event(&ev("accepted"), 2);
+        r.on_event(&AgentEvent::Notice { conv_id: "c".into(), code: "effort_next_chat".into() }, 2);
+        r.on_event(&ev("end"), 3);
+        h.fail_only(None);
+        assert_eq!(h.load("c").unwrap().unwrap().messages.last().unwrap().status, MsgStatus::Running, "the end waits for the writes before it");
+        assert!(r.settle("c"));
+        assert!(h.items("c").unwrap().iter().any(|i| i.title == "make" && i.text == "BUILD-OK"), "{:?}", h.items("c").unwrap());
+        assert_eq!(h.session("c", AgentKind::Codex).unwrap(), Some(("th-1".into(), p.answer)));
+        assert!(h.load("c").unwrap().unwrap().messages.iter().any(|m| m.text == "effort_next_chat"));
+    }
+
+    #[test]
+    fn a_lost_session_is_reset_in_one_write() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Claude, "OLD-Q", &[session(AgentKind::Claude, "s-1"), ev("accepted"), delta("OLD-A"), ev("end")]);
+        send(&h, &r, AgentKind::Codex, "CODEX-Q", &[session(AgentKind::Codex, "th-1"), ev("accepted"), ev("end")]);
+        h.fail_only(Some("reset"));
+        send(&h, &r, AgentKind::Claude, "q2", &[AgentEvent::Notice { conv_id: "c".into(), code: "context_moved".into() }]);
+        assert_eq!(h.session("c", AgentKind::Claude).unwrap().map(|s| s.0), Some("s-1".into()), "nothing half done");
+        h.fail_only(None);
+        r.on_event(&session(AgentKind::Claude, "s-2"), 2);
+        r.on_event(&ev("error"), 2);
+        assert!(r.settle("c"));
+        let p = send(&h, &r, AgentKind::Claude, "q3", &[]);
+        assert!(p.text.contains("OLD-Q") && p.text.contains("OLD-A") && p.text.contains("CODEX-Q"), "{}", p.text);
+    }
+
+    #[test]
+    fn a_late_retry_does_not_make_a_read_reply_unread() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Codex, "q", &[session(AgentKind::Codex, "th-1"), ev("accepted"), delta("a")]);
+        h.fail_writes(true);
+        r.on_event(&ev("end"), 3);
+        r.open_conv(Some("c".into()));
+        h.fail_writes(false);
+        r.flush_all();
+        assert!(!h.summary("c").unwrap().unwrap().unread);
     }
 
     #[test]

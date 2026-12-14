@@ -59,7 +59,10 @@ export const saveAttachment = (data: string, mime: string) => invoke<string>("sa
 export const cancelPrompt = (convId: string, turnId: number | null, req: number | null = null) => invoke<void>("cancel_prompt", { convId, turnId, req });
 export const dockVisible = () => invoke<boolean>("dock_visible");
 export const pickFolder = () => invoke<string | null>("pick_folder");
-export const quitApp = () => invoke<void>("quit_app");
+/** Quit; `force`: also when some history writes could not be saved (the user chose to). */
+export const quitApp = (force = false) => invoke<void>("quit_app", { force });
+/** Quit was put off: this many history writes could not be saved (the dock asks the user). */
+export const onQuitBlocked = (f: (n: number) => void): Promise<UnlistenFn> => listen<number>("quit-blocked", (e) => f(e.payload));
 export const onAgentEvent = (f: (ev: import("./chatStore").AgentEvent) => void): Promise<UnlistenFn> =>
   listen<import("./chatStore").AgentEvent>("agent-event", (e) => f(e.payload));
 
@@ -84,7 +87,8 @@ export interface StoredMessage {
   images: string[];
   tools: { kind: import("./activity").ToolKind }[];
 }
-export interface Conversation { id: string; folder: string; running: boolean; choice: ConvChoice; messages: StoredMessage[] }
+/** `unsaved`: some of it is not written to the history file yet (shown from memory). */
+export interface Conversation { id: string; folder: string; running: boolean; unsaved?: boolean; choice: ConvChoice; messages: StoredMessage[] }
 export const listConversations = (query: string, offset: number, limit: number) => invoke<ConvSummary[]>("list_conversations", { query, offset, limit });
 export const loadConversation = (id: string) => invoke<Conversation | null>("load_conversation", { id });
 /** The dock now shows `id` (null: a new chat); its finished replies count as seen. */

@@ -35,10 +35,12 @@ const fake = {
   pastes: [] as ReturnType<typeof deferred<unknown>>[],
   imageGate: null as null | ReturnType<typeof deferred<string>>[],
   imageReads: 0,
+  unsaved: false,
+  quitApp: vi.fn(),
 };
 /** A saved chat as Rust returns it. */
 function stored(id: string, running: boolean, answer: string) {
-  return { id, folder: fake.convFolder, running, choice: { agent: "codex", model: null, effort: null }, messages: [
+  return { id, folder: fake.convFolder, running, unsaved: fake.unsaved, choice: { agent: "codex", model: null, effort: null }, messages: [
     { seq: 1, role: "user", text: "old question", agent: null, model: null, status: "done", images: fake.userImages, tools: [] },
     { seq: 2, role: "assistant", text: answer, agent: "codex", model: "gpt-6.2-sol", status: running ? "running" : "done", images: [], tools: [] },
   ] };
@@ -86,6 +88,8 @@ vi.mock("$lib/api", async () => {
     },
     pasteImage: () => { const d = deferred<unknown>(); fake.pastes.push(d); return d.promise; },
     searchFiles: () => new Promise(() => {}),
+    onQuitBlocked: listen("quitBlocked"),
+    quitApp: (...a: unknown[]) => { fake.quitApp(...a); return Promise.resolve(); },
   };
 });
 
@@ -124,6 +128,8 @@ beforeEach(() => {
   fake.pastes = [];
   fake.imageGate = null;
   fake.imageReads = 0;
+  fake.unsaved = false;
+  fake.quitApp.mockClear();
   fake.agentCatalog.mockClear();
   for (const f of [fake.sendPrompt, fake.listConversations, fake.loadConversation, fake.openConversation, fake.switchAgent, fake.deleteConversation, fake.deleteAllConversations, fake.cancelPrompt]) f.mockClear();
 });
@@ -713,5 +719,39 @@ describe("third review: dock", () => {
     expect(fake.imageGate.length).toBeLessThanOrEqual(4);
     for (const d of fake.imageGate) d.resolve("data:x");
     await settle();
+  });
+});
+
+describe("fourth review", () => {
+  it("an answer the history could not save says so, also after reopening", async () => {
+    await launch();
+    type("hi");
+    enter();
+    const conv = fake.sendPrompt.mock.calls[0][0];
+    fake.sends[0].resolve(1);
+    await settle();
+    handlers.agent({ type: "notice", conv_id: conv, code: "history_unsaved" });
+    await settle();
+    expect(document.querySelector(".unsaved")).not.toBeNull();
+    expect(document.body.textContent).not.toContain("history_unsaved");
+    handlers.agent({ type: "notice", conv_id: conv, code: "history_saved" });
+    await settle();
+    expect(document.querySelector(".unsaved")).toBeNull();
+    fake.unsaved = true;
+    await openRow();
+    expect(document.querySelector(".unsaved")).not.toBeNull();
+  });
+
+  it("quit asks before dropping answers it could not save", async () => {
+    await launch();
+    handlers.quitBlocked(2);
+    await settle();
+    expect(document.querySelector(".quitask")?.textContent).toContain("2");
+    btn("Try again").click();
+    expect(fake.quitApp).toHaveBeenLastCalledWith(false);
+    handlers.quitBlocked(1);
+    await settle();
+    btn("Quit anyway").click();
+    expect(fake.quitApp).toHaveBeenLastCalledWith(true);
   });
 });

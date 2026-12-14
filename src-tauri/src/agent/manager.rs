@@ -905,6 +905,11 @@ impl SessionManager {
 
     /// Refuse new turns, stop every turn and agent, and return once all agent processes are gone
     /// (true) or the wait timed out (false: some work did not finish).
+    /// Take new turns again after `shutdown_all` (a quit the user put off).
+    pub fn reopen(&self) {
+        self.closing.store(false, SeqCst);
+    }
+
     pub async fn shutdown_all(&self) -> bool {
         self.closing.store(true, SeqCst);
         let ids: Vec<String> = self.lock().turns.keys().cloned().collect();

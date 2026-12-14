@@ -185,7 +185,7 @@ async fn live_handoff_codex_to_claude() {
         let (model, effort) = cheap(kind);
         let choice = ConvChoice { agent: kind, model: Some(model.into()), effort: Some(effort.into()) };
         let p = plan_send(&h, conv, "/tmp", &choice, q, q, &[], 2).unwrap();
-        rec.begin_turn(conv, p.answer, kind, p.slash);
+        rec.begin_turn(conv, p.answer, kind, p.slash, p.start.resume.clone());
         if kind == AgentKind::Claude {
             assert!(p.text.contains(&value), "the handoff carries the output: {}", p.text);
         }
