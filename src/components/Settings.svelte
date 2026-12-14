@@ -19,6 +19,13 @@
   } = $props();
 
   let tab = $state<"general" | "provider" | "shortcuts">("general");
+  // The one shortcut being recorded: starting another stops it (the dock is told while any records).
+  let recordingAction = $state<string | null>(null);
+  const recorder = (action: string) => (on: boolean) => {
+    if (on) recordingAction = action;
+    else if (recordingAction === action) recordingAction = null;
+    onrecording(recordingAction !== null);
+  };
   // What the controls show: the stored value, until the user changes it (then Rust's answer or the old value again).
   let autostart = $derived(cfg.autostart);
   let glass = $derived(cfg.glass_opacity);
@@ -124,7 +131,7 @@
       </label>
     {:else if tab === "shortcuts"}
       {#each HOTKEYS as h (h.action)}
-        <HotkeyField {lang} label={t(h.label, lang)} value={cfg[h.field]} defaultValue={h.def} {resetTick} {onrecording} onsave={saveHotkey(h.action)} />
+        <HotkeyField {lang} label={t(h.label, lang)} value={cfg[h.field]} defaultValue={h.def} {resetTick} recording={recordingAction === h.action} onrecording={recorder(h.action)} onsave={saveHotkey(h.action)} />
       {/each}
     {:else}
       {#each AGENTS as a (a.kind)}

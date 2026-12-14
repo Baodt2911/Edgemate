@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   refreshProvider: vi.fn(),
   logout: vi.fn(),
   setDockWidth: vi.fn(),
+  setHotkey: vi.fn(),
 }));
 vi.mock("$lib/api", () => api);
 const { default: Settings } = await import("./Settings.svelte");
@@ -140,6 +141,42 @@ describe("Settings width slider", () => {
   it("width_slider_follows_the_stored_width", () => {
     render({ cfg: cfg({ dock_width: 640 }) });
     expect(q<HTMLInputElement>("input.dwidth").value).toBe("640");
+  });
+});
+
+describe("Settings shortcut recording", () => {
+  const fields = () => [...document.body.querySelectorAll<HTMLButtonElement>("button.hkfield")];
+  it("starting_a_second_field_stops_the_first_and_the_key_goes_to_the_second", async () => {
+    api.setHotkey.mockImplementation(async (_a: string, spec: string) => ({ ...(props.cfg as AppConfig), hotkey_model: spec }));
+    const onrecording = vi.fn();
+    render({ onrecording });
+    tab("Phím tắt");
+    const [first, second, third] = fields();
+    first.click(); flushSync();
+    second.click(); flushSync();
+    expect(fields().map((f) => f.classList.contains("rec"))).toEqual([false, true, false]);
+    expect(onrecording).toHaveBeenLastCalledWith(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyK", key: "k", ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
+    await flush();
+    expect(api.setHotkey).toHaveBeenCalledTimes(1);
+    expect(api.setHotkey).toHaveBeenCalledWith("new_chat", "Ctrl+Alt+K");
+    expect(fields().some((f) => f.classList.contains("rec"))).toBe(false);
+    expect(onrecording).toHaveBeenLastCalledWith(false);
+    void third;
+  });
+  it("leaving_the_tab_or_the_panel_while_recording_clears_the_dock_flag", () => {
+    const onrecording = vi.fn();
+    render({ onrecording });
+    tab("Phím tắt");
+    fields()[0].click(); flushSync();
+    expect(onrecording).toHaveBeenLastCalledWith(true);
+    tab("Chung");
+    expect(onrecording).toHaveBeenLastCalledWith(false);
+    tab("Phím tắt");
+    fields()[2].click(); flushSync();
+    expect(onrecording).toHaveBeenLastCalledWith(true);
+    unmount(app!); app = null;
+    expect(onrecording).toHaveBeenLastCalledWith(false);
   });
 });
 

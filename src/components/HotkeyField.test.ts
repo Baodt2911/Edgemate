@@ -80,4 +80,26 @@ describe("HotkeyField", () => {
     render();
     expect(document.body.querySelector("button.hkdefault")).toBeNull();
   });
+  it("unmounting_while_recording_tells_the_dock_it_stopped", () => {
+    const p = render();
+    field().click(); flushSync();
+    expect(p.onrecording).toHaveBeenLastCalledWith(true);
+    unmount(app!); app = null;
+    expect(p.onrecording).toHaveBeenLastCalledWith(false);
+  });
+  it("a_field_not_recording_does_not_report_on_unmount", () => {
+    const p = render();
+    unmount(app!); app = null;
+    expect(p.onrecording).not.toHaveBeenCalled();
+  });
+  it("controlled_recording_flag_stops_a_field_when_another_starts", () => {
+    const p = render({ recording: true });
+    expect(field().textContent).toBe("Nhấn tổ hợp phím…");
+    unmount(app!); app = null; document.body.innerHTML = "";
+    const q = render({ recording: false });
+    expect(field().textContent).toBe("Ctrl+N");
+    field().click(); flushSync();
+    expect(q.onrecording).toHaveBeenLastCalledWith(true);
+    void p;
+  });
 });
