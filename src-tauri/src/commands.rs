@@ -223,17 +223,35 @@ pub async fn send_prompt(
     // The agent gets the plain text of the draft as recorded (one source for both).
     let raw = raw.unwrap_or(text);
     let text = plain_text(&raw);
-    // A saved chat keeps its folder; a new one runs in an allowed folder.
-    let cwd = match history.folder(&conv_id) {
-        Ok(Some(f)) => PathBuf::from(f),
-        _ => allowed_dir(&app, cwd.as_deref()),
-    };
     // Reserve the turn before returning so Stop can always reach it. A refused send records
     // nothing and is answered to its caller only; the running turn is untouched.
     let turn = mgr.reserve_for(&conv_id, agent).map_err(|r| match r {
         Reject::Busy => "busy".to_string(),
         Reject::Limit => "limit".to_string(),
     })?;
+    // Checked with the turn held (a switch blocks the chat, so the two never overlap): a saved
+    // chat keeps its agent and folder; a new one runs in an allowed folder.
+    let cwd = match send_target(&history, &conv_id, agent) {
+        Ok(Some(f)) => f,
+        Ok(None) => allowed_dir(&app, cwd.as_deref()),
+        Err(e) => {
+            mgr.release(&conv_id, turn);
+            return Err(e);
+        }
+    };
+    let skills = match skills.unwrap_or_default() {
+        s if s.is_empty() => s,
+        s => {
+            let (cat, _) = app.state::<Catalogs>().0.get(agent, &cwd.display().to_string());
+            match allowed_skills(s, &cat.skills) {
+                Ok(s) => s,
+                Err(e) => {
+                    mgr.release(&conv_id, turn);
+                    return Err(e);
+                }
+            }
+        }
+    };
     let choice = ConvChoice { agent, model: model.clone(), effort: effort.clone() };
     let planned = {
         let (h, conv, folder, choice, images) = (history.clone(), conv_id.clone(), cwd.display().to_string(), choice.clone(), images.clone());
@@ -252,7 +270,7 @@ pub async fn send_prompt(
     if let Some(s) = recorder.open_conv(Some(conv_id.clone())) {
         let _ = app.emit("conversation-updated", s);
     }
-    let prompt = Prompt { text: planned.text, images, skills: skills.unwrap_or_default(), model, effort };
+    let prompt = Prompt { text: planned.text, images, skills, model, effort };
     let base = prompt.clone();
     let start = Start {
         resume: planned.start.resume,
@@ -324,9 +342,50 @@ pub fn load_conversation(hist: State<Hist>, id: String) -> Option<Conversation> 
 /// The dock shows conversation `id` (None: a new, unsaved one): its replies are seen.
 #[tauri::command]
 pub fn open_conversation(app: AppHandle, hist: State<Hist>, id: Option<String>) {
+    let id = id.filter(|i| valid_id(i));
     if let Some(s) = hist.recorder.open_conv(id) {
         let _ = app.emit("conversation-updated", s);
     }
+}
+
+/// The skills of a send, checked at the trust boundary: each must be one the agent's catalog
+/// lists for the conversation's folder (a path is handed to the agent as a skill file).
+pub fn allowed_skills(given: Vec<SkillRef>, known: &[crate::agent::catalog::SkillInfo]) -> Result<Vec<SkillRef>, String> {
+    if given.iter().all(|s| known.iter().any(|k| k.name == s.name && k.path == s.path)) {
+        Ok(given)
+    } else {
+        Err("bad_request".into())
+    }
+}
+
+/// Where a send to `agent` goes: a saved chat only to the agent it is set to (another one goes
+/// through switch_agent first) and in its own folder; None for a new chat.
+pub fn send_target(h: &History, conv: &str, agent: AgentKind) -> Result<Option<PathBuf>, String> {
+    let choice = h.choice(conv).map_err(|_| "history_failed".to_string())?;
+    match choice {
+        None => Ok(None),
+        Some(c) if c.agent != agent => Err("use_switch".into()),
+        Some(_) => h.folder(conv).map_err(|_| "history_failed".to_string())?.map(|f| Some(PathBuf::from(f))).ok_or_else(|| "history_failed".into()),
+    }
+}
+
+/// Switch a saved conversation to another agent: no turn may start meanwhile, none may be
+/// running, and the choice and its notice are written together.
+pub fn switch_now(mgr: &SessionManager, h: &History, id: &str, choice: &ConvChoice) -> Result<(), String> {
+    mgr.block(id);
+    let r = (|| {
+        if mgr.running(id) {
+            return Err("busy".to_string());
+        }
+        let code = format!("switched:{}", serde_json::to_value(choice.agent).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default());
+        match h.switch_choice(id, choice, &code, now_ms()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("not_found".into()),
+            Err(_) => Err("history_failed".into()),
+        }
+    })();
+    mgr.unblock(id);
+    r
 }
 
 /// Switch the conversation to another agent (nothing is sent until the next message).
@@ -335,15 +394,8 @@ pub fn switch_agent(agents: State<Agents>, hist: State<Hist>, id: String, choice
     if !valid_id(&id) {
         return Err("bad_request".into());
     }
-    if agents.0.running(&id) {
-        return Err("busy".into());
-    }
-    if hist.history.exists(&id).unwrap_or(false) {
-        let _ = hist.history.set_choice(&id, &choice);
-        let code = format!("switched:{}", serde_json::to_value(choice.agent).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default());
-        let _ = hist.history.add_notice(&id, &code, Some(choice.agent), now_ms(), None);
-    }
-    Ok(())
+    hist.durable()?;
+    switch_now(&agents.0, &hist.history, &id, &choice)
 }
 
 /// Model or thinking level changed within the same agent (another agent goes through switch_agent).
@@ -352,14 +404,20 @@ pub fn set_choice(agents: State<Agents>, hist: State<Hist>, id: String, choice: 
     if !valid_id(&id) {
         return Err("bad_request".into());
     }
-    if agents.0.running(&id) {
-        return Err("busy".into());
-    }
-    match hist.history.choice(&id).map_err(|_| "history_failed".to_string())? {
-        None => Ok(()), // not saved yet: the first send records the choice
-        Some(cur) if cur.agent != choice.agent => Err("use_switch".into()),
-        Some(_) => hist.history.set_choice(&id, &choice).map_err(|_| "history_failed".into()),
-    }
+    // Blocked meanwhile, like a switch: a send never sees half a change.
+    agents.0.block(&id);
+    let r = (|| {
+        if agents.0.running(&id) {
+            return Err("busy".to_string());
+        }
+        match hist.history.choice(&id).map_err(|_| "history_failed".to_string())? {
+            None => Ok(()), // not saved yet: the first send records the choice
+            Some(cur) if cur.agent != choice.agent => Err("use_switch".into()),
+            Some(_) => hist.history.set_choice(&id, &choice).map_err(|_| "history_failed".into()),
+        }
+    })();
+    agents.0.unblock(&id);
+    r
 }
 
 #[tauri::command]
@@ -485,6 +543,50 @@ pub fn start_reaper(mgr: Arc<SessionManager>) {
 mod tests {
     use super::*;
     use crate::agent::ToolKind;
+
+    fn codex_chat() -> crate::history::History {
+        let h = crate::history::History::open_in_memory().unwrap();
+        let c = crate::history::ConvChoice { agent: crate::config::AgentKind::Codex, model: None, effort: None };
+        h.ensure_conversation("c", "/w", &c, 1).unwrap();
+        h
+    }
+
+    #[test]
+    fn a_saved_chat_is_sent_only_to_its_agent_and_folder() {
+        use crate::config::AgentKind;
+        let h = codex_chat();
+        assert_eq!(send_target(&h, "c", AgentKind::Claude), Err("use_switch".to_string()));
+        assert_eq!(send_target(&h, "c", AgentKind::Codex), Ok(Some(PathBuf::from("/w"))));
+        assert_eq!(send_target(&h, "new", AgentKind::Claude), Ok(None));
+    }
+
+    #[tokio::test]
+    async fn a_switch_is_written_whole_or_refused() {
+        use crate::agent::manager::SessionManager;
+        use crate::config::AgentKind;
+        let mgr = SessionManager::new(|_| crate::agent::launch::LaunchSpec { kind: AgentKind::Agy, program: "false".into(), args: vec![], envs: vec![] });
+        let h = codex_chat();
+        let claude = crate::history::ConvChoice { agent: AgentKind::Claude, model: Some("m".into()), effort: None };
+        assert_eq!(switch_now(&mgr, &h, "missing", &claude), Err("not_found".to_string()));
+        let t = mgr.reserve_for("c", AgentKind::Codex).unwrap();
+        assert_eq!(switch_now(&mgr, &h, "c", &claude), Err("busy".to_string()));
+        mgr.release("c", t);
+        assert_eq!(switch_now(&mgr, &h, "c", &claude), Ok(()));
+        assert_eq!(h.choice("c").unwrap().unwrap().agent, AgentKind::Claude);
+        let last = h.load("c").unwrap().unwrap().messages.pop().unwrap();
+        assert_eq!(last.text, "switched:claude");
+        assert!(mgr.reserve_for("c", AgentKind::Claude).is_ok(), "the chat is not left blocked");
+    }
+
+    #[test]
+    fn only_skills_the_catalog_lists_are_sent() {
+        use crate::agent::catalog::SkillInfo;
+        let known = vec![SkillInfo { name: "review".into(), description: String::new(), path: "/w/.codex/skills/review/SKILL.md".into() }];
+        let ok = SkillRef { name: "review".into(), path: "/w/.codex/skills/review/SKILL.md".into() };
+        assert_eq!(allowed_skills(vec![ok.clone()], &known), Ok(vec![ok]));
+        let forged = SkillRef { name: "review".into(), path: "/home/u/.ssh/id_ed25519".into() };
+        assert_eq!(allowed_skills(vec![forged], &known), Err("bad_request".to_string()));
+    }
 
     #[test]
     fn tool_details_never_reach_the_webview() {

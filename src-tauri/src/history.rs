@@ -440,6 +440,25 @@ impl History {
         Ok(seq)
     }
 
+    /// Move a saved conversation to another agent: its choice and the notice, in one write.
+    /// Returns false when there is no such conversation.
+    pub fn switch_choice(&self, conv: &str, c: &ConvChoice, code: &str, now: i64) -> R<bool> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let n = tx.execute("UPDATE conversations SET agent=?2, model=?3, effort=?4 WHERE id=?1", params![conv, agent_str(c.agent), c.model, c.effort])?;
+        if n == 0 {
+            return Ok(false);
+        }
+        let seq = Self::next_seq(&tx, conv)?;
+        tx.execute(
+            "INSERT INTO messages(conv, seq, role, text, agent, status, created_at) VALUES(?1, ?2, 'notice', ?3, ?4, 'done', ?5)",
+            params![conv, seq, code, agent_str(c.agent), now],
+        )?;
+        Self::touch(&tx, conv, now)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// A send, all at once: the conversation (created on its first message), its choice, the
     /// question with its images and an empty running answer. Returns (question seq, answer seq).
     pub fn begin_send(&self, conv: &str, folder: &str, c: &ConvChoice, raw: &str, images: &[PathBuf], now: i64) -> R<(i64, i64)> {
