@@ -1,0 +1,133 @@
+//! Tray icon, global hotkey, single-instance toggle.
+use crate::config::{AppConfig, Language};
+use std::str::FromStr;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+pub const DOCK: &str = "dock";
+
+/// Parse "Super+A", "Ctrl+Alt+A", "Alt+Space" (case-insensitive) into a Shortcut.
+pub fn parse_hotkey(s: &str) -> Result<Shortcut, String> {
+    let s = s.trim();
+    if s.is_empty() || s.split('+').any(|p| p.trim().is_empty()) {
+        return Err(format!("invalid hotkey: {s:?}"));
+    }
+    Shortcut::from_str(s).map_err(|e| format!("invalid hotkey {s:?}: {e}"))
+}
+
+/// Whether the UI language is Vietnamese (System → from LANG/LC_ALL).
+pub fn is_vi(cfg: &AppConfig) -> bool {
+    match cfg.language {
+        Language::Vi => true,
+        Language::En => false,
+        Language::System => ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .iter()
+            .filter_map(|k| std::env::var(k).ok())
+            .find(|v| !v.is_empty())
+            .map(|v| v.to_lowercase().starts_with("vi"))
+            .unwrap_or(false),
+    }
+}
+
+/// Show the dock (positioned by crate::dock) or hide it.
+pub fn toggle_dock(app: &AppHandle) {
+    let Some(win) = app.get_webview_window(DOCK) else { return };
+    if win.is_visible().unwrap_or(false) {
+        hide(app);
+    } else {
+        show(app);
+    }
+}
+
+pub fn show(app: &AppHandle) {
+    let Some(win) = app.get_webview_window(DOCK) else { return };
+    crate::dock::before_show(app, &win);
+    let _ = win.show();
+    let _ = win.set_focus();
+    let _ = app.emit("dock-shown", ());
+}
+
+pub fn hide(app: &AppHandle) {
+    let Some(win) = app.get_webview_window(DOCK) else { return };
+    crate::dock::before_hide(app, &win);
+    let _ = win.hide();
+}
+
+#[tauri::command]
+pub fn hide_dock(app: AppHandle) {
+    hide(&app);
+}
+
+pub fn setup_tray(app: &AppHandle, cfg: &AppConfig) -> tauri::Result<()> {
+    let vi = is_vi(cfg);
+    let toggle = MenuItem::with_id(app, "toggle", if vi { "Hiện / Ẩn dock" } else { "Show / hide dock" }, true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", if vi { "Cài đặt…" } else { "Settings…" }, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", if vi { "Thoát" } else { "Quit" }, true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&toggle, &settings, &quit])?;
+    let mut builder = TrayIconBuilder::with_id("edgemate").tooltip("Edgemate").menu(&menu).on_menu_event(|app, ev| match ev.id().as_ref() {
+        "toggle" => toggle_dock(app),
+        "settings" => {
+            show(app);
+            let _ = app.emit("open-settings", ());
+        }
+        "quit" => app.exit(0),
+        _ => {}
+    });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
+/// Register the toggle hotkey; on failure emit `hotkey-error` (tray still works).
+pub fn register_hotkey(app: &AppHandle, spec: &str) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    let res = parse_hotkey(spec).and_then(|sc| {
+        gs.on_shortcut(sc, |app, _sc, ev| {
+            if ev.state == ShortcutState::Pressed {
+                toggle_dock(app);
+            }
+        })
+        .map_err(|e| e.to_string())
+    });
+    if let Err(msg) = &res {
+        eprintln!("edgemate: hotkey registration failed: {msg}");
+        let _ = app.emit("hotkey-error", serde_json::json!({ "message": msg }));
+    }
+    res
+}
+
+/// Handle a second launch: `--toggle` toggles the running instance.
+pub fn on_second_instance(app: &AppHandle, args: &[String]) {
+    if args.iter().any(|a| a == "--toggle") {
+        toggle_dock(app);
+    } else {
+        show(app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_super_a() {
+        assert!(parse_hotkey("Super+A").is_ok());
+    }
+
+    #[test]
+    fn is_case_insensitive() {
+        assert_eq!(parse_hotkey("ctrl+alt+a").unwrap(), parse_hotkey("Ctrl+Alt+A").unwrap());
+    }
+
+    #[test]
+    fn rejects_empty_and_dangling_and_unknown() {
+        assert!(parse_hotkey("").is_err());
+        assert!(parse_hotkey("Super+").is_err());
+        assert!(parse_hotkey("Foo+A").is_err());
+    }
+}

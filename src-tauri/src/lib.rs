@@ -1,4 +1,6 @@
 pub mod config;
+pub mod dock;
+pub mod shell;
 
 use config::AppConfig;
 use std::sync::Mutex;
@@ -32,14 +34,18 @@ fn set_config(app: tauri::AppHandle, state: State<AppState>, mut cfg: AppConfig)
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| shell::on_second_instance(app, &args)))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let cfg = config::load(&config_dir(app.handle()));
             let _ = std::fs::create_dir_all(&cfg.default_cwd);
+            shell::setup_tray(app.handle(), &cfg)?;
+            let _ = shell::register_hotkey(app.handle(), &cfg.hotkey_toggle);
             app.manage(AppState { config: Mutex::new(cfg) });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_config, set_config])
+        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
