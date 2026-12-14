@@ -82,7 +82,7 @@ pub fn setup_tray(app: &AppHandle, cfg: &AppConfig) -> tauri::Result<()> {
             show(app);
             let _ = app.emit("open-settings", ());
         }
-        "quit" => app.exit(0),
+        "quit" => crate::commands::quit(app),
         _ => {}
     });
     if let Some(icon) = app.default_window_icon() {

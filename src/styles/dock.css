@@ -40,4 +40,9 @@ button{font:inherit;color:inherit}
 .send{margin-left:auto;width:34px;height:34px;border-radius:50%;border:0;background:var(--acc);color:#fff;cursor:pointer;display:grid;place-items:center;transition:transform .12s,filter .15s}
 .send:hover{transform:translateY(-1px);filter:brightness(1.08)}.send:active{transform:scale(.93)}
 .send svg{width:17px;height:17px}
+.menuwrap{position:relative}
+.menu{position:absolute;right:0;top:40px;min-width:200px;padding:5px;border-radius:14px;background:rgba(20,23,28,.96);border:1px solid var(--edge);box-shadow:0 14px 40px rgba(0,0,0,.45);z-index:10}
+.menu button{display:flex;justify-content:space-between;align-items:center;width:100%;border:0;background:transparent;padding:8px 11px;border-radius:9px;cursor:pointer;text-align:left;font-size:13px}
+.menu button:hover{background:var(--g3)}.menu small{color:var(--mut);font-size:12px}
+.err code{cursor:pointer}
 .toast{position:absolute;left:10px;right:10px;top:54px;padding:9px 12px;border-radius:12px;background:rgba(229,179,57,.18);border:1px solid rgba(229,179,57,.4);font-size:12.5px;z-index:5}

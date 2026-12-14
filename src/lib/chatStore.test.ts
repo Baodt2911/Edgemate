@@ -1,0 +1,41 @@
+import { expect, test } from "vitest";
+import { applyEvent, createChat, userMessage } from "./chatStore";
+import { summarizeActivity } from "./activity";
+
+const d = (text: string) => ({ type: "text_delta", conv_id: "c1", text }) as const;
+
+test("deltas append to the current assistant message", () => {
+  let s = userMessage(createChat("c1"), "hi");
+  s = applyEvent(s, d("Hello "));
+  s = applyEvent(s, d("world"));
+  expect(s.messages.map((m) => [m.role, m.text])).toEqual([["user", "hi"], ["assistant", "Hello world"]]);
+  expect(s.running).toBe(true);
+});
+
+test("turn end stops running", () => {
+  let s = userMessage(createChat("c1"), "hi");
+  s = applyEvent(s, d("ok"));
+  s = applyEvent(s, { type: "turn_end", conv_id: "c1", stop_reason: "end_turn" });
+  expect(s.running).toBe(false);
+});
+
+test("error keeps partial text and shows hint", () => {
+  let s = userMessage(createChat("c1"), "hi");
+  s = applyEvent(s, d("Hel"));
+  s = applyEvent(s, { type: "error", conv_id: "c1", message: "boom", hint: "agy acp --login" });
+  expect(s.messages.at(-1)?.text).toBe("Hel");
+  expect(s.error).toEqual({ message: "boom", hint: "agy acp --login" });
+  expect(s.running).toBe(false);
+});
+
+test("tool events counted on the message", () => {
+  let s = userMessage(createChat("c1"), "hi");
+  s = applyEvent(s, { type: "tool", conv_id: "c1", kind: "command", title: "ls" });
+  s = applyEvent(s, { type: "tool", conv_id: "c1", kind: "command", title: "pwd" });
+  expect(summarizeActivity(s.messages.at(-1)!.tools)).toEqual({ commands: 2, files: 0 });
+});
+
+test("events for another conversation are ignored", () => {
+  const s = userMessage(createChat("c1"), "hi");
+  expect(applyEvent(s, { type: "text_delta", conv_id: "other", text: "x" })).toBe(s);
+});

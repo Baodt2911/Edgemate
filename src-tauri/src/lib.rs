@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod commands;
 pub mod config;
 pub mod dock;
 pub mod glass;
@@ -38,6 +39,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| shell::on_second_instance(app, &args)))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let cfg = config::load(&config_dir(app.handle()));
@@ -48,9 +50,12 @@ pub fn run() {
             shell::setup_tray(app.handle(), &cfg)?;
             let _ = shell::register_hotkey(app.handle(), &cfg.hotkey_toggle);
             app.manage(AppState { config: Mutex::new(cfg) });
+            let mgr = std::sync::Arc::new(agent::manager::SessionManager::new(agent::manager::default_command));
+            commands::start_reaper(mgr.clone());
+            app.manage(commands::Agents(mgr));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock, glass::glass_background])
+        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::pick_folder, commands::quit_app])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

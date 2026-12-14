@@ -1,0 +1,66 @@
+//! Chat commands: prompts go to the SessionManager, events come back as `agent-event`.
+use crate::agent::manager::SessionManager;
+use crate::config::AgentKind;
+use crate::AppState;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+pub struct Agents(pub Arc<SessionManager>);
+
+#[tauri::command]
+pub fn send_prompt(app: AppHandle, agents: State<Agents>, state: State<AppState>, conv_id: String, agent: AgentKind, text: String, cwd: Option<String>) {
+    let cwd = cwd.map(PathBuf::from).unwrap_or_else(|| state.config.lock().unwrap().default_cwd.clone());
+    let mgr = agents.0.clone();
+    tauri::async_runtime::spawn(async move {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let forward = {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                while let Some(ev) = rx.recv().await {
+                    let _ = app.emit("agent-event", ev);
+                }
+            })
+        };
+        mgr.send(&conv_id, agent, cwd, text, tx).await;
+        let _ = forward.await;
+    });
+}
+
+#[tauri::command]
+pub async fn cancel_prompt(agents: State<'_, Agents>, conv_id: String) -> Result<(), String> {
+    agents.0.cancel(&conv_id).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    app.dialog().file().blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.display().to_string())
+}
+
+/// Stop every agent, then exit (used by the in-app menu and the tray).
+pub fn quit(app: &AppHandle) {
+    let mgr = app.state::<Agents>().0.clone();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        mgr.shutdown_all().await;
+        app.exit(0);
+    });
+}
+
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    quit(&app);
+}
+
+/// Background reaper: agents idle for 10 minutes after their last turn are stopped.
+pub fn start_reaper(mgr: Arc<SessionManager>) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            mgr.reap_idle(std::time::Duration::from_secs(600)).await;
+        }
+    });
+}

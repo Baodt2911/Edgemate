@@ -14,6 +14,11 @@ const MESSAGES = {
   errorTitle: { vi: "Có lỗi xảy ra", en: "Something went wrong" },
   runThis: { vi: "Chạy lệnh này trong terminal:", en: "Run this in a terminal:" },
   hotkeyError: { vi: "Không đăng ký được phím tắt: {message}", en: "Could not register the hotkey: {message}" },
+  menu: { vi: "Menu", en: "Menu" },
+  hideDock: { vi: "Ẩn dock", en: "Hide dock" },
+  settings: { vi: "Cài đặt…", en: "Settings…" },
+  quit: { vi: "Thoát", en: "Quit" },
+  settingsSoon: { vi: "Bảng cài đặt sẽ có ở bản tiếp theo. Hiện tại: phím tắt {hotkey}.", en: "The settings panel lands in the next version. Current hotkey: {hotkey}." },
   hint: { vi: "Enter gửi · Shift+Enter xuống dòng · Esc ẩn", en: "Enter to send · Shift+Enter for a new line · Esc to hide" },
 } as const;
 
