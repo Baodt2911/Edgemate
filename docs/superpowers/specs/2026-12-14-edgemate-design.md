@@ -124,6 +124,14 @@ Enter gửi, Shift+Enter xuống dòng, Esc ẩn.
 ### 7.5 Cài đặt (popup nhỏ từ tray)
 Các phím tắt (đổi được) · hiện quota · độ trong suốt kính · độ rộng dock · agent nào bật + model mặc định · thư mục mặc định · tự khởi động cùng máy · đường dẫn tuỳ chỉnh tới CLI · agent ACP tuỳ thêm.
 
+### 7.6 Hiệu ứng kính và hiệu năng
+- Mockup làm mờ ảnh nền trong trang bằng CSS; app thật không làm thế được vì desktop nằm ngoài webview. Cách làm:
+  - **macOS**: vibrancy gốc (NSVisualEffectView), **Windows 11**: Acrylic/Mica (ví dụ crate `window-vibrancy`), Windows 10: nền tối mờ đặc.
+  - **Linux X11**: dock giữ chỗ riêng nên phía sau chỉ có hình nền → đọc hình nền hiện tại (Cinnamon/GNOME: gsettings `picture-uri` + `picture-options`), cắt đúng vùng dock theo cách hiển thị (zoom/scaled…), làm mờ một lần, dùng làm nền; đổi hình nền hoặc độ rộng thì tính lại. Không lấy được hình nền → nền tối đặc.
+  - Wayland/không giữ chỗ được → nền tối đặc.
+- Mục tiêu: RAM của Edgemate (không tính CLI) khi rảnh ≲150 MB; hiện dock bằng phím tắt < 100 ms (giữ webview sống khi ẩn); CPU ~0% khi rảnh; streaming markdown chỉ render phần mới.
+- Mockup tham chiếu: `docs/mockups/dock.html` (bản v7). Nguồn sự thật cho bố cục, màu, chữ, trạng thái.
+
 ## 8. Để người làm tự quyết
 Framework UI, thư viện markdown, cấu trúc thư mục, cách test, định dạng file cấu hình, icon, auto-update (có thể bỏ ở bản đầu), mục tiêu RAM khi rảnh (~150 MB là hợp lý).
 
