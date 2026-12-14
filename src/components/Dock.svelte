@@ -41,7 +41,18 @@
 
   function showToast(msg: string, ms = 6000) { toast = msg; setTimeout(() => (toast = null), ms); }
   const glass = createGlass(api.glassBackground, (v) => (bg = v), api.dockVisible);
-  const onShown = () => { away = false; glass.refresh(); composer?.focus(); };
+  let dockEl: HTMLDivElement;
+  // Explicit keyframes: a CSS transition does not start when the "away" style was set while the
+  // window was hidden (WebKit never computed it), so the entrance is driven by the Web Animations API.
+  function slideIn() {
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const from = reduced ? { opacity: 0 } : { opacity: 0, transform: "translateX(14px)" };
+    const to = reduced ? { opacity: 1 } : { opacity: 1, transform: "translateX(0)" };
+    for (const el of Array.from(dockEl?.children ?? [])) {
+      (el as HTMLElement).animate([from, to], { duration: 260, easing: "cubic-bezier(.2,.8,.2,1)", fill: "backwards" });
+    }
+  }
+  const onShown = () => { slideIn(); away = false; glass.refresh(); composer?.focus(); };
 
   onMount(() => {
     const un: Promise<() => void>[] = [];
@@ -104,7 +115,7 @@
   }
 </script>
 
-<div class="dock" class:away style={bg ? `background-image:url(${bg})` : ""}>
+<div class="dock" class:away bind:this={dockEl} style={bg ? `background-image:url(${bg})` : ""}>
   <div class="head">
     <div class="ctitle">{chat.messages[0]?.text.slice(0, 42) ?? t("newChat", lang)}</div>
     <button class="ib" type="button" title={canStartNewChat(chat) ? t("newChat", lang) : t("newChatBlocked", lang)} aria-label={t("newChat", lang)} disabled={!canStartNewChat(chat)} onclick={newChat}>
