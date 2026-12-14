@@ -903,6 +903,7 @@ dependencies = [
  "dirs 6.0.0",
  "gtk",
  "image",
+ "libc",
  "raw-window-handle",
  "serde",
  "serde_json",
