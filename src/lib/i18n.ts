@@ -71,6 +71,7 @@ const MESSAGES = {
   imageMissing: { vi: "Ảnh không còn", en: "Image missing" },
   err_storage: { vi: "Không mở được file lịch sử nên chưa gửi hay xoá được gì. Hãy khởi động lại Edgemate.", en: "The history file could not be opened, so nothing can be sent or deleted. Restart Edgemate." },
   err_gone: { vi: "Cuộc trò chuyện này đã bị xoá.", en: "This chat was deleted." },
+  err_cleanup: { vi: "Đã xoá cuộc trò chuyện, nhưng còn vài ảnh chưa xoá được (sẽ thử lại sau).", en: "The chat was deleted, but some of its images could not be removed yet (tried again later)." },
   err_delete: { vi: "Không xoá được cuộc trò chuyện này.", en: "This chat could not be deleted." },
   err_delete_some: { vi: "Có cuộc trò chuyện không xoá được.", en: "Some chats could not be deleted." },
   catalogLoading: { vi: "Đang đọc danh sách model và skill của thư mục này. Gửi lại sau giây lát.", en: "Reading this folder's models and skills. Send again in a moment." },

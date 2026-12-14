@@ -88,14 +88,32 @@ pub fn known_folders(picked: &HashSet<PathBuf>, h: &History) -> HashSet<PathBuf>
 }
 
 /// Remove image files, only inside `dir` (paths compared after resolving links).
-fn remove_files(dir: &Path, files: Vec<PathBuf>) -> usize {
-    let Ok(root) = dir.canonicalize() else { return 0 };
-    files.into_iter().filter(|f| f.canonicalize().is_ok_and(|c| c.starts_with(&root)) && std::fs::remove_file(f).is_ok()).count()
+/// Images that could not be removed when their chat was deleted: tried again (if still unused) at
+/// the next delete; the startup sweep also takes them once they are a day old.
+static LEFT_OVER: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn remove_files(h: &History, data_dir: &Path, files: Vec<PathBuf>) -> Result<usize, String> {
+    let again: Vec<PathBuf> = std::mem::take(&mut *LEFT_OVER.lock().unwrap());
+    if !again.is_empty() {
+        let in_use = h.images_in_use().unwrap_or_default();
+        let free: Vec<PathBuf> = again.into_iter().filter(|p| !in_use.contains(p)).collect();
+        let (_, still) = crate::attachments::remove_owned(data_dir, free);
+        LEFT_OVER.lock().unwrap().extend(still);
+    }
+    let (n, failed) = crate::attachments::remove_owned(data_dir, files);
+    if failed.is_empty() {
+        Ok(n)
+    } else {
+        LEFT_OVER.lock().unwrap().extend(failed);
+        Err("cleanup_partial".into())
+    }
 }
 
 /// Delete a conversation: no new turn may start there meanwhile; its turn and agents stop first
 /// (nothing is deleted if they do not), then it leaves the history and its own images go.
-pub async fn delete_now(mgr: &SessionManager, h: &History, files: &Files, attachments: &Path, id: &str) -> Result<usize, String> {
+/// `data_dir` holds the attachments folder. Err("cleanup_partial"): the chat is gone, some of its
+/// images could not be removed.
+pub async fn delete_now(mgr: &SessionManager, h: &History, files: &Files, data_dir: &Path, id: &str) -> Result<usize, String> {
     mgr.block(id);
     let r = async {
         if !mgr.discard(id).await {
@@ -103,8 +121,8 @@ pub async fn delete_now(mgr: &SessionManager, h: &History, files: &Files, attach
         }
         // No send is between checking its images and recording them: what is still in use is known.
         let _f = files.lock().await;
-        let gone = h.delete(id).map_err(|_| "delete_failed".to_string())?;
-        Ok(remove_files(attachments, gone))
+        let gone = h.delete(id).map_err(|_| "delete_failed".to_string())?.ok_or_else(|| "not_found".to_string())?;
+        remove_files(h, data_dir, gone)
     }
     .await;
     mgr.unblock(id);
@@ -114,7 +132,7 @@ pub async fn delete_now(mgr: &SessionManager, h: &History, files: &Files, attach
 /// Delete exactly the conversations in `ids` (the list confirmed by the user); no turn may start
 /// anywhere meanwhile. Returns the ids deleted and those that could not be (a turn that would not
 /// stop, a failed write). An image whose file could not be removed is left to the startup sweep.
-pub async fn delete_many(mgr: &SessionManager, h: &History, files: &Files, attachments: &Path, ids: &[String]) -> (Vec<String>, Vec<String>) {
+pub async fn delete_many(mgr: &SessionManager, h: &History, files: &Files, data_dir: &Path, ids: &[String]) -> (Vec<String>, Vec<String>) {
     mgr.block_all(true);
     let (mut done, mut failed) = (vec![], vec![]);
     for id in ids {
@@ -124,10 +142,11 @@ pub async fn delete_many(mgr: &SessionManager, h: &History, files: &Files, attac
         }
         let _f = files.lock().await;
         match h.delete(id) {
-            Ok(gone) => {
-                remove_files(attachments, gone);
+            Ok(Some(gone)) => {
+                let _ = remove_files(h, data_dir, gone); // left over files are retried later
                 done.push(id.clone());
             }
+            Ok(None) => {} // deleted meanwhile by another delete: no second event
             Err(_) => failed.push(id.clone()),
         }
     }
@@ -473,12 +492,15 @@ pub async fn delete_conversation(app: AppHandle, id: String) -> Result<(), Strin
     if !history.exists(&id).unwrap_or(false) {
         return Err("not_found".into());
     }
-    let dir = app.path().app_data_dir().map_err(|_| "delete_failed".to_string())?.join("attachments");
+    let dir = app.path().app_data_dir().map_err(|_| "delete_failed".to_string())?;
     let files = app.state::<Hist>().files.clone();
-    delete_now(&mgr, &history, &files, &dir, &id).await?;
-    app.state::<Hist>().recorder.forget(&id);
-    let _ = app.emit("conversation-deleted", id);
-    Ok(())
+    let r = delete_now(&mgr, &history, &files, &dir, &id).await;
+    // Gone from the history (even when some of its images could not be removed).
+    if matches!(&r, Ok(_)) || r.as_ref().err().is_some_and(|e| e == "cleanup_partial") {
+        app.state::<Hist>().recorder.forget(&id);
+        let _ = app.emit("conversation-deleted", id);
+    }
+    r.map(|_| ())
 }
 
 /// Delete the chats listed now; a chat started meanwhile is kept.
@@ -487,7 +509,7 @@ pub async fn delete_all_conversations(app: AppHandle) -> Result<(), String> {
     app.state::<Hist>().durable()?;
     let mgr = app.state::<Agents>().0.clone();
     let history = app.state::<Hist>().history.clone();
-    let dir = app.path().app_data_dir().map_err(|_| "delete_failed".to_string())?.join("attachments");
+    let dir = app.path().app_data_dir().map_err(|_| "delete_failed".to_string())?;
     let ids: Vec<String> = history.list("", 0, u32::MAX).map_err(|_| "delete_failed".to_string())?.into_iter().map(|s| s.id).collect();
     let files = app.state::<Hist>().files.clone();
     let (done, failed) = delete_many(&mgr, &history, &files, &dir, &ids).await;
@@ -697,7 +719,8 @@ mod tests {
         let c = crate::history::ConvChoice { agent: crate::config::AgentKind::Agy, model: None, effort: None };
         h.ensure_conversation("c", "/w", &c, 1).unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let img = dir.path().join("a.png");
+        std::fs::create_dir(dir.path().join("attachments")).unwrap();
+        let img = dir.path().join("attachments").join("3f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.png");
         std::fs::write(&img, b"x").unwrap();
         h.add_user("c", "q", std::slice::from_ref(&img), 2).unwrap();
         mgr.reserve_for("c", crate::config::AgentKind::Agy).unwrap();
@@ -755,7 +778,8 @@ mod tests {
         let h = Arc::new(crate::history::History::open_in_memory().unwrap());
         let c = crate::history::ConvChoice { agent: crate::config::AgentKind::Agy, model: None, effort: None };
         let dir = tempfile::tempdir().unwrap();
-        let img = dir.path().join("a.png");
+        std::fs::create_dir(dir.path().join("attachments")).unwrap();
+        let img = dir.path().join("attachments").join("3f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.png");
         std::fs::write(&img, b"x").unwrap();
         h.begin_send("a", "/w", &c, "q", std::slice::from_ref(&img), 1).unwrap();
         let files = Arc::new(Files::default());
@@ -771,6 +795,27 @@ mod tests {
         drop(held);
         assert_eq!(del.await.unwrap(), Ok(0));
         assert!(img.exists(), "B still uses the image");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_removed_is_reported() {
+        use crate::agent::manager::SessionManager;
+        use std::os::unix::fs::PermissionsExt;
+        let mgr = SessionManager::new(crate::agent::launch::default_spec);
+        let h = crate::history::History::open_in_memory().unwrap();
+        let c = crate::history::ConvChoice { agent: crate::config::AgentKind::Agy, model: None, effort: None };
+        let dir = tempfile::tempdir().unwrap();
+        let att = dir.path().join("attachments");
+        std::fs::create_dir(&att).unwrap();
+        let img = att.join("3f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.png");
+        std::fs::write(&img, b"x").unwrap();
+        h.begin_send("a", "/w", &c, "q", std::slice::from_ref(&img), 1).unwrap();
+        std::fs::set_permissions(&att, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let r = delete_now(&mgr, &h, &Files::default(), dir.path(), "a").await;
+        std::fs::set_permissions(&att, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(r, Err("cleanup_partial".to_string()), "the chat is gone, its image is not");
+        assert!(h.load("a").unwrap().is_none());
+        assert_eq!(delete_now(&mgr, &h, &Files::default(), dir.path(), "a").await, Err("not_found".to_string()));
     }
 
     #[test]

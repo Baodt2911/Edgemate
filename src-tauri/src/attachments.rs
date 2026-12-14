@@ -262,6 +262,39 @@ pub async fn import_drop(app: tauri::AppHandle, drops: tauri::State<'_, Drops>, 
 }
 
 
+/// `<data_dir>/attachments` when it is a real folder (a link could lead anywhere).
+pub fn owned_dir(data_dir: &Path) -> Option<PathBuf> {
+    let dir = data_dir.canonicalize().ok()?.join("attachments");
+    std::fs::symlink_metadata(&dir).ok().filter(|m| m.file_type().is_dir()).map(|_| dir)
+}
+
+/// `p` resolved, when it is a regular file (not a link) Edgemate saved: directly in its own
+/// attachments folder, under a name it gives.
+pub fn owned_file(data_dir: &Path, p: &Path) -> Option<PathBuf> {
+    let dir = owned_dir(data_dir)?;
+    let meta = std::fs::symlink_metadata(p).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let real = p.canonicalize().ok()?;
+    (real.parent() == Some(dir.as_path()) && managed_name(&real)).then_some(real)
+}
+
+/// Remove images of a deleted chat (only Edgemate's own files). Returns how many went and the
+/// ones that could not be removed.
+pub fn remove_owned(data_dir: &Path, files: Vec<PathBuf>) -> (usize, Vec<PathBuf>) {
+    let mut n = 0;
+    let mut failed = vec![];
+    for f in files {
+        let Some(real) = owned_file(data_dir, &f) else { continue };
+        match std::fs::remove_file(&real) {
+            Ok(()) => n += 1,
+            Err(_) => failed.push(real),
+        }
+    }
+    (n, failed)
+}
+
 /// A name Edgemate gives a saved image: `<uuid>.<png|jpg|gif|webp>`.
 fn managed_name(p: &Path) -> bool {
     let (Some(stem), Some(ext)) = (p.file_stem().and_then(|s| s.to_str()), p.extension().and_then(|s| s.to_str())) else { return false };
@@ -273,12 +306,7 @@ fn managed_name(p: &Path) -> bool {
 /// is a link is left alone (it could lead anywhere), and so is every file Edgemate did not name.
 /// Returns how many were removed.
 pub fn sweep(data_dir: &Path, in_use: &std::collections::HashSet<PathBuf>, older_than: std::time::Duration) -> usize {
-    let Ok(root) = data_dir.canonicalize() else { return 0 };
-    let dir = root.join("attachments");
-    match std::fs::symlink_metadata(&dir) {
-        Ok(m) if m.file_type().is_dir() => {}
-        _ => return 0,
-    }
+    let Some(dir) = owned_dir(data_dir) else { return 0 };
     let Ok(rd) = std::fs::read_dir(&dir) else { return 0 };
     // Compared after resolving links: a linked data folder must not hide a file in use.
     let in_use: std::collections::HashSet<PathBuf> = in_use.iter().map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())).collect();
@@ -304,16 +332,12 @@ pub fn validate(paths: &[PathBuf], data_dir: &Path) -> Result<Vec<PathBuf>, &'st
     if paths.len() > MAX_IMAGES {
         return Err(BAD);
     }
-    let dir = data_dir.join("attachments").canonicalize().map_err(|_| BAD)?;
     paths
         .iter()
         .map(|p| {
-            let meta = std::fs::symlink_metadata(p).map_err(|_| BAD)?;
-            if !meta.file_type().is_file() || meta.len() as usize > MAX_BYTES {
-                return Err(BAD);
-            }
-            let real = p.canonicalize().map_err(|_| BAD)?;
-            if real.parent() != Some(dir.as_path()) {
+            let real = owned_file(data_dir, p).ok_or(BAD)?;
+            let meta = std::fs::symlink_metadata(&real).map_err(|_| BAD)?;
+            if meta.len() as usize > MAX_BYTES {
                 return Err(BAD);
             }
             // The content must be the image type its name says.
@@ -371,6 +395,26 @@ mod tests {
         assert_eq!(sweep(d.path(), &in_use, std::time::Duration::ZERO), 1);
         assert!(used.exists() && !unused.exists());
         assert_eq!(sweep(&d.path().join("missing"), &in_use, std::time::Duration::ZERO), 0);
+    }
+
+    #[test]
+    fn only_images_edgemate_saved_are_accepted() {
+        let (d, att) = data();
+        let png = {
+            let mut c = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3]))).write_to(&mut c, image::ImageFormat::Png).unwrap();
+            c.into_inner()
+        };
+        std::fs::write(att.join(U1), &png).unwrap();
+        std::fs::write(att.join("photo.png"), &png).unwrap();
+        assert!(validate(&[att.join(U1)], d.path()).is_ok());
+        assert_eq!(validate(&[att.join("photo.png")], d.path()), Err("bad_attachment"), "not a name Edgemate gives");
+        // A linked attachments folder is never trusted.
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(other.path().join(U1), &png).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(other.path(), root.path().join("attachments")).unwrap();
+        assert_eq!(validate(&[root.path().join("attachments").join(U1)], root.path()), Err("bad_attachment"));
     }
 
     #[test]

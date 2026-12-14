@@ -843,7 +843,8 @@ impl History {
     }
 
     /// Delete a conversation; returns its image files that no other conversation uses.
-    pub fn delete(&self, conv: &str) -> R<Vec<PathBuf>> {
+    /// None when there was no such conversation (deleted already).
+    pub fn delete(&self, conv: &str) -> R<Option<Vec<PathBuf>>> {
         self.check_fail()?;
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
@@ -852,7 +853,9 @@ impl History {
             let rows = st.query_map([conv], |r| r.get(0))?;
             rows.collect::<R<_>>()?
         };
-        tx.execute("DELETE FROM conversations WHERE id=?1", [conv])?;
+        if tx.execute("DELETE FROM conversations WHERE id=?1", [conv])? == 0 {
+            return Ok(None);
+        }
         let mut free = vec![];
         for p in paths {
             let used: i64 = tx.query_row("SELECT COUNT(*) FROM message_images WHERE path=?1", [&p], |r| r.get(0))?;
@@ -861,7 +864,7 @@ impl History {
             }
         }
         tx.commit()?;
-        Ok(free)
+        Ok(Some(free))
     }
 
     pub fn delete_all(&self) -> R<Vec<PathBuf>> {
@@ -1031,7 +1034,8 @@ mod tests {
         h.add_user("a", "x", &[PathBuf::from("/d/shared.png"), PathBuf::from("/d/own.png")], 2).unwrap();
         h.ensure_conversation("b", "/w", &choice(AgentKind::Agy), 3).unwrap();
         h.add_user("b", "y", &[PathBuf::from("/d/shared.png")], 4).unwrap();
-        assert_eq!(h.delete("a").unwrap(), vec![PathBuf::from("/d/own.png")]);
+        assert_eq!(h.delete("a").unwrap(), Some(vec![PathBuf::from("/d/own.png")]));
+        assert_eq!(h.delete("a").unwrap(), None, "already gone: nothing was deleted this time");
         assert!(h.load("a").unwrap().is_none());
         assert!(h.load("b").unwrap().is_some());
         assert_eq!(h.delete_all().unwrap(), vec![PathBuf::from("/d/shared.png")]);

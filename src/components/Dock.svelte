@@ -368,7 +368,10 @@
   function orphan(placeId: number, atts: Att[]) {
     placeInDrafts(drafts, placeId, atts);
   }
-  const deleteError = (e: unknown, key: MsgKey) => showToast(t(String(e).includes("storage_unavailable") ? "err_storage" : key, lang), 4000);
+  const deleteError = (e: unknown, key: MsgKey) => {
+    const s = String(e);
+    showToast(t(s.includes("storage_unavailable") ? "err_storage" : s.includes("cleanup_partial") ? "err_cleanup" : key, lang), 4000);
+  };
   async function removeConv(id: string) {
     await api.deleteConversation(id).catch((e) => deleteError(e, "err_delete"));
   }

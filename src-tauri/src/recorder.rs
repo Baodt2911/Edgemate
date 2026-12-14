@@ -536,7 +536,7 @@ mod tests {
         h.fail_writes(true);
         r.on_event(&ev("end"), 3);
         h.fail_writes(false);
-        h.delete("c").unwrap();
+        h.delete("c").unwrap().unwrap();
         r.forget("c");
         send(&h, &r, AgentKind::Codex, "new q", &[ev("accepted")]);
         r.flush_all();
