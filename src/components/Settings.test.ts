@@ -220,6 +220,29 @@ describe("Settings provider tab", () => {
     await flush();
     expect(api.logout).toHaveBeenCalledWith("codex");
   });
+  it("logout_errors_are_told_apart", async () => {
+    for (const [err, text] of [["busy", "đang có một lượt trả lời"], ["not_found", "Không tìm thấy CLI"], ["failed", "Không đăng xuất được"]] as const) {
+      api.logout.mockRejectedValueOnce(err);
+      render();
+      tab("Provider");
+      q('.pcard[data-agent="codex"] button.plogout').click();
+      flushSync();
+      q(".pconfirm button.yes").click();
+      await flush();
+      const last = (props.ontoast as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as string;
+      expect(last, err).toContain(text);
+      unmount(app!); app = null; document.body.innerHTML = "";
+    }
+  });
+  it("a_failed_settings_save_does_not_say_the_message_was_not_sent", async () => {
+    api.setConfig.mockRejectedValueOnce("x");
+    render();
+    change(q<HTMLSelectElement>("select.lang"), "en");
+    await flush();
+    const msg = (props.ontoast as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as string;
+    expect(msg).toBe("Không lưu được thay đổi");
+    expect(msg).not.toContain("Tin nhắn");
+  });
   it("logout_confirmation_can_be_cancelled", () => {
     render();
     tab("Provider");

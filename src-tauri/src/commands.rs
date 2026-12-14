@@ -1030,13 +1030,19 @@ pub fn apply_hotkey(cur: &AppConfig, action: &str, spec: &str, replace: &mut dyn
         replace(own, spec)?;
     }
     let mut n = cur.clone();
+    put_hotkey(&mut n, action, spec);
+    Ok(n)
+}
+
+/// Set the hotkey of `action` in `c` and nothing else (the live config may have changed since the
+/// snapshot a change was checked against).
+fn put_hotkey(c: &mut AppConfig, action: &str, spec: &str) {
     let slot = match action {
-        "toggle" => &mut n.hotkey_toggle,
-        "new_chat" => &mut n.hotkey_new_chat,
-        _ => &mut n.hotkey_model,
+        "toggle" => &mut c.hotkey_toggle,
+        "new_chat" => &mut c.hotkey_new_chat,
+        _ => &mut c.hotkey_model,
     };
     *slot = spec.to_string();
-    Ok(n)
 }
 
 /// Set one hotkey ("toggle", "new_chat" or "model"). A refused one changes nothing.
@@ -1044,11 +1050,8 @@ pub fn apply_hotkey(cur: &AppConfig, action: &str, spec: &str, replace: &mut dyn
 pub fn set_hotkey(app: AppHandle, action: String, spec: String) -> Result<AppConfig, HotkeyError> {
     let cur = app.state::<AppState>().config.lock().unwrap().clone();
     let new = apply_hotkey(&cur, &action, &spec, &mut |o, n| crate::shell::replace_global_hotkey(&app, o, n))?;
-    crate::commit_config(&app, |c| {
-        c.hotkey_toggle = new.hotkey_toggle.clone();
-        c.hotkey_new_chat = new.hotkey_new_chat.clone();
-        c.hotkey_model = new.hotkey_model.clone();
-    })
+    let value = hotkey_of(&new, &action).unwrap_or_default().to_string();
+    crate::commit_config(&app, |c| put_hotkey(c, &action, &value))
     .map_err(|_| {
         // Not saved: the system hotkey goes back to what the file still says.
         if action == "toggle" {
@@ -1076,11 +1079,18 @@ pub fn sync_autostart(cfg: &mut AppConfig, os: Option<bool>) -> bool {
     }
 }
 
+/// Set autostart in the OS, then save it; when saving fails the OS goes back to what the file says.
+pub fn set_autostart_with(cur: &AppConfig, enabled: bool, mut os: impl FnMut(bool) -> Result<(), String>, save: impl FnOnce() -> Result<AppConfig, String>) -> Result<AppConfig, String> {
+    apply_autostart(cur, enabled, &mut os)?;
+    save().inspect_err(|_| {
+        let _ = os(cur.autostart);
+    })
+}
+
 #[tauri::command]
 pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<AppConfig, String> {
     let cur = app.state::<AppState>().config.lock().unwrap().clone();
-    apply_autostart(&cur, enabled, |e| crate::autostart::apply(&app, e))?;
-    crate::commit_config(&app, |c| c.autostart = enabled)
+    set_autostart_with(&cur, enabled, |e| crate::autostart::apply(&app, e), || crate::commit_config(&app, |c| c.autostart = enabled))
 }
 
 /// What the folder dialog gave: nothing (cancelled), or an absolute folder that now exists.
@@ -1813,6 +1823,34 @@ mod tests {
         let n = apply_hotkey(&cur, "new_chat", "Ctrl+K", &mut replace).unwrap();
         assert_eq!((n.hotkey_new_chat.as_str(), n.hotkey_model.as_str(), n.hotkey_toggle.as_str()), ("Ctrl+K", "Ctrl+Shift+M", "Ctrl+Alt+A"));
         assert_eq!(calls.get(), 0, "only the toggle hotkey is a system one");
+    }
+
+    #[test]
+    fn put_hotkey_changes_only_its_own_field() {
+        let mut live = AppConfig { hotkey_new_chat: "Ctrl+K".into(), ..AppConfig::default() };
+        put_hotkey(&mut live, "model", "Ctrl+Shift+L");
+        assert_eq!((live.hotkey_model.as_str(), live.hotkey_new_chat.as_str(), live.hotkey_toggle.as_str()), ("Ctrl+Shift+L", "Ctrl+K", "Ctrl+Alt+A"));
+        put_hotkey(&mut live, "toggle", "Ctrl+Alt+B");
+        assert_eq!(live.hotkey_toggle, "Ctrl+Alt+B");
+    }
+
+    #[test]
+    fn autostart_goes_back_in_the_os_when_saving_fails() {
+        let cur = AppConfig { autostart: false, ..AppConfig::default() };
+        let os_calls = std::cell::RefCell::new(vec![]);
+        let r = set_autostart_with(&cur, true, |on| { os_calls.borrow_mut().push(on); Ok(()) }, || Err("disk full".to_string()));
+        assert_eq!(r, Err("disk full".to_string()));
+        assert_eq!(*os_calls.borrow(), vec![true, false], "set, then put back");
+        // Saved: no second call.
+        os_calls.borrow_mut().clear();
+        let r = set_autostart_with(&cur, true, |on| { os_calls.borrow_mut().push(on); Ok(()) }, || Ok(AppConfig { autostart: true, ..AppConfig::default() }));
+        assert!(r.unwrap().autostart);
+        assert_eq!(*os_calls.borrow(), vec![true]);
+        // The OS refuses: nothing is saved.
+        let saved = std::cell::Cell::new(false);
+        let r = set_autostart_with(&cur, true, |_| Err("no".to_string()), || { saved.set(true); Ok(cur.clone()) });
+        assert_eq!(r, Err("no".to_string()));
+        assert!(!saved.get());
     }
 
     #[test]

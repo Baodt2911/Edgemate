@@ -305,17 +305,26 @@ impl AcpBackend {
                                 *s_notif.commands.lock().unwrap() =
                                     u.available_commands.iter().map(|c| CommandInfo { name: c.name.clone(), description: c.description.clone() }).collect();
                             }
-                            // Only this session's updates count (another session's are never this turn's).
-                            let mine = s_notif.native.lock().unwrap().as_deref().is_none_or(|id| id == n.session_id.0.as_ref());
+                            // Only this session's updates count (another session's are never this turn's):
+                            // ours is the loaded one while it loads, the known one after. The `loading` lock is held
+                            // from here to the usage decision, so the end of a load (which sends the replay's last
+                            // reading under the same lock) cannot be overtaken by a later one.
+                            let sid = n.session_id.0.as_ref();
+                            let loading = s_notif.loading.lock().unwrap();
+                            let mine = match s_notif.native.lock().unwrap().as_deref() {
+                                Some(id) => id == sid,
+                                None => loading.as_deref().is_none_or(|l| l == sid),
+                            };
                             // Context size: always reported, with or without a turn listening.
                             if let SessionUpdate::UsageUpdate(u) = &n.update {
                                 let sample = ContextSample { used: u.used, window: Some(u.size), compact_threshold: None, model: None };
-                                if s_notif.loading.lock().unwrap().as_deref().is_some_and(|id| id == n.session_id.0.as_ref()) {
+                                if loading.as_deref().is_some_and(|id| id == sid) {
                                     *s_notif.replay_usage.lock().unwrap() = Some(sample);
                                 } else if mine {
                                     let _ = tel.send(Telemetry::Context(sample));
                                 }
                             }
+                            drop(loading);
                             // Only while a turn listens (a session/load replay never becomes events).
                             if let Some(s) = s_notif.sink.lock().unwrap().as_ref().filter(|_| mine) {
                                 // Answer content proves the agent has the prompt; session metadata does not.
@@ -380,16 +389,20 @@ impl AcpBackend {
                                 Some(id) => {
                                     *shared.loading.lock().unwrap() = Some(id.clone());
                                     let loaded = conn.send_request(LoadSessionRequest::new(SessionId::new(id.as_str()), cwd.clone())).block_task().await;
-                                    *shared.loading.lock().unwrap() = None;
+                                    // The replay's last reading, the session becoming ours and the end of "loading" happen
+                                    // together under the lock the notification handler takes.
+                                    let mut loading = shared.loading.lock().unwrap();
                                     let last = shared.replay_usage.lock().unwrap().take();
-                                    match loaded {
-                                    Ok(_) => {
+                                    if loaded.is_ok() {
                                         if let Some(s) = last {
                                             let _ = telemetry.send(Telemetry::Context(s));
                                         }
                                         *shared.native.lock().unwrap() = Some(id.clone());
-                                        SessionId::new(id.as_str())
                                     }
+                                    *loading = None;
+                                    drop(loading);
+                                    match loaded {
+                                    Ok(_) => SessionId::new(id.as_str()),
                                     Err(e) => {
                                         fail(if classify(&e) == ErrorCode::AuthRequired { StartError::Failed(ErrorCode::AuthRequired) } else { StartError::ResumeFailed });
                                         return Ok(());

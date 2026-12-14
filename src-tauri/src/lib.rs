@@ -64,6 +64,9 @@ fn set_last_agent(app: tauri::AppHandle, agent: config::AgentKind) -> Result<App
 /// The model and thinking level chosen for an agent.
 #[tauri::command]
 fn set_agent_choice(app: tauri::AppHandle, agent: config::AgentKind, model: String, effort: Option<String>) -> Result<AppConfig, String> {
+    if !config::choice_is_sane(&model, effort.as_deref()) {
+        return Err("invalid".into());
+    }
     commit_config(&app, |c| {
         c.choices.insert(agent, config::Choice { model, effort });
     })

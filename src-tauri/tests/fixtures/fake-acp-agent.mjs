@@ -44,6 +44,8 @@ rl.on("line", (line) => {
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OLD ANSWER" } });
     update({ sessionUpdate: "tool_call", toolCallId: "old-t", title: "old", kind: "execute", status: "completed" });
     if (env.FAKE_USAGE_REPLAY === "1") { usage(100); usage(200); usage(300); }
+    // Another session's reading while this one loads: it is nobody's context here.
+    if (env.FAKE_USAGE_FOREIGN_ON_LOAD === "1") send({ method: "session/update", params: { sessionId: "other", update: { sessionUpdate: "usage_update", used: 999, size: 1048576 } } });
     return setTimeout(() => send({ id: m.id, result: {} }), 50);
   }
   if (m.method === "session/set_config_option") {

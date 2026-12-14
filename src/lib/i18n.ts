@@ -140,6 +140,7 @@ const MESSAGES = {
   provRefresh: { vi: "Đọc lại trạng thái", en: "Read status again" },
   signOut: { vi: "Đăng xuất", en: "Sign out" },
   signOutAsk: { vi: "Đăng xuất {agent}? Các chat {agent} đang chạy sẽ dừng.", en: "Sign out of {agent}? Running {agent} chats will stop." },
+  saveFailed: { vi: "Không lưu được thay đổi", en: "Could not save the change" },
   signOutFailed: { vi: "Không đăng xuất được", en: "Could not sign out" },
   versionLabel: { vi: "phiên bản {v}", en: "version {v}" },
   setWidth: { vi: "Độ rộng dock", en: "Dock width" },

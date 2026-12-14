@@ -33,6 +33,12 @@ pub struct Choice {
     pub effort: Option<String>,
 }
 
+/// Whether a model and thinking level from the page are fit to be stored: short, without control characters.
+pub fn choice_is_sane(model: &str, effort: Option<&str>) -> bool {
+    let ok = |s: &str, max: usize| !s.is_empty() && s.chars().count() <= max && !s.chars().any(char::is_control);
+    ok(model, 200) && effort.is_none_or(|e| ok(e, 64))
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct AppConfig {
@@ -284,6 +290,17 @@ mod tests {
         let screen_logical = (3840.0_f64 / 2.0).round() as u32;
         assert_eq!(clamp_width(2000, screen_logical), 960);
         assert_eq!(clamp_width(100, screen_logical), 320);
+    }
+
+    #[test]
+    fn a_choice_from_the_page_is_bounded() {
+        assert!(choice_is_sane("gpt-5", Some("high")));
+        assert!(choice_is_sane("gemini-4-neon", None));
+        assert!(!choice_is_sane("", None));
+        assert!(!choice_is_sane(&"m".repeat(201), None));
+        assert!(!choice_is_sane("ok", Some(&"e".repeat(65))));
+        assert!(!choice_is_sane("bad\nmodel", None));
+        assert!(!choice_is_sane("ok", Some("")));
     }
 
     #[test]

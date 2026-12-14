@@ -141,16 +141,17 @@ fn reached(snap: &Value) -> bool {
 /// Normalize the result of Codex's `account/rateLimits/read`. The bucket map wins when it has
 /// entries (the top-level snapshot repeats one of them); otherwise the top-level snapshot is used.
 pub fn from_codex(read: &Value, now: i64) -> QuotaState {
-    let mut snaps: Vec<&Value> = read.get("rateLimitsByLimitId").and_then(Value::as_object).map(|m| m.values().collect()).unwrap_or_default();
+    // Each snapshot with the id it has in the map (used when the snapshot does not name itself).
+    let mut snaps: Vec<(Option<&str>, &Value)> = read.get("rateLimitsByLimitId").and_then(Value::as_object).map(|m| m.iter().map(|(k, v)| (Some(k.as_str()), v)).collect()).unwrap_or_default();
     if snaps.is_empty() {
-        snaps.extend(read.get("rateLimits").filter(|v| v.is_object()));
+        snaps.extend(read.get("rateLimits").filter(|v| v.is_object()).map(|v| (None, v)));
     }
     let several = snaps.len() > 1;
     let mut s = QuotaState::empty(AgentKind::Codex);
     s.source = QuotaSource::Live;
     s.fetched_at = now;
-    for snap in &snaps {
-        let id = snap.get("limitId").and_then(Value::as_str).unwrap_or("codex");
+    for (key, snap) in &snaps {
+        let id = snap.get("limitId").and_then(Value::as_str).or(*key).unwrap_or("codex");
         let name = if several { snap.get("limitName").and_then(Value::as_str) } else { None };
         for pos in ["primary", "secondary"] {
             if let Some(w) = snap.get(pos).filter(|w| w.is_object()) {
@@ -180,7 +181,9 @@ pub fn merge_codex_push(prev: &QuotaState, params: &Value, now: i64) -> Option<Q
     let mut s = prev.clone();
     s.fetched_at = now;
     s.source = QuotaSource::Live;
-    let name = text(snap.get("limitName"));
+    // Names show only when the account has several buckets (a lone one is just "5 hours").
+    let several = prev.windows.iter().filter_map(|w| w.id.split('.').next()).collect::<std::collections::HashSet<_>>().len() > 1;
+    let name = text(snap.get("limitName")).filter(|_| several);
     for pos in ["primary", "secondary"] {
         let Some(w) = snap.get(pos).filter(|w| w.is_object()) else { continue };
         let new = codex_window(id, pos, w, None);
@@ -548,6 +551,27 @@ mod tests {
         full.windows[1].used_percent = Some(100);
         assert!(full.effective(5500).exhausted);
         assert!(!full.effective(95_000).exhausted);
+    }
+
+    #[test]
+    fn a_push_for_a_lone_bucket_adds_no_name_and_the_map_key_names_a_bucket_without_an_id() {
+        let main = snap("codex", Some("Codex"), (40, 300, 5000), Some((10, 10080, 90000)));
+        let lone = from_codex(&read(json!({"codex": main}), main.clone(), Some(true)), 100);
+        assert!(lone.windows.iter().all(|w| w.bucket_name.is_none()));
+        let push = json!({"rateLimits": snap("codex", Some("Codex"), (55, 300, 5000), None)});
+        let s = merge_codex_push(&lone, &push, 200).unwrap();
+        assert_eq!(s.windows[0].used_percent, Some(55));
+        assert!(s.windows.iter().all(|w| w.bucket_name.is_none()), "{:?}", s.windows);
+        // Several buckets: the name stays on a push.
+        let two = codex_state();
+        let s = merge_codex_push(&two, &json!({"rateLimits": snap("codex_x", Some("Spark 2"), (6, 300, 6000), None)}), 200).unwrap();
+        assert_eq!(s.windows.iter().find(|w| w.id == "codex_x.primary").unwrap().bucket_name.as_deref(), Some("Spark 2"));
+        // A bucket object without `limitId`: the map key is its id, and it stays mergeable.
+        let mut anon = snap("x", Some("Spark"), (5, 300, 6000), None);
+        anon.as_object_mut().unwrap().remove("limitId");
+        let main2 = snap("codex", None, (40, 300, 5000), None);
+        let s = from_codex(&read(json!({"codex": main2, "codex_x": anon}), main2.clone(), None), 100);
+        assert!(s.windows.iter().any(|w| w.id == "codex_x.primary"), "{:?}", s.windows.iter().map(|w| &w.id).collect::<Vec<_>>());
     }
 
     #[test]

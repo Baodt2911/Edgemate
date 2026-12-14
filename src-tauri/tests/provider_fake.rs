@@ -434,10 +434,6 @@ struct World {
     _dir: tempfile::TempDir,
 }
 
-fn chat_fixture() -> LaunchSpec {
-    chat_of(AgentKind::Agy)
-}
-
 /// The fake chat process of each agent.
 fn chat_of(kind: AgentKind) -> LaunchSpec {
     let file = match kind {
@@ -783,4 +779,18 @@ async fn quit_stops_a_running_status_read_and_waits_for_its_process() {
         assert!(pid_gone(*p), "the status process {p} outlived shutdown");
     }
     tokio::time::timeout(Duration::from_secs(5), out).await.expect("the refresh never returned").unwrap();
+}
+
+#[tokio::test]
+async fn logout_of_a_missing_cli_is_not_found_and_stops_nothing() {
+    let (w, ctl) = world(vec![], None);
+    let (pm, _, _) = login_manager(missing(), &[]);
+    let pm = pm.with_codex_spec(Arc::new(|| LaunchSpec { kind: AgentKind::Codex, program: "cli-does-not-exist".into(), args: vec![], envs: vec![] }));
+    pm.set_control(ctl);
+    for a in [AgentKind::Claude, AgentKind::Agy, AgentKind::Codex] {
+        assert_eq!(pm.logout(a).await, Err("not_found".to_string()), "{a:?}");
+        let turn = w.mgr.reserve_for("c1", a).unwrap_or_else(|_| panic!("{a:?}: sending was never blocked"));
+        w.mgr.release("c1", turn);
+    }
+    assert_eq!(login_of(&pm, AgentKind::Claude), LoginState::Idle);
 }

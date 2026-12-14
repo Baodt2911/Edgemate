@@ -47,7 +47,7 @@ static QUEUED: AtomicBool = AtomicBool::new(false);
 
 /// The monitor's width in logical px (the unit of the saved width and its limits).
 fn logical_screen_width(monitor_w: u32, scale: f64) -> u32 {
-    (monitor_w as f64 / scale.max(0.1)).round() as u32
+    (monitor_w as f64 / scale.max(0.1)).floor() as u32
 }
 
 /// A logical dock width as physical px on this monitor: clamped as logical px first, then scaled.
@@ -178,8 +178,16 @@ pub fn set_dock_width(app: AppHandle, width: i64, commit: bool) -> Result<u32, S
     let h = app.clone();
     if commit {
         // Saved first: a refused save changes nothing on screen.
-        crate::commit_config(&app, |c| c.dock_width = logical)?;
         PENDING.store(0, Ordering::SeqCst); // a drag step still queued must not undo the final width
+        if let Err(e) = crate::commit_config(&app, |c| c.dock_width = logical) {
+            // A drag may have moved the window: put it back to the width that stays saved.
+            let kept = CURRENT.lock().unwrap().map(|p| p.rect.w);
+            if let Some(w) = kept {
+                let back = app.clone();
+                let _ = app.run_on_main_thread(move || apply_width(&back, w, false));
+            }
+            return Err(e);
+        }
         app.run_on_main_thread(move || apply_width(&h, phys, true)).map_err(|e| e.to_string())?;
     } else {
         PENDING.store(phys, Ordering::SeqCst);
@@ -255,6 +263,14 @@ mod tests {
         assert_eq!(physical_width(420, 1.0, 1920), 420);
         assert_eq!(physical_width(420, 1.25, 2400), 525);
         assert_eq!(physical_width(10, 2.0, 3840), 640);
+    }
+
+    #[test]
+    fn logical_screen_width_rounds_down_on_fractional_scales() {
+        // 1366 px at 1.25 is 1092.8 logical px: the limits use the whole pixels that exist.
+        assert_eq!(logical_screen_width(1366, 1.25), 1092);
+        assert_eq!(logical_screen_width(1920, 1.0), 1920);
+        assert_eq!(logical_screen_width(3840, 2.0), 1920);
     }
 
     #[test]

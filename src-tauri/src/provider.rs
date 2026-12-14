@@ -882,6 +882,14 @@ impl ProviderManager {
     }
 
     async fn logout_steps(self: &Arc<Self>, agent: AgentKind) -> Result<(), String> {
+        // No CLI: nothing to sign out of, and nothing is stopped for it.
+        let spec = match agent {
+            AgentKind::Codex => (self.auth().codex_spec)(),
+            _ => (self.oneshot)(agent, OneShot::Logout),
+        };
+        if resolve(&spec).is_err() {
+            return Err("not_found".into());
+        }
         self.cancel_login(agent).await?;
         let auth = self.auth();
         self.update(agent, |s| s.login = LoginState::LoggingOut);

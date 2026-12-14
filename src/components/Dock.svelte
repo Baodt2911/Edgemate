@@ -810,7 +810,7 @@
 
 <div class="dock" class:away bind:this={dockEl} style={(bg ? `background-image:url(${bg});` : "") + `--ov:${overlayAlpha(cfg?.glass_opacity ?? 100).toFixed(3)}`}>
   {#if bounds}
-    <ResizeHandle {lang} {bounds} width={cfg?.dock_width ?? 420} onpreview={(w) => { api.setDockWidth(w, false).catch(() => {}); }} oncommit={(w) => { api.setDockWidth(w, true).catch(() => showToast(t("err_send", lang), 3000)); }} />
+    <ResizeHandle {lang} {bounds} width={cfg?.dock_width ?? 420} onpreview={(w) => { api.setDockWidth(w, false).catch(() => {}); }} oncommit={(w) => { api.setDockWidth(w, true).catch(() => showToast(t("saveFailed", lang), 3000)); }} />
   {/if}
   <div class="head">
     <button class="ib" type="button" title={t("history", lang)} aria-label={t("history", lang)} aria-expanded={historyOpen} onclick={toggleHistory}>

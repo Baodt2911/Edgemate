@@ -34,7 +34,7 @@
 
   /** Save part of the page's settings; the returned config is what the page then shows. */
   function patch(p: api.ConfigPatch) {
-    api.setConfig(p).then(onconfig).catch(() => failed("err_send"));
+    api.setConfig(p).then(onconfig).catch(() => failed("saveFailed"));
   }
   async function pickFolder() {
     const c = await api.chooseDefaultFolder().catch(() => null);
@@ -77,7 +77,7 @@
   }
   async function signOut(a: AgentKind) {
     confirming = null;
-    await api.logout(a).catch((e) => ontoast(t(String(e).includes("busy") ? "err_busy" : "signOutFailed", lang)));
+    await api.logout(a).catch((e) => ontoast(t(String(e).includes("busy") ? "err_busy" : String(e).includes("not_found") ? "err_not_found" : "signOutFailed", lang)));
   }
 </script>
 
@@ -120,7 +120,7 @@
         <div class="srow col"><span>{t("setWidth", lang)}<em class="sval dwval">{dockWidth} px</em></span>
           <input type="range" class="dwidth" min={bounds.min_width} max={bounds.max_width} step="1" value={dockWidth}
             oninput={(e) => { dockWidth = e.currentTarget.valueAsNumber; api.setDockWidth(dockWidth, false).catch(() => {}); }}
-            onchange={(e) => { dockWidth = e.currentTarget.valueAsNumber; api.setDockWidth(dockWidth, true).then((w) => (dockWidth = w), () => { dockWidth = cfg.dock_width; failed("err_send"); }); }} />
+            onchange={(e) => { dockWidth = e.currentTarget.valueAsNumber; api.setDockWidth(dockWidth, true).then((w) => (dockWidth = w), () => { dockWidth = cfg.dock_width; failed("saveFailed"); }); }} />
         </div>
       {/if}
       <label class="srow"><span>{t("setShowQuota", lang)}</span>

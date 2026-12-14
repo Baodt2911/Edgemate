@@ -1116,6 +1116,15 @@ async fn usage_between_turns_is_reported() {
 }
 
 #[tokio::test]
+async fn another_sessions_usage_during_load_is_ignored() {
+    let (b, mut t) = open(&[("FAKE_USAGE_REPLAY", "1".into()), ("FAKE_USAGE_FOREIGN_ON_LOAD", "1".into())], Some("s-old")).await;
+    assert_eq!(next_tel(&mut t).await, used(300), "the loaded session's last reading comes first and alone");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(t.try_recv().is_err(), "nothing else arrived");
+    b.shutdown().await;
+}
+
+#[tokio::test]
 async fn load_replay_keeps_only_last_usage() {
     let (b, mut t) = open(&[("FAKE_USAGE_REPLAY", "1".into())], Some("s-old")).await;
     assert_eq!(next_tel(&mut t).await, used(300));
