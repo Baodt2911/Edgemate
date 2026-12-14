@@ -104,3 +104,97 @@ async fn live_catalogs() {
         assert!(!c.models.is_empty(), "{kind:?}");
     }
 }
+
+// ---- plan 3: resume and handoff against the real CLIs (uses quota; owner approved)
+
+use edgemate_lib::agent::manager::Start;
+use edgemate_lib::history::{ConvChoice, History};
+use edgemate_lib::recorder::{plan_send, Recorder};
+
+async fn run_with(m: &SessionManager, conv: &str, kind: AgentKind, p: Prompt, start: Start) -> Vec<AgentEvent> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    m.reserve_for(conv, kind).unwrap();
+    m.run_with(conv, kind, std::env::temp_dir(), p, start, tx).await;
+    let mut v = vec![];
+    while let Ok(e) = rx.try_recv() {
+        v.push(e);
+    }
+    v
+}
+
+fn cheap_prompt(kind: AgentKind, text: &str) -> Prompt {
+    let (model, effort) = cheap(kind);
+    Prompt { text: text.into(), model: Some(model.into()), effort: Some(effort.into()), ..Default::default() }
+}
+
+/// Remember a word, end the process, resume the session in a new process, ask for the word.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_resume() {
+    for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::Agy] {
+        let conv = format!("resume-{kind:?}");
+        let m = SessionManager::new(default_spec);
+        let evs = run_with(&m, &conv, kind, cheap_prompt(kind, "Remember the word kiwi for later. Reply with just: ok"), Start::default()).await;
+        let id = evs.iter().rev().find_map(|e| if let AgentEvent::Session { native_id, .. } = e { Some(native_id.clone()) } else { None });
+        println!("{kind:?} first: {:?} session={id:?}", text(&evs));
+        let id = id.expect("session id reported");
+        m.shutdown_all().await;
+
+        let m = SessionManager::new(default_spec);
+        let evs = run_with(&m, &conv, kind, cheap_prompt(kind, "Which word did I ask you to remember? Reply with that one word."), Start { resume: Some(id), fallback: None }).await;
+        println!("{kind:?} resumed: {:?} last={:?}", text(&evs), evs.last());
+        assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Notice { code, .. } if code == "context_moved")), "{kind:?} resume fell back: {evs:?}");
+        assert!(text(&evs).to_lowercase().contains("kiwi"), "{kind:?} {evs:?}");
+        m.shutdown_all().await;
+    }
+}
+
+/// An unknown session id: the agent refuses before taking the question, the app starts fresh
+/// with the fallback (this records what each CLI does when it does not know the id).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_unknown_session_falls_back() {
+    for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::Agy] {
+        let m = SessionManager::new(default_spec);
+        let bogus = match kind {
+            AgentKind::Codex => "00000000-0000-7000-8000-000000000000",
+            _ => "00000000-0000-4000-8000-000000000000",
+        };
+        let start = Start { resume: Some(bogus.into()), fallback: Some(cheap_prompt(kind, "Reply with just: fallback-ok")) };
+        let evs = run_with(&m, &format!("bogus-{kind:?}"), kind, cheap_prompt(kind, "Reply with just: resumed"), start).await;
+        println!("{kind:?}: {:?} last={:?}", text(&evs), evs.last());
+        assert!(matches!(evs.first(), Some(AgentEvent::Notice { code, .. }) if code == "context_moved"), "{kind:?} {evs:?}");
+        assert!(text(&evs).to_lowercase().contains("fallback-ok"), "{kind:?} {evs:?}");
+        m.shutdown_all().await;
+    }
+}
+
+/// Codex runs a command; the chat switches to Claude, which must know what the command printed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_handoff_codex_to_claude() {
+    let h = std::sync::Arc::new(History::open_in_memory().unwrap());
+    let rec = Recorder::new(h.clone(), Default::default());
+    let m = SessionManager::new(default_spec);
+    let conv = "handoff-live";
+    for (kind, q) in [
+        (AgentKind::Codex, "Run the shell command: echo edgemate-42 -- then reply with just: done"),
+        (AgentKind::Claude, "What exact text did the last shell command in this conversation print? Reply with just that text."),
+    ] {
+        let (model, effort) = cheap(kind);
+        let choice = ConvChoice { agent: kind, model: Some(model.into()), effort: Some(effort.into()) };
+        h.ensure_conversation(conv, "/tmp", &choice, 1).unwrap();
+        let p = plan_send(&h, conv, kind, q, q, &[], 2).unwrap();
+        rec.begin_turn(conv, &choice, 3);
+        let evs = run_with(&m, conv, kind, Prompt { text: p.text, ..cheap_prompt(kind, "") }, p.start).await;
+        for e in &evs {
+            rec.on_event(e, 4);
+        }
+        println!("{kind:?}: {:?} last={:?}", text(&evs), evs.last());
+        match kind {
+            AgentKind::Codex => assert!(evs.iter().any(|e| matches!(e, AgentEvent::ToolDone { output, .. } if output.contains("edgemate-42"))), "{evs:?}"),
+            _ => assert!(text(&evs).contains("edgemate-42"), "{evs:?}"),
+        }
+    }
+    m.shutdown_all().await;
+}
