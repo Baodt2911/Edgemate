@@ -1,9 +1,9 @@
 //! ACP client: spawns an official ACP agent (e.g. `agy acp`) and drives one session.
 use super::launch::{resolve, LaunchSpec};
-use super::{AgentEvent, ErrorCode, EventTx, Prompt, ToolKind};
+use super::{AgentEvent, CommandInfo, ErrorCode, EventTx, Prompt, ToolKind};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PermissionOptionKind, PromptRequest,
+    CancelNotification, ContentBlock, ImageContent, InitializeRequest, SetSessionConfigOptionRequest, NewSessionRequest, PermissionOptionKind, PromptRequest,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
     SessionNotification, SessionUpdate, TextContent, ToolKind as AcpToolKind,
 };
@@ -38,7 +38,7 @@ pub enum StartError {
 }
 
 enum Cmd {
-    Prompt(String, EventTx, oneshot::Sender<()>, Arc<AtomicBool>),
+    Prompt(Prompt, EventTx, oneshot::Sender<()>, Arc<AtomicBool>),
     /// Stop the turn whose flag this is; a Stop for any other (earlier) turn is ignored.
     Cancel(Arc<AtomicBool>),
     Shutdown,
@@ -54,6 +54,8 @@ struct Shared {
     dead: AtomicBool,
     /// The current turn's Stop flag, set synchronously by the manager's Stop.
     turn_flag: Mutex<Option<Arc<AtomicBool>>>,
+    /// The agent's `/` commands (from `available_commands_update`).
+    commands: Mutex<Vec<CommandInfo>>,
 }
 
 impl Shared {
@@ -86,6 +88,23 @@ fn map_update(conv_id: &str, u: &SessionUpdate) -> Option<AgentEvent> {
         SessionUpdate::ToolCall(t) => Some(AgentEvent::Tool { conv_id: conv_id.into(), kind: map_tool(&t.kind), title: t.title.clone() }),
         _ => None,
     }
+}
+
+/// The prompt as ACP content: the text, then each image (base64) in order.
+fn prompt_blocks(p: &Prompt) -> std::io::Result<Vec<ContentBlock>> {
+    use base64::Engine;
+    let mut blocks = vec![ContentBlock::Text(TextContent::new(p.text.clone()))];
+    for img in &p.images {
+        let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(img)?);
+        let mime = match img.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+            Some("jpg") | Some("jpeg") => "image/jpeg",
+            Some("gif") => "image/gif",
+            Some("webp") => "image/webp",
+            _ => "image/png",
+        };
+        blocks.push(ContentBlock::Image(ImageContent::new(data, mime)));
+    }
+    Ok(blocks)
 }
 
 fn snake(v: impl serde::Serialize) -> String {
@@ -125,6 +144,10 @@ impl AcpBackend {
                     .v1()
                     .on_receive_notification(
                         async move |n: SessionNotification, _cx| {
+                            if let SessionUpdate::AvailableCommandsUpdate(u) = &n.update {
+                                *s_notif.commands.lock().unwrap() =
+                                    u.available_commands.iter().map(|c| CommandInfo { name: c.name.clone(), description: c.description.clone() }).collect();
+                            }
                             if let Some(ev) = map_update(&notif_cid, &n.update) {
                                 if let Some(s) = s_notif.sink.lock().unwrap().as_ref() {
                                     let _ = s.send(ev);
@@ -159,12 +182,16 @@ impl AcpBackend {
                         let ready = ready.clone();
                         move |conn: ConnectionTo<Agent>| async move {
                             let shared = s_run;
-                            if let Err(e) = conn.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await {
-                                if let Some(r) = ready.lock().unwrap().take() {
-                                    let _ = r.send(Err(classify(&e)));
+                            let image_ok = match conn.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await {
+                                Ok(init) => init.agent_capabilities.prompt_capabilities.image,
+                                Err(e) => {
+                                    if let Some(r) = ready.lock().unwrap().take() {
+                                        let _ = r.send(Err(classify(&e)));
+                                    }
+                                    return Ok(());
                                 }
-                                return Ok(());
-                            }
+                            };
+                            let (mut cur_model, mut cur_effort): (Option<String>, Option<String>) = (None, None);
                             let sid = match conn.send_request(NewSessionRequest::new(cwd)).block_task().await {
                                 Ok(s) => s.session_id,
                                 Err(e) => {
@@ -178,7 +205,7 @@ impl AcpBackend {
                                 let _ = r.send(Ok(()));
                             }
                             while let Some(cmd) = rx.recv().await {
-                                let (text, events, done, turn_cancelled) = match cmd {
+                                let (prompt, events, done, turn_cancelled) = match cmd {
                                     Cmd::Prompt(t, e, d, c) => (t, e, d, c),
                                     Cmd::Cancel(_) => continue,
                                     Cmd::Shutdown => break,
@@ -189,10 +216,32 @@ impl AcpBackend {
                                     let _ = done.send(());
                                     continue;
                                 }
+                                if !prompt.images.is_empty() && !image_ok {
+                                    let _ = events.send(AgentEvent::Notice { conv_id: cid.clone(), code: "images_unsupported".into() });
+                                    let _ = events.send(AgentEvent::Error { conv_id: cid.clone(), code: ErrorCode::RequestFailed, hint: None });
+                                    let _ = done.send(());
+                                    continue;
+                                }
+                                let blocks = match prompt_blocks(&prompt) {
+                                    Ok(b) => b,
+                                    Err(_) => {
+                                        let _ = events.send(AgentEvent::Error { conv_id: cid.clone(), code: ErrorCode::RequestFailed, hint: None });
+                                        let _ = done.send(());
+                                        continue;
+                                    }
+                                };
+                                // Model and thinking level are session config options; set only on change.
+                                for (config, want, cur) in [("model", &prompt.model, &mut cur_model), ("thought_level", &prompt.effort, &mut cur_effort)] {
+                                    if want.is_some() && want != cur {
+                                        let v = want.clone().unwrap_or_default();
+                                        let _ = conn.send_request(SetSessionConfigOptionRequest::new(sid.clone(), config, v.as_str())).block_task().await;
+                                        *cur = want.clone();
+                                    }
+                                }
                                 shared.cancelling.store(false, SeqCst);
                                 *shared.turn_flag.lock().unwrap() = Some(turn_cancelled.clone());
                                 *shared.sink.lock().unwrap() = Some(events.clone());
-                                let fut = conn.send_request(PromptRequest::new(sid.clone(), vec![ContentBlock::Text(TextContent::new(text))])).block_task();
+                                let fut = conn.send_request(PromptRequest::new(sid.clone(), blocks)).block_task();
                                 tokio::pin!(fut);
                                 let mut deadline: Option<tokio::time::Instant> = None;
                                 let result = loop {
@@ -310,11 +359,18 @@ impl AcpBackend {
     }
 }
 
+impl AcpBackend {
+    /// The `/` commands the agent has announced so far.
+    pub fn commands(&self) -> Vec<CommandInfo> {
+        self.shared.commands.lock().unwrap().clone()
+    }
+}
+
 #[async_trait::async_trait]
 impl super::manager::AgentBackend for AcpBackend {
     async fn prompt(&self, p: Prompt, tx: EventTx, cancelled: Arc<AtomicBool>) {
         let (done_tx, done_rx) = oneshot::channel();
-        if self.tx.send(Cmd::Prompt(p.text, tx.clone(), done_tx, cancelled)).is_err() || done_rx.await.is_err() {
+        if self.tx.send(Cmd::Prompt(p, tx.clone(), done_tx, cancelled)).is_err() || done_rx.await.is_err() {
             let _ = tx.send(AgentEvent::Error { conv_id: self.conv_id.clone(), code: ErrorCode::Crashed, hint: None });
         }
         // Whatever ended the turn, no more events belong to it.

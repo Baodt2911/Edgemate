@@ -20,9 +20,16 @@ rl.on("line", (line) => {
   const m = JSON.parse(line);
   if (m.method === "initialize") {
     if (env.FAKE_HANG_INIT === "1") return;
-    return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } });
+    return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: env.FAKE_NO_IMAGE !== "1" } }, authMethods: [] } });
   }
-  if (m.method === "session/new") return send({ id: m.id, result: { sessionId: "s1" } });
+  if (m.method === "session/new") {
+    send({ id: m.id, result: { sessionId: "s1" } });
+    return update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "plan", description: "Plan first" }, { name: "goal", description: "Run until done" }] });
+  }
+  if (m.method === "session/set_config_option") {
+    log("config:" + m.params.configId + "=" + m.params.value);
+    return send({ id: m.id, result: { configOptions: [] } });
+  }
   if (m.method === "session/cancel") {
     log("cancel");
     if (env.FAKE_PERM_AFTER_CANCEL === "1") {
@@ -33,6 +40,7 @@ rl.on("line", (line) => {
   }
   if (m.method === "session/prompt") {
     pendingPrompt = m.id;
+    log("blocks:" + JSON.stringify(m.params.prompt.map((b) => b.type === "image" ? b.type + ":" + b.mimeType + ":" + Buffer.from(b.data, "base64").length : b.type)));
     log("prompt");
     if (env.FAKE_SESSION_GONE_ONCE && !existsSync(env.FAKE_SESSION_GONE_ONCE)) {
       writeFileSync(env.FAKE_SESSION_GONE_ONCE, "x");

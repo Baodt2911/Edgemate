@@ -47,6 +47,13 @@ pub enum AgentEvent {
 
 pub type EventTx = mpsc::UnboundedSender<AgentEvent>;
 
+/// A `/` command an agent offers.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandInfo {
+    pub name: String,
+    pub description: String,
+}
+
 /// A Codex skill named in the message (`$name`), sent alongside the text.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SkillRef {

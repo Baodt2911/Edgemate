@@ -427,3 +427,72 @@ async fn forgetting_a_chat_with_a_turn_keeps_it() {
     m.reserve("c1").unwrap();
     assert!(!m.forget("c1").await, "a chat with a reserved turn is never discarded");
 }
+
+fn png(bytes: &[u8]) -> tempfile::NamedTempFile {
+    let f = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+    std::fs::write(f.path(), bytes).unwrap();
+    f
+}
+
+async fn acp(envs: &[(&str, String)]) -> AcpBackend {
+    let (c, rx) = oneshot::channel();
+    std::mem::forget(c);
+    AcpBackend::spawn(cmd(envs), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx).await.expect("spawn")
+}
+
+#[tokio::test]
+async fn images_are_sent_as_image_blocks() {
+    let log = tmp();
+    let img = png(&[1, 2, 3, 4]);
+    let b = acp(&[("FAKE_LOG", log.path().display().to_string())]).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let p = Prompt { text: "see [Image #1]".into(), images: vec![img.path().to_path_buf()], ..Default::default() };
+    b.prompt(p, tx, Arc::new(AtomicBool::new(false))).await;
+    let l = std::fs::read_to_string(log.path()).unwrap();
+    assert!(l.contains(r#"blocks:["text","image:image/png:4"]"#), "{l}");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn images_refused_when_agent_has_no_image_support() {
+    let log = tmp();
+    let img = png(&[1]);
+    let b = acp(&[("FAKE_NO_IMAGE", "1".into()), ("FAKE_LOG", log.path().display().to_string())]).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let p = Prompt { text: "see".into(), images: vec![img.path().to_path_buf()], ..Default::default() };
+    b.prompt(p, tx, Arc::new(AtomicBool::new(false))).await;
+    let evs = drain(&mut rx);
+    assert!(evs.contains(&AgentEvent::Notice { conv_id: "c1".into(), code: "images_unsupported".into() }), "{evs:?}");
+    assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::RequestFailed, .. })));
+    assert!(!std::fs::read_to_string(log.path()).unwrap().contains("prompt"), "nothing may be sent");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn model_and_effort_use_set_config_option() {
+    let log = tmp();
+    let b = acp(&[("FAKE_LOG", log.path().display().to_string())]).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let p = Prompt { text: "hi".into(), model: Some("gemini-4-neon".into()), effort: Some("low".into()), ..Default::default() };
+    b.prompt(p.clone(), tx.clone(), Arc::new(AtomicBool::new(false))).await;
+    b.prompt(p, tx, Arc::new(AtomicBool::new(false))).await;
+    let l = std::fs::read_to_string(log.path()).unwrap();
+    assert_eq!(l.matches("config:model=gemini-4-neon").count(), 1, "{l}");
+    assert_eq!(l.matches("config:thought_level=low").count(), 1, "{l}");
+    assert!(l.find("config:model").unwrap() < l.find("prompt").unwrap());
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn available_commands_are_kept() {
+    let b = acp(&[]).await;
+    for _ in 0..40 {
+        if !b.commands().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let names: Vec<String> = b.commands().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["plan", "goal"]);
+    b.shutdown().await;
+}
