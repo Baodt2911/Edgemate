@@ -17,6 +17,9 @@
   let bg = $state<string | null>(null);
   let toast = $state<string | null>(null);
   let lightbox = $state<{ url: string; label: string } | null>(null);
+  let catalog = $state<api.Catalog | null>(null);
+  let pickerOpen = $state(false);
+  const loadCatalog = () => api.agentCatalog("agy").then((c) => (catalog = c)).catch(() => {});
   let menuOpen = $state(false);
   let hotkeyWarn = $state<string | null>(null);
   let folder = $state<string | null>(null);
@@ -66,6 +69,8 @@
     un.push(api.onDockHidden(() => (away = true)));
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(enqueue));
+    un.push(api.onCatalogUpdated((a) => { if (a === "agy") loadCatalog(); }));
+    loadCatalog();
     un.push(api.onOpenSettings(() => openSettings()));
     un.push(api.onHotkeyError((m) => (hotkeyWarn = m)));
     whenSubscribed(un, api.dockVisible, onShown).finally(() => (ready = true));
@@ -105,6 +110,11 @@
         enqueue({ type: "error", conv_id: convId, code: "start_failed" });
       }
     });
+  }
+  /** Edgemate's own / commands. */
+  function local(cmd: string) {
+    if (cmd === "model") pickerOpen = true;
+    else newChat();
   }
   function stop() { api.cancelPrompt(chat.convId, turnId); }
   async function chooseFolder() {
@@ -160,6 +170,6 @@
       </div>
     {/if}
   </div>
-  <Composer bind:this={composer} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
+  <Composer bind:this={composer} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} commands={catalog?.commands ?? []} skills={null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
   <Lightbox url={lightbox?.url ?? null} label={lightbox?.label ?? ""} {lang} onclose={() => (lightbox = null)} />
 </div>

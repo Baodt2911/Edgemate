@@ -2,6 +2,7 @@ pub mod agent;
 pub mod attachments;
 pub mod commands;
 pub mod config;
+pub mod files;
 pub mod dock;
 pub mod glass;
 pub mod shell;
@@ -70,7 +71,7 @@ pub fn run() {
                 shell::hide(win.app_handle());
             }
         })
-        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::close_conversation, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, commands::quit_app])
+        .invoke_handler(tauri::generate_handler![get_config, set_config, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::close_conversation, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, files::search_files, commands::quit_app])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

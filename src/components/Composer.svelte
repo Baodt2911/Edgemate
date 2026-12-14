@@ -4,12 +4,78 @@
   import { composerHeight } from "$lib/composerSize";
   import { checkImage, insertImage, removeImage, syncTokens, MAX_IMAGES, type Att } from "$lib/attachments";
   import * as api from "$lib/api";
+  import { accept, edgemateCommands, rank, trigger, type Trigger } from "$lib/autocomplete";
+  import Suggest, { type SuggestItem } from "./Suggest.svelte";
 
-  let { lang, agentName, folderLabel, folderLocked = false, running = false, onsend, onstop, onfolder, onerror, onimage }: {
+  let { lang, agentName, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal }: {
     lang: Lang; agentName: string; folderLabel: string; folderLocked?: boolean; running?: boolean;
+    /** The agent's `/` commands; `skills` is null for agents without `$` (all but Codex). */
+    commands?: api.CommandInfo[]; skills?: api.SkillInfo[] | null; cwd?: string;
     onsend: (text: string, atts: Att[]) => void; onstop: () => void; onfolder: () => void;
-    onerror: (key: MsgKey) => void; onimage: (url: string, label: string) => void;
+    onerror: (key: MsgKey) => void; onimage: (url: string, label: string) => void; onlocal: (cmd: string) => void;
   } = $props();
+
+  // ---- / $ @ suggestions
+  let trig = $state<Trigger | null>(null);
+  let acItems = $state<SuggestItem[]>([]);
+  let acSel = $state(0);
+  let acHead = $state("");
+  let acEmpty = $state("");
+  let fileReq = 0;
+  let fileTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function closeAc() { trig = null; acItems = []; clearTimeout(fileTimer); }
+
+  function updateAc() {
+    const caret = ta?.selectionStart ?? text.length;
+    const tr = trigger(text, caret);
+    if (!tr) return closeAc();
+    trig = tr;
+    acSel = 0;
+    acEmpty = t("acNone", lang);
+    if (tr.char === "/") {
+      const local = edgemateCommands.map((n) => ({ name: n, label: "/" + n, description: t(`cmd_${n}`, lang), insert: "/" + n, local: n }));
+      const own = new Set<string>(edgemateCommands);
+      const agent = commands.filter((c) => !own.has(c.name)).map((c) => ({ name: c.name, label: "/" + c.name, description: c.description, insert: "/" + c.name }));
+      acHead = t("acCommands", lang, { agent: agentName });
+      acItems = rank([...local, ...agent], tr.query);
+    } else if (tr.char === "$") {
+      if (!skills) {
+        acHead = t("acNoDollar", lang, { agent: agentName });
+        acItems = [];
+        acEmpty = "";
+        return;
+      }
+      acHead = t("acSkills", lang, { agent: agentName });
+      acItems = rank(skills.map((s) => ({ name: s.name, label: "$" + s.name, description: s.description, insert: "$" + s.name })), tr.query);
+    } else {
+      acHead = t("acFiles", lang);
+      const q = tr.query;
+      const id = ++fileReq;
+      clearTimeout(fileTimer);
+      fileTimer = setTimeout(async () => {
+        const hits = cwd ? await api.searchFiles(cwd, q).catch(() => []) : [];
+        if (id !== fileReq || !trig) return;
+        acItems = hits.map((h) => ({ name: h.path, label: "@" + h.path + (h.dir ? "/" : ""), insert: "@" + h.path + (h.dir ? "/" : "") }));
+      }, 120);
+    }
+  }
+
+  function pickAc(i: number) {
+    const it = acItems[i];
+    if (!it || !trig) return;
+    const caret = ta?.selectionStart ?? text.length;
+    if (it.local) {
+      text = text.slice(0, trig.start) + text.slice(caret);
+      closeAc();
+      onlocal(it.local);
+      return;
+    }
+    const r = accept(text, caret, trig, it.insert);
+    text = r.text;
+    closeAc();
+    caretTo(r.caret);
+  }
 
   let text = $state("");
   let atts = $state<Att[]>([]);
@@ -78,6 +144,7 @@
 
   /** Typing may delete or duplicate a token: re-derive the images and keep the caret in place. */
   function input() {
+    queueMicrotask(updateAc);
     if (atts.length === 0) return;
     const caret = ta?.selectionStart ?? text.length;
     const r = syncTokens(text, atts);
@@ -101,10 +168,20 @@
     onsend(v, atts);
     text = "";
     atts = [];
+    closeAc();
   }
   function key(e: KeyboardEvent) {
     // Enter while an IME (e.g. Vietnamese Telex) is composing confirms the word, not the message.
     if (e.isComposing || e.keyCode === 229) return;
+    if (trig) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeAc(); return; }
+      if (acItems.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+        e.preventDefault();
+        acSel = (acSel + (e.key === "ArrowDown" ? 1 : -1) + acItems.length) % acItems.length;
+        return;
+      }
+      if (acItems.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) { e.preventDefault(); pickAc(acSel); return; }
+    }
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
   }
 </script>
@@ -122,7 +199,10 @@
       {/each}
     </div>
   {/if}
-  <textarea bind:this={ta} bind:value={text} rows="2" placeholder={t("askPlaceholderImages", lang)} onkeydown={key} onpaste={paste} oninput={input}></textarea>
+  {#if trig}
+    <Suggest head={acHead} items={acItems} sel={acSel} empty={acEmpty} onpick={pickAc} />
+  {/if}
+  <textarea bind:this={ta} bind:value={text} rows="2" placeholder={t("askPlaceholderImages", lang)} onkeydown={key} onpaste={paste} oninput={input} onclick={updateAc} onblur={() => setTimeout(closeAc, 120)}></textarea>
   <div class="crow">
     <button class="chipbtn" type="button" disabled>{agentName}</button>
     <button class="chipbtn" type="button" title={folderLocked ? t("folderLocked", lang) : t("chooseFolder", lang)} disabled={folderLocked} onclick={onfolder}>📁 {folderLabel}</button>

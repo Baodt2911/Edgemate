@@ -75,3 +75,12 @@ button{font:inherit;color:inherit}
 .lb .x{position:absolute;top:18px;right:18px;width:36px;height:36px;border-radius:50%;border:0;background:rgba(255,255,255,.14);color:#fff;font-size:16px;cursor:pointer;transition:background .15s,transform .12s}
 .lb .x:hover{background:rgba(255,255,255,.26)}.lb .x:active{transform:scale(.94)}
 .lb .cap{position:absolute;bottom:22px;color:#fff;font-size:13px;opacity:.85}
+
+/* / $ @ suggestions (mockup v7 #ac) */
+@keyframes up{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.ac{position:absolute;left:0;right:0;bottom:calc(100% + 8px);border-radius:16px;z-index:17;overflow:auto;max-height:calc(8 * 31px + 30px);background:rgba(20,23,28,.94);border:1px solid var(--edge);box-shadow:0 18px 50px rgba(0,0,0,.35);animation:up .14s ease}
+.ach{font-size:12px;color:var(--mut);padding:9px 12px 4px}
+.aci{display:flex;align-items:baseline;gap:10px;padding:7px 12px;cursor:pointer;font-size:13px}
+.aci .k{font-family:ui-monospace,monospace;color:var(--txt);white-space:nowrap}
+.aci .d{color:var(--mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.aci.sel,.aci:hover{background:var(--g3, rgba(255,255,255,.08))}
