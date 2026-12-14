@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import Message from "./Message.svelte";
   import Composer from "./Composer.svelte";
+  import Lightbox from "./Lightbox.svelte";
+  import { imagesInOrder, type Att } from "$lib/attachments";
   import { detectLanguage, t, type Lang, type MsgKey } from "$lib/i18n";
   import { summarizeActivity } from "$lib/activity";
   import { applyEvent, canChangeFolder, canStartNewChat, createChat, revertLastTurn, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
@@ -14,6 +16,7 @@
   let cfg = $state<api.AppConfig | null>(null);
   let bg = $state<string | null>(null);
   let toast = $state<string | null>(null);
+  let lightbox = $state<{ url: string; label: string } | null>(null);
   let menuOpen = $state(false);
   let hotkeyWarn = $state<string | null>(null);
   let folder = $state<string | null>(null);
@@ -87,16 +90,16 @@
     folder = null;
     composer?.focus();
   }
-  function send(text: string) {
-    if (!ready) { composer?.setText(text); return; }
-    chat = userMessage(chat, text);
+  function send(text: string, atts: Att[] = []) {
+    if (!ready) { composer?.setDraft(text, atts); return; }
+    chat = userMessage(chat, text, atts.map((a) => a.url));
     const convId = chat.convId;
     turnId = null;
-    api.sendPrompt(convId, "agy", text, folder).then((id) => { if (chat.convId === convId) turnId = id; }).catch((err) => {
+    api.sendPrompt(convId, "agy", text, folder, { images: imagesInOrder(atts) }).then((id) => { if (chat.convId === convId) turnId = id; }).catch((err) => {
       if (chat.convId !== convId) return;
       if (String(err).includes("busy")) {
         chat = revertLastTurn(chat);
-        composer?.setText(text);
+        composer?.setDraft(text, atts);
         showToast(t("err_busy", lang), 3000);
       } else {
         enqueue({ type: "error", conv_id: convId, code: "start_failed" });
@@ -145,7 +148,7 @@
       <div class="empty">{t("newChatWith", lang, { agent: agentName })}</div>
     {/if}
     {#each chat.messages as m, i (i)}
-      <Message role={m.role} text={m.text} {agentName} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} />
+      <Message role={m.role} text={m.text} {agentName} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} onimage={(url, label) => (lightbox = { url, label })} />
     {/each}
     {#if chat.error}
       <div class="err">
@@ -157,5 +160,6 @@
       </div>
     {/if}
   </div>
-  <Composer bind:this={composer} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} onsend={send} onstop={stop} onfolder={chooseFolder} />
+  <Composer bind:this={composer} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
+  <Lightbox url={lightbox?.url ?? null} label={lightbox?.label ?? ""} {lang} onclose={() => (lightbox = null)} />
 </div>

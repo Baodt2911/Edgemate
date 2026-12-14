@@ -13,6 +13,8 @@ export interface Msg {
   role: "user" | "assistant" | "notice";
   text: string;
   tools: { kind: ToolKind; title: string }[];
+  /** Image URLs of a user message, in [Image #n] order. */
+  images?: string[];
 }
 
 export interface ChatState {
@@ -37,12 +39,12 @@ export function canStartNewChat(s: ChatState): boolean {
 }
 
 /** Add the user's message and an empty assistant message that events will fill. */
-export function userMessage(s: ChatState, text: string): ChatState {
+export function userMessage(s: ChatState, text: string, images: string[] = []): ChatState {
   return {
     ...s,
     running: true,
     error: undefined,
-    messages: [...s.messages, { role: "user", text, tools: [] }, { role: "assistant", text: "", tools: [] }],
+    messages: [...s.messages, { role: "user", text, tools: [], images }, { role: "assistant", text: "", tools: [] }],
   };
 }
 

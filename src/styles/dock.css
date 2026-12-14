@@ -54,3 +54,24 @@ button{font:inherit;color:inherit}
 .hintcmd{display:block;width:100%;text-align:left;border:0;padding:0;background:none;cursor:pointer;margin-top:6px}
 .hintcmd code{display:block;background:rgba(0,0,0,.3);padding:6px 9px;border-radius:8px;font:12.5px ui-monospace,monospace}
 .toast{position:absolute;left:10px;right:10px;top:54px;padding:9px 12px;border-radius:12px;background:rgba(229,179,57,.18);border:1px solid rgba(229,179,57,.4);font-size:12.5px;z-index:5}
+
+/* Images: composer strip, sent-message strip, token chips, lightbox (mockup v7) */
+.atts{display:none;gap:6px;flex-wrap:wrap;padding:2px 0 6px}
+.atts.has{display:flex}
+.att{position:relative;width:56px;height:56px;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,.14)}
+.att .peek{all:unset;display:block;width:100%;height:100%;cursor:zoom-in}
+.att img{width:100%;height:100%;object-fit:cover;display:block}
+.att .no{position:absolute;left:3px;bottom:3px;font-size:10.5px;font-weight:700;background:rgba(0,0,0,.65);color:#fff;border-radius:5px;padding:0 4px;line-height:16px;pointer-events:none}
+.att .rm{position:absolute;top:3px;right:3px;width:18px;height:18px;border-radius:50%;border:0;background:rgba(0,0,0,.65);color:#fff;font-size:11px;line-height:18px;padding:0;cursor:pointer}
+.att .rm:hover{background:rgba(0,0,0,.85)}
+.me .imgs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}
+.me .imgbtn{all:unset;cursor:zoom-in}
+.me .imgs img{max-width:120px;max-height:90px;border-radius:8px;display:block}
+.itok{all:unset;position:relative;display:inline-block;padding:0 6px;margin:0 1px;border-radius:6px;background:rgba(255,255,255,.14);font-size:.92em;cursor:zoom-in}
+.itok .peekimg{display:none;position:absolute;left:0;bottom:calc(100% + 6px);max-width:160px;max-height:120px;border-radius:8px;box-shadow:0 10px 30px #0009;z-index:5}
+.itok:hover .peekimg,.itok:focus-visible .peekimg{display:block}
+.lb{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.72);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center}
+.lb img{max-width:80vw;max-height:80vh;border-radius:12px;box-shadow:0 20px 60px #000a}
+.lb .x{position:absolute;top:18px;right:18px;width:36px;height:36px;border-radius:50%;border:0;background:rgba(255,255,255,.14);color:#fff;font-size:16px;cursor:pointer;transition:background .15s,transform .12s}
+.lb .x:hover{background:rgba(255,255,255,.26)}.lb .x:active{transform:scale(.94)}
+.lb .cap{position:absolute;bottom:22px;color:#fff;font-size:13px;opacity:.85}

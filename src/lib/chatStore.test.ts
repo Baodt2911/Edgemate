@@ -67,3 +67,8 @@ test("a rejected send is taken back without touching earlier turns", () => {
   expect(s.messages).toEqual(before.messages);
   expect(s.running).toBe(false);
 });
+
+test("a user message keeps its images in order", () => {
+  const s = userMessage(createChat("c"), "a [Image #1] b [Image #2]", ["u1", "u2"]);
+  expect(s.messages[0].images).toEqual(["u1", "u2"]);
+});

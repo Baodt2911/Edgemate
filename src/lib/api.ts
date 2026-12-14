@@ -17,8 +17,16 @@ export const focusDock = () => invoke<void>("focus_dock");
 export const hotkeyError = () => invoke<string | null>("hotkey_error");
 export const glassBackground = () => invoke<string | null>("glass_background");
 
-export const sendPrompt = (convId: string, agent: AgentKind, text: string, cwd: string | null) =>
-  invoke<number>("send_prompt", { convId, agent, text, cwd });
+export interface SendOptions {
+  images?: string[];
+  skills?: { name: string; path: string }[];
+  model?: string | null;
+  effort?: string | null;
+}
+export const sendPrompt = (convId: string, agent: AgentKind, text: string, cwd: string | null, opts: SendOptions = {}) =>
+  invoke<number>("send_prompt", { convId, agent, text, cwd, images: opts.images ?? [], skills: opts.skills ?? [], model: opts.model ?? null, effort: opts.effort ?? null });
+/** Save a pasted image (base64 without the data: prefix); returns its file path. */
+export const saveAttachment = (data: string, mime: string) => invoke<string>("save_attachment", { data, mime });
 /** Stop the turn `turnId` (from sendPrompt); null stops whatever turn the chat is running. */
 export const cancelPrompt = (convId: string, turnId: number | null) => invoke<void>("cancel_prompt", { convId, turnId });
 export const closeConversation = (convId: string) => invoke<void>("close_conversation", { convId });

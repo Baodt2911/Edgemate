@@ -32,7 +32,22 @@ const MESSAGES = {
   settings: { vi: "Cài đặt…", en: "Settings…" },
   quit: { vi: "Thoát", en: "Quit" },
   settingsSoon: { vi: "Bảng cài đặt sẽ có ở bản tiếp theo. Hiện tại: phím tắt {hotkey}.", en: "The settings panel lands in the next version. Current hotkey: {hotkey}." },
+  askPlaceholderImages: { vi: "Hỏi bất cứ điều gì… (dán hoặc kéo ảnh vào đây)", en: "Ask anything… (paste or drop images here)" },
+  removeImage: { vi: "Bỏ ảnh", en: "Remove image" },
+  closeImage: { vi: "Đóng ảnh", en: "Close image" },
+  imageTooLarge: { vi: "Ảnh lớn hơn 5 MB nên không đính kèm được.", en: "Images over 5 MB can't be attached." },
+  imageUnsupported: { vi: "Chỉ nhận ảnh PNG, JPEG, GIF hoặc WebP.", en: "Only PNG, JPEG, GIF or WebP images can be attached." },
+  tooManyImages: { vi: "Mỗi tin nhắn tối đa 10 ảnh.", en: "Up to 10 images per message." },
+  notice_images_unsupported: { vi: "Agent này không nhận ảnh. Tin nhắn chưa được gửi.", en: "This agent doesn't accept images. The message was not sent." },
+  notice_effort_next_chat: { vi: "Mức suy nghĩ mới sẽ áp dụng từ hội thoại sau.", en: "The new thinking level applies from the next chat." },
 } as const;
+
+/** Text for a notice code (unknown codes fall back to the restart notice). */
+export function noticeText(code: string, lang: Lang): string {
+  if (code === "images_unsupported") return t("notice_images_unsupported", lang);
+  if (code === "effort_next_chat") return t("notice_effort_next_chat", lang);
+  return t("contextLost", lang);
+}
 
 export type MsgKey = keyof typeof MESSAGES;
 export const allKeys = Object.keys(MESSAGES) as MsgKey[];
