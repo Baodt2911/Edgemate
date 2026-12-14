@@ -93,7 +93,16 @@ rl.on("line", (line) => {
   }
   if (m.id === 900 && m.result) {
     log("permission:" + (m.result.outcome?.optionId ?? m.result.outcome?.outcome));
-    update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "content", content: { type: "text", text: "a\nb" } }] });
+    if (env.FAKE_TOOL_SPLIT === "1") {
+      // Output first, then a status-only completion; a call that is complete from the start; an edit.
+      update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "in_progress", content: [{ type: "content", content: { type: "text", text: "SPLIT-OUT" } }] });
+      update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
+      update({ sessionUpdate: "tool_call", toolCallId: "t2", title: "date", kind: "execute", status: "completed", rawOutput: "RAW-OUT" });
+      update({ sessionUpdate: "tool_call", toolCallId: "t3", title: "/tmp/f.md", kind: "edit", status: "pending" });
+      update({ sessionUpdate: "tool_call_update", toolCallId: "t3", status: "completed", content: [{ type: "content", content: { type: "text", text: "FILE BODY" } }] });
+    } else {
+      update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "content", content: { type: "text", text: "a\nb" } }] });
+    }
     return send({ id: pendingPrompt, result: { stopReason: "end_turn" } });
   }
   if (m.id === 901 && m.result) {

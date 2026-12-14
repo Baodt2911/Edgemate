@@ -87,6 +87,7 @@ async fn streams_text_and_tools() {
     assert_eq!(
         drain(&mut rx),
         vec![
+            AgentEvent::Accepted { conv_id: "c1".into() },
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "Hello ".into() },
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "world".into() },
             AgentEvent::Tool { conv_id: "c1".into(), call_id: "c1".into(), kind: ToolKind::Command, title: "ls".into() },
@@ -189,7 +190,7 @@ async fn crash_mid_turn_is_crashed() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
     let evs = drain(&mut rx);
-    assert_eq!(evs.first(), Some(&AgentEvent::TextDelta { conv_id: "c1".into(), text: "Hello ".into() }));
+    assert_eq!(evs.iter().find(|e| matches!(e, AgentEvent::TextDelta { .. })), Some(&AgentEvent::TextDelta { conv_id: "c1".into(), text: "Hello ".into() }));
     assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::Crashed, .. })), "{evs:?}");
     assert!(!b.is_alive());
 }

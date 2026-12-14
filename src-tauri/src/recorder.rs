@@ -41,6 +41,7 @@ fn conv_of(ev: &AgentEvent) -> &str {
         | AgentEvent::Tool { conv_id, .. }
         | AgentEvent::ToolDone { conv_id, .. }
         | AgentEvent::Session { conv_id, .. }
+        | AgentEvent::Accepted { conv_id }
         | AgentEvent::TurnEnd { conv_id, .. }
         | AgentEvent::Error { conv_id, .. }
         | AgentEvent::Notice { conv_id, .. } => conv_id,
@@ -84,6 +85,7 @@ impl Recorder {
         let conv = conv_of(ev).to_string();
         let mut turns = self.turns.lock().unwrap();
         match ev {
+            AgentEvent::Accepted { .. } => None,
             AgentEvent::Session { agent, native_id, .. } => {
                 let _ = self.history.set_session(&conv, *agent, native_id);
                 None

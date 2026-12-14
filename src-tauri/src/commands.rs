@@ -49,7 +49,7 @@ pub async fn delete_now(mgr: &SessionManager, h: &History, attachments: &Path, i
 pub fn ui_event(ev: AgentEvent) -> Option<AgentEvent> {
     match ev {
         AgentEvent::Tool { conv_id, kind, .. } => Some(AgentEvent::Tool { conv_id, call_id: String::new(), kind, title: String::new() }),
-        AgentEvent::ToolDone { .. } | AgentEvent::Session { .. } => None,
+        AgentEvent::ToolDone { .. } | AgentEvent::Session { .. } | AgentEvent::Accepted { .. } => None,
         other => Some(other),
     }
 }

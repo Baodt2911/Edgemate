@@ -94,13 +94,15 @@ async fn streams_text_and_tools() {
     assert_eq!(
         drain(&mut rx),
         vec![
+            AgentEvent::Accepted { conv_id: "c1".into() },
+            AgentEvent::Session { conv_id: "c1".into(), agent: AgentKind::Claude, native_id: "s-1".into() },
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "Hello ".into() },
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "world".into() },
             AgentEvent::Tool { conv_id: "c1".into(), call_id: "t1".into(), kind: ToolKind::Command, title: "ls".into() },
             AgentEvent::Tool { conv_id: "c1".into(), call_id: "t2".into(), kind: ToolKind::FileEdit, title: "/tmp/notes.md".into() },
             AgentEvent::Tool { conv_id: "c1".into(), call_id: "t3".into(), kind: ToolKind::Other, title: "WebFetch".into() },
             AgentEvent::ToolDone { conv_id: "c1".into(), call_id: "t1".into(), output: "a\nb".into(), exit_code: None, ok: false },
-            AgentEvent::ToolDone { conv_id: "c1".into(), call_id: "t2".into(), output: "edited".into(), exit_code: None, ok: true },
+            AgentEvent::ToolDone { conv_id: "c1".into(), call_id: "t2".into(), output: String::new(), exit_code: None, ok: true },
             AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "end_turn".into() },
         ]
     );
@@ -211,7 +213,7 @@ async fn crash_mid_turn_is_crashed() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     b.prompt(Prompt::text("hi"), tx, no_stop()).await;
     let evs = drain(&mut rx);
-    assert_eq!(evs.first(), Some(&AgentEvent::TextDelta { conv_id: "c1".into(), text: "Hello ".into() }));
+    assert_eq!(evs.iter().find(|e| matches!(e, AgentEvent::TextDelta { .. })), Some(&AgentEvent::TextDelta { conv_id: "c1".into(), text: "Hello ".into() }));
     assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::Crashed, .. })), "{evs:?}");
     assert!(!b.is_alive());
 }
@@ -406,4 +408,29 @@ async fn resume_passes_flag() {
 async fn unknown_session_is_resume_failed() {
     let r = resume(&[("FAKE_RESUME_FAIL", "1".into())], "s-gone").await;
     assert_eq!(r.err(), Some(StartError::ResumeFailed));
+}
+
+#[tokio::test]
+async fn session_id_is_reported_before_the_answer_ends() {
+    let b = start(&[("FAKE_HANG_TURN", "1".into())], quick()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let flag = no_stop();
+    let b = Arc::new(b);
+    let run = tokio::spawn({
+        let (b, flag) = (b.clone(), flag.clone());
+        async move { b.prompt(Prompt::text("hi"), tx, flag).await }
+    });
+    let mut seen = vec![];
+    while let Ok(Some(e)) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+        let done = matches!(e, AgentEvent::Session { .. });
+        seen.push(e);
+        if done {
+            break;
+        }
+    }
+    assert!(seen.contains(&AgentEvent::Session { conv_id: "c1".into(), agent: AgentKind::Claude, native_id: "s-1".into() }), "{seen:?}");
+    flag.store(true, SeqCst);
+    b.cancel(flag).await;
+    let _ = run.await;
+    b.shutdown().await;
 }

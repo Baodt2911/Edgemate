@@ -311,6 +311,7 @@ impl Conn {
                                 let _ = done.send(());
                                 return;
                             }
+                            let _ = events.send(AgentEvent::Accepted { conv_id: self.conv_id.clone() });
                             self.turn = Some(Turn { events, done, flag, req, id: None, want_interrupt: false, deadline: None });
                         }
                     }

@@ -109,6 +109,8 @@ struct Conn {
     conv_id: String,
     /// The CLI's session id, from its latest `system`/`init` message.
     native: Arc<Mutex<Option<String>>>,
+    /// Tool calls that edit files: only their paths are kept, not what the tool answered.
+    edits: std::collections::HashSet<String>,
     model: Option<String>,
     effort: Option<String>,
     next: u64,
@@ -156,7 +158,13 @@ impl Conn {
             return true;
         }
         let Some(msg) = self.turn.as_mut().and_then(|t| t.queued.take()) else { return true };
-        self.child.send(&msg).await.is_ok()
+        let sent = self.child.send(&msg).await.is_ok();
+        if sent {
+            if let Some(t) = self.turn.as_ref() {
+                let _ = t.events.send(AgentEvent::Accepted { conv_id: self.conv_id.clone() });
+            }
+        }
+        sent
     }
 
     async fn handle(&mut self, v: Value) {
@@ -179,6 +187,9 @@ impl Conn {
                 for b in v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
                     if let Some((kind, title)) = tool_of(b) {
                         let call_id = b.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                        if kind == ToolKind::FileEdit {
+                            self.edits.insert(call_id.clone());
+                        }
                         let _ = t.events.send(AgentEvent::Tool { conv_id: conv_id.clone(), call_id, kind, title });
                     }
                 }
@@ -188,6 +199,7 @@ impl Conn {
                 let Some(t) = self.turn.as_ref() else { return };
                 for b in v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
                     if let Some((call_id, output, ok)) = tool_result(b) {
+                        let output = if self.edits.contains(&call_id) { String::new() } else { output };
                         let _ = t.events.send(AgentEvent::ToolDone { conv_id: self.conv_id.clone(), call_id, output, exit_code: None, ok });
                     }
                 }
@@ -196,6 +208,10 @@ impl Conn {
                 if v.get("subtype").and_then(Value::as_str) == Some("init") {
                     if let Some(id) = v.get("session_id").and_then(Value::as_str) {
                         *self.native.lock().unwrap() = Some(id.to_string());
+                        // Recorded at once: a crash mid-answer must not lose the id.
+                        if let Some(t) = self.turn.as_ref() {
+                            let _ = t.events.send(AgentEvent::Session { conv_id: self.conv_id.clone(), agent: crate::config::AgentKind::Claude, native_id: id.to_string() });
+                        }
                     }
                 }
             }
@@ -414,7 +430,7 @@ impl ClaudeBackend {
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
         let native = Arc::new(Mutex::new(resume));
-        let conn = Conn { child: child.clone(), conv_id: conv_id.clone(), native: native.clone(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
+        let conn = Conn { child: child.clone(), conv_id: conv_id.clone(), native: native.clone(), edits: Default::default(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {

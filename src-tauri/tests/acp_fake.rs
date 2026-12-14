@@ -80,6 +80,7 @@ async fn streams_text_tools_and_allows_permission() {
     assert_eq!(
         drain(&mut rx),
         vec![
+            AgentEvent::Accepted { conv_id: "c1".into() },
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "Hello ".into() },
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "world".into() },
             AgentEvent::Tool { conv_id: "c1".into(), call_id: "t1".into(), kind: ToolKind::Command, title: "ls".into() },
@@ -762,4 +763,15 @@ async fn discard_stops_a_running_turn() {
     assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
     assert_eq!(m.live().await, 0);
     assert!(!alive(pid));
+}
+
+#[tokio::test]
+async fn tool_output_is_merged_across_updates() {
+    let (_c, rx_cancel) = oneshot::channel();
+    let b = AcpBackend::spawn(cmd(&[("FAKE_TOOL_SPLIT", "1".into())]), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx_cancel).await.expect("spawn");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
+    b.shutdown().await;
+    let done: Vec<(String, String)> = drain(&mut rx).into_iter().filter_map(|e| if let AgentEvent::ToolDone { call_id, output, .. } = e { Some((call_id, output)) } else { None }).collect();
+    assert_eq!(done, vec![("t1".into(), "SPLIT-OUT".into()), ("t2".into(), "RAW-OUT".into()), ("t3".into(), String::new())]);
 }

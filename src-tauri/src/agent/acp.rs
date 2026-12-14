@@ -5,7 +5,7 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, ImageContent, InitializeRequest, LoadSessionRequest, SetSessionConfigOptionRequest, NewSessionRequest, PermissionOptionKind, PromptRequest,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionId,
-    SessionNotification, SessionUpdate, TextContent, ToolCallContent, ToolCallStatus, ToolCallUpdateFields, ToolKind as AcpToolKind,
+    SessionNotification, SessionUpdate, TextContent, ToolCallContent, ToolCallStatus, ToolKind as AcpToolKind,
 };
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent};
@@ -60,6 +60,8 @@ struct Shared {
     commands: Mutex<Vec<CommandInfo>>,
     /// The ACP session id once the session is open.
     native: Mutex<Option<String>>,
+    /// Tool calls of the running turn, merged across their updates.
+    tools: Mutex<std::collections::HashMap<String, ToolState>>,
 }
 
 impl Shared {
@@ -84,31 +86,16 @@ fn map_tool(k: &AcpToolKind) -> ToolKind {
     }
 }
 
-fn map_update(conv_id: &str, u: &SessionUpdate) -> Option<AgentEvent> {
-    match u {
-        SessionUpdate::AgentMessageChunk(c) => match &c.content {
-            ContentBlock::Text(t) => Some(AgentEvent::TextDelta { conv_id: conv_id.into(), text: t.text.clone() }),
-            _ => None,
-        },
-        SessionUpdate::ToolCall(t) => Some(AgentEvent::Tool { conv_id: conv_id.into(), call_id: t.tool_call_id.0.to_string(), kind: map_tool(&t.kind), title: t.title.clone() }),
-        SessionUpdate::ToolCallUpdate(u) => {
-            let ok = match u.fields.status {
-                Some(ToolCallStatus::Completed) => true,
-                Some(ToolCallStatus::Failed) => false,
-                _ => return None,
-            };
-            Some(AgentEvent::ToolDone { conv_id: conv_id.into(), call_id: u.tool_call_id.0.to_string(), output: tool_output(&u.fields), exit_code: None, ok })
-        }
-        _ => None,
-    }
+/// What is known so far of one tool call (ACP sends it in pieces; collections are replaced).
+#[derive(Default)]
+struct ToolState {
+    kind: Option<ToolKind>,
+    texts: Vec<String>,
+    raw: Option<serde_json::Value>,
 }
 
-/// A finished tool call's text: its text content blocks, else its raw output.
-fn tool_output(f: &ToolCallUpdateFields) -> String {
-    let texts: Vec<String> = f
-        .content
-        .iter()
-        .flatten()
+fn content_texts(c: &[ToolCallContent]) -> Vec<String> {
+    c.iter()
         .filter_map(|c| match c {
             ToolCallContent::Content(c) => match &c.content {
                 ContentBlock::Text(t) => Some(t.text.clone()),
@@ -116,14 +103,79 @@ fn tool_output(f: &ToolCallUpdateFields) -> String {
             },
             _ => None,
         })
-        .collect();
-    if !texts.is_empty() {
-        return texts.join("\n");
+        .collect()
+}
+
+impl ToolState {
+    /// The call's output once it ended: file edits keep only their path (the title), others their
+    /// text content, else their raw output.
+    fn output(&self) -> String {
+        if self.kind == Some(ToolKind::FileEdit) {
+            return String::new();
+        }
+        if !self.texts.is_empty() {
+            return self.texts.join("\n");
+        }
+        match &self.raw {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(v) => v.to_string(),
+            None => String::new(),
+        }
     }
-    match &f.raw_output {
-        Some(serde_json::Value::String(s)) => s.clone(),
-        Some(v) => v.to_string(),
-        None => String::new(),
+}
+
+fn finished(s: &ToolCallStatus) -> Option<bool> {
+    match s {
+        ToolCallStatus::Completed => Some(true),
+        ToolCallStatus::Failed => Some(false),
+        _ => None,
+    }
+}
+
+impl Shared {
+    /// Events for one session update; tool calls are merged across their updates.
+    fn map_update(&self, conv_id: &str, u: &SessionUpdate) -> Vec<AgentEvent> {
+        match u {
+            SessionUpdate::AgentMessageChunk(c) => match &c.content {
+                ContentBlock::Text(t) => vec![AgentEvent::TextDelta { conv_id: conv_id.into(), text: t.text.clone() }],
+                _ => vec![],
+            },
+            SessionUpdate::ToolCall(t) => {
+                let id = t.tool_call_id.0.to_string();
+                let kind = map_tool(&t.kind);
+                let st = ToolState { kind: Some(kind), texts: content_texts(&t.content), raw: t.raw_output.clone() };
+                let mut out = vec![AgentEvent::Tool { conv_id: conv_id.into(), call_id: id.clone(), kind, title: t.title.clone() }];
+                match finished(&t.status) {
+                    Some(ok) => out.push(AgentEvent::ToolDone { conv_id: conv_id.into(), call_id: id, output: st.output(), exit_code: None, ok }),
+                    None => {
+                        self.tools.lock().unwrap().insert(id, st);
+                    }
+                }
+                out
+            }
+            SessionUpdate::ToolCallUpdate(u) => {
+                let id = u.tool_call_id.0.to_string();
+                let mut tools = self.tools.lock().unwrap();
+                let st = tools.entry(id.clone()).or_default();
+                if let Some(k) = &u.fields.kind {
+                    st.kind = Some(map_tool(k));
+                }
+                if let Some(c) = &u.fields.content {
+                    st.texts = content_texts(c);
+                }
+                if let Some(r) = &u.fields.raw_output {
+                    st.raw = Some(r.clone());
+                }
+                match u.fields.status.as_ref().and_then(finished) {
+                    Some(ok) => {
+                        let st = tools.remove(&id).unwrap_or_default();
+                        vec![AgentEvent::ToolDone { conv_id: conv_id.into(), call_id: id, output: st.output(), exit_code: None, ok }]
+                    }
+                    None => vec![],
+                }
+            }
+            _ => vec![],
+        }
     }
 }
 
@@ -191,8 +243,9 @@ impl AcpBackend {
                                 *s_notif.commands.lock().unwrap() =
                                     u.available_commands.iter().map(|c| CommandInfo { name: c.name.clone(), description: c.description.clone() }).collect();
                             }
-                            if let Some(ev) = map_update(&notif_cid, &n.update) {
-                                if let Some(s) = s_notif.sink.lock().unwrap().as_ref() {
+                            // Only while a turn listens (a session/load replay never becomes events).
+                            if let Some(s) = s_notif.sink.lock().unwrap().as_ref() {
+                                for ev in s_notif.map_update(&notif_cid, &n.update) {
                                     let _ = s.send(ev);
                                 }
                             }
@@ -337,7 +390,9 @@ impl AcpBackend {
                                     }
                                     continue;
                                 }
+                                shared.tools.lock().unwrap().clear();
                                 *shared.sink.lock().unwrap() = Some(events.clone());
+                                let _ = events.send(AgentEvent::Accepted { conv_id: cid.clone() });
                                 let fut = conn.send_request(PromptRequest::new(sid.clone(), blocks)).block_task();
                                 tokio::pin!(fut);
                                 let mut deadline: Option<tokio::time::Instant> = None;

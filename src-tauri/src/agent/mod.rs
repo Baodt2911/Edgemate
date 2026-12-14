@@ -43,6 +43,8 @@ pub enum AgentEvent {
     Tool { conv_id: String, call_id: String, kind: ToolKind, title: String },
     /// A tool call ended: its output (for history and handoff only, never shown).
     ToolDone { conv_id: String, call_id: String, output: String, exit_code: Option<i32>, ok: bool },
+    /// The agent took the message (it was written to the CLI): from here it has seen the question.
+    Accepted { conv_id: String },
     /// The agent's own session id (to resume it later); recorded, never shown.
     Session { conv_id: String, agent: AgentKind, native_id: String },
     TurnEnd { conv_id: String, stop_reason: String },
