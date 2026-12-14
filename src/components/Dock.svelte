@@ -15,6 +15,10 @@
   import Picker from "./Picker.svelte";
   import ContextRing from "./ContextRing.svelte";
   import QuotaRing from "./QuotaRing.svelte";
+  import QuotaBanner from "./QuotaBanner.svelte";
+  import SwitchAgent from "./SwitchAgent.svelte";
+  import SignIn from "./SignIn.svelte";
+  import { bannerState, settleQuota } from "$lib/quota";
   import { createTicker } from "$lib/ticker";
   import History from "./History.svelte";
   import { createDrafts, placeInDrafts, removeSummary, upsertSummary } from "$lib/conversations";
@@ -41,6 +45,10 @@
   let nowSec = $state(Math.floor(Date.now() / 1000));
   /** Which ring popover is open (they close each other). */
   let ringOpen = $state<"ctx" | "quota" | null>(null);
+  /** The band the user closed (by key: it returns when it gets worse or a new period starts). */
+  let dismissedBand = $state<string | null>(null);
+  /** The agent whose Sign in button was pressed last. */
+  let loginTried = $state<api.AgentKind | null>(null);
   const putBy = <T extends { agent: api.AgentKind }>(list: T[], x: T): T[] => [...list.filter((y) => y.agent !== x.agent), x];
   const ticker = createTicker(() => (nowSec = Math.floor(Date.now() / 1000)));
   /** The folder probes and @ search use: the chat's folder, else the default one. */
@@ -149,10 +157,28 @@
   });
   // The clock runs only while the dock is on screen and a popover shows times.
   $effect(() => {
-    const on = !away && ringOpen !== null;
+    const on = !away && (ringOpen !== null || bandOn);
     if (on) nowSec = Math.floor(Date.now() / 1000);
     ticker.setActive(on);
   });
+  const bandOn = $derived.by(() => {
+    const q = quotas.find((x) => x.agent === agent);
+    return !!q && bannerState(q, cfg?.show_quota ?? true, nowSec) !== null;
+  });
+  const signedOut = $derived(providers.find((p) => p.agent === agent)?.auth_status === "signed_out" || catalog?.status === "signed_out");
+  function startLogin(k: api.AgentKind) {
+    loginTried = k;
+    api.login(k).catch((e) => {
+      const s = String(e);
+      if (s.includes("already_waiting")) return;
+      showToast(t(s.includes("busy") ? "err_busy" : s.includes("not_found") ? "err_not_found" : "err_send", lang), 4000);
+    });
+  }
+  const stopLogin = (k: api.AgentKind) => { api.cancelLogin(k).catch(() => {}); };
+  /** "Dùng agent khác": the chat continues with that agent (the same path as the picker); nothing is sent. */
+  async function useOtherAgent(k: api.AgentKind) {
+    if (await pickAgent(k)) chat = { ...chat, error: undefined };
+  }
   function askQuota() {
     api.refreshQuota(agent, false).then((q) => (quotas = putBy(quotas, q))).catch(() => {});
   }
@@ -205,7 +231,7 @@
       (el as HTMLElement).animate([from, to], { duration: 260, easing: "cubic-bezier(.2,.8,.2,1)", fill: "backwards" });
     }
   }
-  const onShown = () => { slideIn(); away = false; glass.refresh(); composer?.focus(); };
+  const onShown = () => { nowSec = Math.floor(Date.now() / 1000); slideIn(); away = false; glass.refresh(); composer?.focus(); };
 
   onMount(() => {
     unsavedId = chat.convId; // the chat shown at start is the unsent new one
@@ -654,9 +680,9 @@
   }
   /** Another agent continues the same chat: nothing is sent now; the next message carries the
    *  earlier conversation to it (handoff, in Rust). */
-  async function pickAgent(k: api.AgentKind) {
-    if (k === agent || switching) return; // one change at a time
-    if (!canSwitchAgent(chat)) { showToast(t("err_busy", lang), 3000); return; }
+  async function pickAgent(k: api.AgentKind): Promise<boolean> {
+    if (k === agent || switching) return false; // one change at a time
+    if (!canSwitchAgent(chat)) { showToast(t("err_busy", lang), 3000); return false; }
     if (chat.messages.length) {
       const c = cfg?.choices?.[k];
       const convId = chat.convId;
@@ -664,13 +690,14 @@
       switching = true;
       const err = await api.switchAgent(convId, { agent: k, model: c?.model ?? null, effort: c?.effort ?? null }).then(() => null, (e) => String(e));
       switching = false;
-      if (err !== null) { showToast(t(err.includes("busy") ? "err_busy" : err.includes("storage_unavailable") ? "err_storage" : "err_history", lang), 3000); return; }
-      if (chat.convId !== convId) return;
+      if (err !== null) { showToast(t(err.includes("busy") ? "err_busy" : err.includes("storage_unavailable") ? "err_storage" : "err_history", lang), 3000); return false; }
+      if (chat.convId !== convId) return false;
       chat = { ...chat, messages: [...chat.messages, { role: "notice", text: "switched:" + k, tools: [] }] };
     }
     agent = k;
     convChoice = null;
     if (cfg) applyStored(api.setLastAgent(k));
+    return true;
   }
   function pickModel(id: string) {
     if (chat.running || switching) return;
@@ -760,7 +787,11 @@
   {/if}
   <div class="chat" bind:this={chatEl}>
     {#if chat.messages.length === 0}
-      <div class="empty"><img class="agico big" class:inv={meta.invert} src={meta.icon} alt="" /><div>{t("newChatWith", lang, { agent: agentName })}</div></div>
+      <div class="empty"><img class="agico big" class:inv={meta.invert} src={meta.icon} alt="" /><div>{t("newChatWith", lang, { agent: agentName })}</div>
+        {#if signedOut}
+          <div class="signcard"><div>{t("notSignedIn", lang, { agent: agentName })}</div><SignIn {lang} {agent} status={providers.find((p) => p.agent === agent)} tried={loginTried === agent} onlogin={startLogin} oncancel={stopLogin} /></div>
+        {/if}
+      </div>
     {/if}
     {#each chat.messages as m, i (i)}
       <Message role={m.role} text={m.text} agentName={answerLabel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} />
@@ -772,9 +803,15 @@
           <div style="margin-top:6px">{t("runThis", lang)}</div>
           <button type="button" class="hintcmd" title={t("copy", lang)} onclick={() => copyHint(chat.error!.hint!)}><code>{chat.error.hint}</code></button>
         {/if}
+        {#if chat.error.code === "quota_exceeded"}
+          <div class="erract"><SwitchAgent {lang} {agent} {quotas} {providers} catalogs={folderCatalogs} now={nowSec} running={chat.running} onswitch={useOtherAgent} /></div>
+        {:else if chat.error.code === "auth_required"}
+          <div class="erract"><SignIn {lang} {agent} status={providers.find((p) => p.agent === agent)} tried={loginTried === agent} onlogin={startLogin} oncancel={stopLogin} /></div>
+        {/if}
       </div>
     {/if}
   </div>
+  <QuotaBanner {lang} {agent} {quotas} now={nowSec} {providers} catalogs={folderCatalogs} show={cfg?.show_quota ?? true} running={chat.running} dismissed={dismissedBand} ondismiss={(k) => (dismissedBand = k)} onswitch={useOtherAgent} />
   {#snippet rings()}
     <ContextRing {lang} state={ctxState} open={ringOpen === "ctx"} ontoggle={(o) => (ringOpen = o ? "ctx" : null)} onnew={newChat} />
     <QuotaRing {lang} {agent} {quotas} {providers} now={nowSec} show={cfg?.show_quota ?? true} open={ringOpen === "quota"} ontoggle={(o) => (ringOpen = o ? "quota" : null)} onrefresh={askQuota} />
@@ -787,7 +824,7 @@
   {#if pickerOpen}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="pickback" onclick={() => (pickerOpen = false)}></div>
-    <Picker {lang} {agent} catalogs={folderCatalogs} {choice} onagent={pickAgent} onmodel={pickModel} oneffort={pickEffort} />
+    <Picker {lang} {agent} catalogs={folderCatalogs} {choice} onagent={pickAgent} onmodel={pickModel} oneffort={pickEffort} {providers} tried={loginTried} onlogin={startLogin} oncancel={stopLogin} />
   {/if}
   {#if historyOpen}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->

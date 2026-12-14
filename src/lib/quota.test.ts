@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { agentSummary, bestWindow, contextLeft, contextPercent, resetText, ringLevel, settleQuota, windowLabel } from "./quota";
-import type { ContextState, ProviderStatus, QuotaState, QuotaWindow } from "./api";
+import { agentSummary, bannerState, bestWindow, contextLeft, contextPercent, dismissKey, otherAgents, resetText, ringLevel, settleQuota, windowLabel } from "./quota";
+import type { AgentKind, Catalog, ContextState, ProviderStatus, QuotaState, QuotaWindow } from "./api";
 
 const ctx = (used: number, window: number): ContextState => ({ conv_id: "c", agent: "claude", used, window, compact_threshold: null, compacted: false, at: 0 });
 const win = (o: Partial<QuotaWindow> = {}): QuotaWindow => ({ id: "w", kind: "five_hour", window_mins: 300, bucket_name: null, used_percent: 10, resets_at: null, status: "ok", expired: false, ...o });
@@ -77,5 +77,62 @@ describe("settleQuota (the dock's clock applies the reset time)", () => {
     expect(later.exhausted).toBe(false);
     expect(later.warning).toBe(false);
     expect(settleQuota(q, 999).exhausted).toBe(true);
+  });
+});
+
+describe("warning band", () => {
+  it("banner_for_ninety_percent", () => {
+    const w = win({ used_percent: 94 });
+    expect(bannerState(quota([w]), true)).toEqual({ level: "warning", window: w });
+    expect(bannerState(quota([win({ used_percent: 89 })]), true)).toBeNull();
+    expect(bannerState(quota([w]), false)).toBeNull();
+  });
+  it("banner_for_exhausted", () => {
+    const a = win({ id: "a", used_percent: 30 });
+    const b = win({ id: "b", kind: "seven_day", used_percent: 100, status: "rejected" });
+    const s = bannerState(quota([a, b], { exhausted: true }), true);
+    expect(s?.level).toBe("exhausted");
+    expect(s?.window?.id).toBe("b");
+    // Exhausted with no window at all (an error said so): still shown, no window.
+    expect(bannerState(quota([], { exhausted: true }), true)).toEqual({ level: "exhausted", window: null });
+  });
+  it("banner_for_claude_allowed_warning_below_ninety", () => {
+    const w = win({ used_percent: 80, status: "warning" });
+    expect(bannerState(quota([w], { agent: "claude" }), true)?.level).toBe("warning");
+  });
+  it("banner_without_percentage_for_claude", () => {
+    const w = win({ used_percent: null, status: "warning" });
+    expect(bannerState(quota([w], { agent: "claude" }), true)).toEqual({ level: "warning", window: w });
+  });
+  it("expired_window_does_not_show_banner", () => {
+    const w = win({ used_percent: 100, status: "rejected", resets_at: 1000 });
+    const q = quota([w], { exhausted: true, warning: true });
+    expect(bannerState(q, true, 999)?.level).toBe("exhausted");
+    expect(bannerState(q, true, 1001)).toBeNull();
+    expect(bannerState(quota([{ ...w, expired: true }], { exhausted: true, warning: true }), true)).toBeNull();
+  });
+  it("dismiss_key_changes_with_level_agent_and_reset_time", () => {
+    const w = win({ id: "w1", resets_at: 100 });
+    const k = dismissKey("codex", "warning", w);
+    expect(k).toBe("codex|warning|w1|100");
+    expect(dismissKey("codex", "exhausted", w)).not.toBe(k);
+    expect(dismissKey("claude", "warning", w)).not.toBe(k);
+    expect(dismissKey("codex", "warning", { ...w, resets_at: 200 })).not.toBe(k);
+    expect(dismissKey("codex", "exhausted", null)).toBe("codex|exhausted||");
+  });
+  it("other_agents_disabled_when_exhausted_signed_out_or_not_installed", () => {
+    const cat = (agent: AgentKind, status: Catalog["status"]): Catalog => ({ agent, status, models: [], commands: [], skills: [], fetched_at: 0, cwd: "" });
+    const catalogs: Record<AgentKind, Catalog | null> = { agy: cat("agy", "ready"), codex: cat("codex", "ready"), claude: cat("claude", "ready") };
+    const quotas = [quota([], { agent: "agy" }), quota([win({ used_percent: 100, status: "rejected" })], { agent: "codex", exhausted: true }), quota([win({ used_percent: 3 })], { agent: "claude" })];
+    const by = (xs: ReturnType<typeof otherAgents>) => Object.fromEntries(xs.map((x) => [x.agent, x.disabled]));
+    // From claude: agy is fine, codex has no quota left.
+    expect(by(otherAgents("claude", quotas, [], catalogs, "vi"))).toEqual({ agy: false, codex: true });
+    // From codex: signed-out claude and a missing agy CLI are not offered.
+    const out = otherAgents("codex", quotas, [prov({ agent: "claude", auth_status: "signed_out" })], { ...catalogs, agy: cat("agy", "not_found") }, "vi");
+    expect(by(out)).toEqual({ agy: true, claude: true });
+    expect(out.find((x) => x.agent === "claude")?.label).toBe("Claude · chưa đăng nhập");
+    // The catalog alone can know it too.
+    expect(by(otherAgents("codex", quotas, [], { ...catalogs, claude: cat("claude", "signed_out") }, "vi")).claude).toBe(true);
+    expect(otherAgents("claude", quotas, [], catalogs, "vi").find((x) => x.agent === "codex")?.label).toBe("Codex · hết quota");
   });
 });

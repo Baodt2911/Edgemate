@@ -2,11 +2,14 @@
   import { t, type Lang } from "$lib/i18n";
   import { AGENTS, agentMeta } from "$lib/agents";
   import { effortsFor, type Choice } from "$lib/picker";
-  import type { AgentKind, Catalog } from "$lib/api";
+  import type { AgentKind, Catalog, ProviderStatus } from "$lib/api";
+  import SignIn from "./SignIn.svelte";
 
-  let { lang, agent, catalogs, choice, onagent, onmodel, oneffort }: {
+  let { lang, agent, catalogs, choice, onagent, onmodel, oneffort, providers = [], tried = null, onlogin = () => {}, oncancel = () => {} }: {
     lang: Lang; agent: AgentKind; catalogs: Record<AgentKind, Catalog | null>; choice: Choice | null;
     onagent: (k: AgentKind) => void; onmodel: (id: string) => void; oneffort: (e: string) => void;
+    /** Sign-in state of the agents; `tried`: the agent the user pressed Sign in for. */
+    providers?: ProviderStatus[]; tried?: AgentKind | null; onlogin?: (a: AgentKind) => void; oncancel?: (a: AgentKind) => void;
   } = $props();
 
   const cat = $derived(catalogs[agent]);
@@ -28,7 +31,7 @@
   {:else if cat.status === "not_found"}
     <div class="pnote">{t("pickNotFound", lang, { cli: meta.cli })} <code>which {meta.cli}</code></div>
   {:else if cat.status === "signed_out"}
-    <div class="pnote">{t("pickSignedOut", lang, { agent: meta.name })} <code>{meta.login}</code></div>
+    <div class="pnote">{t("pickSignedOut", lang, { agent: meta.name })}<SignIn {lang} {agent} status={providers.find((p) => p.agent === agent)} tried={tried === agent} {onlogin} {oncancel} /></div>
   {:else if cat.status === "failed" && cat.models.length === 0}
     <div class="pnote">{t("pickFailed", lang, { agent: meta.name })}</div>
   {:else}

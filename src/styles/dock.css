@@ -170,3 +170,22 @@ button{font:inherit;color:inherit}
 .rhead{margin-top:8px;padding-top:7px;border-top:1px solid rgba(255,255,255,.09);color:var(--mut);font-size:11.5px}
 @media (max-width:360px){.fname{display:none}}
 @media (prefers-reduced-motion: reduce){.rpop{animation:none}.ring .fill{transition:none}}
+
+/* Quota warning band, switch-agent menu, sign-in prompt (plan 4) */
+.qband{display:flex;align-items:center;gap:8px;margin:0 10px 8px;padding:7px 8px 7px 12px;border-radius:12px;background:rgba(229,179,57,.14);border:1px solid rgba(229,179,57,.35);font-size:12.5px}
+.qband.exhausted{background:rgba(229,83,75,.14);border-color:rgba(229,83,75,.35)}
+.qband .qt{flex:1;min-width:0}
+.qsw{position:relative;flex:none}
+.qswitch,.qa{border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:inherit;border-radius:8px;padding:4px 9px;font:inherit;font-size:12px;cursor:pointer;transition:background .15s}
+.qswitch:hover:not(:disabled),.qa:hover{background:rgba(255,255,255,.16)}
+.qswitch:disabled{opacity:.5;cursor:default}
+.qmenu{position:absolute;right:0;bottom:calc(100% + 6px);min-width:200px;padding:5px;border-radius:12px;z-index:15;background:rgba(20,23,28,.96);border:1px solid var(--edge);box-shadow:0 14px 40px rgba(0,0,0,.45);animation:up .14s ease}
+.qmenu button{display:block;width:100%;border:0;background:transparent;padding:7px 10px;border-radius:8px;text-align:left;font-size:12.5px;cursor:pointer;white-space:nowrap}
+.qmenu button:hover:not(:disabled){background:var(--g3)}.qmenu button:disabled{opacity:.45;cursor:default}
+.erract{margin-top:8px}
+.signin{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:12.5px}
+.signin code{display:block;width:100%;background:rgba(0,0,0,.3);padding:6px 9px;border-radius:8px;font:12.5px ui-monospace,monospace}
+.pnote .signin{margin-top:8px}
+.signcard{margin:12px auto 0;max-width:260px;padding:10px 12px;border-radius:12px;background:var(--g2);border:1px solid rgba(255,255,255,.08);font-size:13px}
+.signcard .signin{justify-content:center;margin-top:8px}
+@media (prefers-reduced-motion: reduce){.qmenu{animation:none}}

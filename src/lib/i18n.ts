@@ -41,7 +41,7 @@ const MESSAGES = {
   thinkingLevel: { vi: "Mức suy nghĩ", en: "Thinking level" },
   pickLoading: { vi: "Đang tải danh sách model…", en: "Loading models…" },
   pickNotFound: { vi: "Chưa cài {cli}. Kiểm tra bằng:", en: "{cli} is not installed. Check with:" },
-  pickSignedOut: { vi: "{agent} chưa đăng nhập trên máy này. Chạy:", en: "{agent} is not signed in on this machine. Run:" },
+  pickSignedOut: { vi: "{agent} chưa đăng nhập trên máy này.", en: "{agent} is not signed in on this machine." },
   pickFailed: { vi: "Không đọc được danh sách model của {agent}.", en: "Couldn't read {agent}'s model list." },
   chipTitle: { vi: "Agent, model và mức suy nghĩ", en: "Agent, model and thinking level" },
   acCommands: { vi: "Lệnh và skill của {agent}", en: "{agent} commands and skills" },
@@ -109,6 +109,19 @@ const MESSAGES = {
   signedOutShort: { vi: "chưa đăng nhập", en: "not signed in" },
   notInstalledShort: { vi: "chưa cài", en: "not installed" },
   quotaOther: { vi: "Khác", en: "Other" },
+  quotaOutShort: { vi: "hết quota", en: "out of quota" },
+  bannerWarn: { vi: "{agent} đã dùng {pct}% khung {window} ({reset})", en: "{agent} has used {pct}% of the {window} window ({reset})" },
+  bannerOut: { vi: "{agent} đã hết quota ({reset})", en: "{agent} is out of quota ({reset})" },
+  bannerSoon: { vi: "{agent} báo sắp hết quota khung {window}", en: "{agent} says the {window} quota is running low" },
+  useOtherAgent: { vi: "Dùng agent khác", en: "Use another agent" },
+  stopBeforeSwitch: { vi: "Dừng câu trả lời trước khi đổi agent", en: "Stop the reply before switching agent" },
+  signIn: { vi: "Đăng nhập", en: "Sign in" },
+  signedInRetry: { vi: "Đã đăng nhập, gửi lại câu hỏi", en: "Signed in, send your question again" },
+  waitingLogin: { vi: "Đang chờ đăng nhập trong trình duyệt…", en: "Waiting for sign-in in the browser…" },
+  cancel: { vi: "Huỷ", en: "Cancel" },
+  notSignedIn: { vi: "{agent} chưa đăng nhập", en: "{agent} is not signed in" },
+  loginManual: { vi: "Không mở được trình duyệt hay terminal. Chạy lệnh này để đăng nhập:", en: "Couldn't open a browser or terminal. Run this to sign in:" },
+  loginFailed: { vi: "Đăng nhập chưa xong. Thử lại.", en: "Sign-in did not finish. Try again." },
 } as const;
 
 /** Text for a notice code (unknown codes fall back to the restart notice). */

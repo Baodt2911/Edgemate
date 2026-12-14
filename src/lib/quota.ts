@@ -1,5 +1,8 @@
-import type { ContextState, ProviderStatus, QuotaState, QuotaWindow } from "./api";
+import type { AgentKind, Catalog, ContextState, ProviderStatus, QuotaState, QuotaWindow } from "./api";
+import { agentMeta } from "./agents";
 import { t, type Lang } from "./i18n";
+
+const AGENT_ORDER: AgentKind[] = ["agy", "codex", "claude"];
 
 export type RingLevel = "none" | "ok" | "warn" | "bad";
 
@@ -28,14 +31,19 @@ export function bestWindow(q: QuotaState): QuotaWindow | null {
   return best;
 }
 
-/** Rust applies the reset time when it sends a state; the dock's clock applies it again as time
- *  passes (so a red ring does not outlive its window). Same rule as `QuotaState::effective`. */
-export function settleQuota(q: QuotaState, nowSec: number): QuotaState {
-  const windows = q.windows.map((w) => ({ ...w, expired: w.resets_at !== null && w.resets_at <= nowSec }));
-  const live = windows.filter((w) => !w.expired);
-  const exhausted = live.some((w) => w.status === "rejected") || (q.exhausted && (live.length > 0 || windows.length === 0));
+/** `exhausted` and `warning` from the windows that still count (the rule of `QuotaState::effective`),
+ *  given each window's `expired` flag. */
+function recompute(q: QuotaState): QuotaState {
+  const live = q.windows.filter((w) => !w.expired);
+  const exhausted = live.some((w) => w.status === "rejected") || (q.exhausted && (live.length > 0 || q.windows.length === 0));
   const warning = live.some((w) => w.status === "warning" || (w.used_percent ?? 0) >= 90);
-  return { ...q, windows, exhausted, warning };
+  return { ...q, exhausted, warning };
+}
+
+/** Rust applies the reset time when it sends a state; the dock's clock applies it again as time
+ *  passes (so a red ring does not outlive its window). */
+export function settleQuota(q: QuotaState, nowSec: number): QuotaState {
+  return recompute({ ...q, windows: q.windows.map((w) => ({ ...w, expired: w.resets_at !== null && w.resets_at <= nowSec })) });
 }
 
 export function windowLabel(w: QuotaWindow, lang: Lang): string {
@@ -103,4 +111,39 @@ export function fmtTokens(n: number, lang: Lang): string {
 export function clock(ms: number): string {
   const d = new Date(ms);
   return `${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+export type BannerLevel = "warning" | "exhausted";
+export interface BannerState { level: BannerLevel; window: QuotaWindow | null }
+
+/** The warning band: shown when the quota is gone, or Claude/Codex warn, or a window is at 90% or more.
+ *  Expired windows count for nothing; with `nowSec` the reset time is applied first. */
+export function bannerState(q: QuotaState, show: boolean, nowSec?: number): BannerState | null {
+  if (!show) return null;
+  const s = nowSec === undefined ? recompute(q) : settleQuota(q, nowSec);
+  const live = s.windows.filter((w) => !w.expired);
+  const fullest = (ws: QuotaWindow[]) => ws.reduce<QuotaWindow | null>((a, w) => (!a || (w.used_percent ?? -1) > (a.used_percent ?? -1) ? w : a), null);
+  if (s.exhausted) return { level: "exhausted", window: live.find((w) => w.status === "rejected") ?? fullest(live) };
+  if (s.warning) return { level: "warning", window: fullest(live.filter((w) => w.status === "warning" || (w.used_percent ?? 0) >= 90)) };
+  return null;
+}
+
+/** What a dismissed band is remembered by: it comes back for a worse level, another agent or a new period. */
+export function dismissKey(agent: AgentKind, level: BannerLevel, w: QuotaWindow | null): string {
+  return `${agent}|${level}|${w?.id ?? ""}|${w?.resets_at ?? ""}`;
+}
+
+export interface OtherAgent { agent: AgentKind; label: string; disabled: boolean }
+
+/** The agents a chat can move to when this one is out of quota, with their state in one line. */
+export function otherAgents(current: AgentKind, quotas: QuotaState[], providers: ProviderStatus[], catalogs: Record<AgentKind, Catalog | null>, lang: Lang, nowSec = Math.floor(Date.now() / 1000)): OtherAgent[] {
+  return AGENT_ORDER.filter((k) => k !== current).map((k) => {
+    const q = settleQuota(quotas.find((x) => x.agent === k) ?? { agent: k, windows: [], exhausted: false, warning: false, plan: null, fetched_at: 0, source: "none" }, nowSec);
+    const p = providers.find((x) => x.agent === k);
+    const cs = catalogs[k]?.status;
+    const missing = p?.auth_status === "not_found" || cs === "not_found";
+    const out = p?.auth_status === "signed_out" || cs === "signed_out";
+    const status = missing ? t("notInstalledShort", lang) : out ? t("signedOutShort", lang) : q.exhausted ? t("quotaOutShort", lang) : agentSummary(q, p, lang);
+    return { agent: k, label: `${agentMeta(k).name} · ${status}`, disabled: missing || out || q.exhausted };
+  });
 }

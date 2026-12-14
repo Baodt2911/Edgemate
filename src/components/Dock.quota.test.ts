@@ -1,0 +1,213 @@
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
+import { mount, unmount, flushSync, tick } from "svelte";
+import catalogs from "./fixtures/catalogs.json";
+
+// The dock with quota warnings, switching agent in the chat, and sign-in prompts, against a fake Rust side.
+const handlers: Record<string, (p: unknown) => void> = {};
+let config: Record<string, unknown>;
+const NOW = Math.floor(Date.now() / 1000);
+const win = (o: Record<string, unknown> = {}) => ({ id: "w", kind: "five_hour", window_mins: 300, bucket_name: null, used_percent: 94, resets_at: NOW + 4800, status: "ok", expired: false, ...o });
+const quota = (agent: string, windows: unknown[] = []) => ({ agent, windows, exhausted: false, warning: false, plan: null, fetched_at: 1, source: "live" });
+const fake = {
+  quotas: [] as unknown[],
+  providers: [] as unknown[],
+  catalogs: catalogs as { agent: string; status: string }[],
+  sendPrompt: vi.fn(),
+  switchAgent: vi.fn(),
+  switchResult: "ok" as "ok" | "busy",
+  login: vi.fn(),
+  cancelLogin: vi.fn(),
+};
+vi.mock("$lib/api", async () => {
+  const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
+  return {
+    getConfig: () => Promise.resolve(config),
+    setConfig: () => Promise.resolve(config),
+    setLastAgent: (a: string) => { config = { ...config, last_agent: a }; return Promise.resolve(config); },
+    setAgentChoice: () => Promise.resolve(config),
+    hotkeyError: () => Promise.resolve(null),
+    dockVisible: () => Promise.resolve(true),
+    glassBackground: () => Promise.resolve(null),
+    focusDock: () => Promise.resolve(),
+    hideDock: () => Promise.resolve(),
+    agentCatalog: (agent: string) => Promise.resolve(fake.catalogs.find((c) => c.agent === agent)),
+    onCatalogUpdated: listen("catalog"),
+    onDockShown: listen("shown"),
+    onDockHidden: listen("hidden"),
+    onWallpaperChanged: listen("wall"),
+    onAgentEvent: listen("agent"),
+    onOpenSettings: listen("settings"),
+    onHotkeyError: listen("hotkey"),
+    onQuitBlocked: listen("quitBlocked"),
+    onFilesDropping: listen("dropping"),
+    onDragState: listen("drag"),
+    onConversationUpdated: listen("updated"),
+    onConversationDeleted: listen("deleted"),
+    onContextUpdated: listen("context"),
+    onQuotaUpdated: listen("quota"),
+    onProviderUpdated: listen("provider"),
+    contextOf: () => Promise.resolve(null),
+    quotaState: (agent: string) => Promise.resolve(quota(agent)),
+    quotaStates: () => Promise.resolve(fake.quotas),
+    refreshQuota: (agent: string) => Promise.resolve(quota(agent)),
+    providerStatus: () => Promise.resolve(fake.providers),
+    refreshProvider: (agent: string) => Promise.resolve({ agent, auth_status: "unknown", version: null, plan: null, login: "idle" }),
+    login: (...a: unknown[]) => { fake.login(...a); return Promise.resolve(); },
+    cancelLogin: (...a: unknown[]) => { fake.cancelLogin(...a); return Promise.resolve(); },
+    logout: () => Promise.resolve(),
+    listConversations: () => Promise.resolve([]),
+    loadConversation: () => Promise.resolve(null),
+    openConversation: () => Promise.resolve(),
+    switchAgent: (...a: unknown[]) => { fake.switchAgent(...a); return fake.switchResult === "busy" ? Promise.reject("busy") : Promise.resolve(); },
+    setChoice: () => Promise.resolve(),
+    imageData: () => Promise.resolve(""),
+    pasteImage: () => new Promise(() => {}),
+    importDrop: () => new Promise(() => {}),
+    sendPrompt: (...a: unknown[]) => { fake.sendPrompt(...a); return Promise.resolve(1); },
+    searchFiles: () => new Promise(() => {}),
+    cancelPrompt: () => Promise.resolve(),
+  };
+});
+
+const saved = { ro: globalThis.ResizeObserver, mm: window.matchMedia, an: Element.prototype.animate, si: Element.prototype.scrollIntoView };
+afterAll(() => {
+  globalThis.ResizeObserver = saved.ro;
+  window.matchMedia = saved.mm;
+  Element.prototype.animate = saved.an;
+  Element.prototype.scrollIntoView = saved.si;
+});
+globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+window.matchMedia = ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+Element.prototype.animate = (() => ({ cancel() {}, finished: Promise.resolve() })) as unknown as typeof Element.prototype.animate;
+Element.prototype.scrollIntoView = () => {};
+
+const { default: Dock } = await import("./Dock.svelte");
+
+async function settle() {
+  for (let i = 0; i < 5; i++) { await tick(); await new Promise((r) => setTimeout(r, 0)); }
+  flushSync();
+}
+const frame = () => new Promise((r) => setTimeout(r, 50)); // events are applied once per animation frame
+let dock: ReturnType<typeof mount> | null = null;
+afterEach(() => { if (dock) unmount(dock); dock = null; document.body.innerHTML = ""; });
+beforeEach(() => {
+  for (const k of Object.keys(handlers)) delete handlers[k];
+  fake.quotas = [quota("codex", [win()])];
+  fake.providers = [];
+  fake.catalogs = catalogs as typeof fake.catalogs;
+  fake.switchResult = "ok";
+  fake.sendPrompt.mockClear(); fake.switchAgent.mockClear(); fake.login.mockClear(); fake.cancelLogin.mockClear();
+});
+
+async function launch(agent = "codex") {
+  config = { hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "en", default_agent: "agy", default_cwd: "/w", last_agent: agent, choices: {}, show_quota: true };
+  dock = mount(Dock, { target: document.body });
+  await settle();
+  for (const c of fake.catalogs) handlers.catalog(c);
+  await settle();
+}
+const box = () => document.querySelector("textarea") as HTMLTextAreaElement;
+function type(v: string) { const ta = box(); ta.value = v; ta.setSelectionRange(v.length, v.length); ta.dispatchEvent(new Event("input", { bubbles: true })); flushSync(); }
+async function sendFirst() {
+  type("first question");
+  (document.querySelector(".send") as HTMLButtonElement).click();
+  await settle();
+  return fake.sendPrompt.mock.calls[0][0] as string;
+}
+const byText = (sel: string, text: string) => [...document.querySelectorAll<HTMLElement>(sel)].find((e) => e.textContent?.includes(text));
+async function chooseOther(name: string) {
+  (document.querySelector(".qswitch") as HTMLButtonElement).click();
+  flushSync();
+  byText(".qmenu button", name)!.click();
+  await settle();
+}
+
+describe("quota warning in the dock", () => {
+  it("use_other_agent_switches_saved_chat_without_sending", async () => {
+    await launch();
+    const conv = await sendFirst();
+    handlers.agent({ type: "error", conv_id: conv, code: "quota_exceeded" });
+    await frame();
+    expect(document.querySelector(".err")!.textContent).toContain("used up the current quota");
+    type("my next question");
+    const card = document.querySelector(".err .qswitch") as HTMLButtonElement;
+    expect(card).not.toBeNull();
+    card.click();
+    flushSync();
+    byText(".err .qmenu button", "Claude")!.click();
+    await settle();
+    expect(fake.switchAgent).toHaveBeenCalledTimes(1);
+    expect(fake.switchAgent.mock.calls[0][0]).toBe(conv);
+    expect(fake.switchAgent.mock.calls[0][1].agent).toBe("claude");
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(1); // nothing was sent by the switch
+    expect(box().value).toBe("my next question");
+    expect(document.querySelector(".err")).toBeNull();
+  });
+  it("unsaved_chat_only_changes_the_agent", async () => {
+    await launch();
+    expect(document.querySelector(".qband")!.textContent).toContain("Codex has used 94%");
+    await chooseOther("Claude");
+    expect(fake.switchAgent).not.toHaveBeenCalled();
+    expect(fake.sendPrompt).not.toHaveBeenCalled();
+    expect(document.querySelector(".empty")!.textContent).toContain("Claude");
+  });
+  it("busy_rejection_shows_busy_toast", async () => {
+    await launch();
+    const conv = await sendFirst();
+    handlers.agent({ type: "turn_end", conv_id: conv, stop_reason: "end_turn" });
+    await frame();
+    fake.switchResult = "busy";
+    await chooseOther("Claude");
+    expect(document.querySelector(".toast")!.textContent).toContain("already has a reply in progress");
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("sign-in prompts", () => {
+  it("auth_required_card_has_sign_in_button", async () => {
+    await launch();
+    const conv = await sendFirst();
+    handlers.agent({ type: "error", conv_id: conv, code: "auth_required", hint: "codex login" });
+    await frame();
+    const b = byText(".err button", "Sign in")!;
+    expect(b).toBeDefined();
+    b.click();
+    await settle();
+    expect(fake.login).toHaveBeenCalledWith("codex");
+  });
+  it("signed_in_after_login_does_not_resend", async () => {
+    await launch();
+    const conv = await sendFirst();
+    handlers.agent({ type: "error", conv_id: conv, code: "auth_required" });
+    await frame();
+    byText(".err button", "Sign in")!.click();
+    await settle();
+    handlers.provider({ agent: "codex", auth_status: "waiting", version: null, plan: null, login: "waiting" });
+    await settle();
+    expect(document.querySelector(".err")!.textContent).toContain("Waiting for sign-in");
+    handlers.provider({ agent: "codex", auth_status: "signed_in", version: null, plan: null, login: "idle" });
+    await settle();
+    expect(document.querySelector(".err")!.textContent).toContain("Signed in, send your question again");
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+  });
+  it("picker_signed_out_has_sign_in_button", async () => {
+    await launch();
+    handlers.catalog({ ...fake.catalogs[1], status: "signed_out", models: [], fetched_at: 9_999_999_999 });
+    await settle();
+    (document.querySelector(".crow .chipbtn") as HTMLButtonElement).click();
+    flushSync();
+    expect(document.querySelector(".pnote code")).toBeNull();
+    byText(".pnote button", "Sign in")!.click();
+    await settle();
+    expect(fake.login).toHaveBeenCalledWith("codex");
+  });
+  it("signed_out_agent_on_an_empty_chat_shows_the_card", async () => {
+    fake.providers = [{ agent: "codex", auth_status: "signed_out", version: null, plan: null, login: "idle" }];
+    await launch();
+    expect(document.querySelector(".empty")!.textContent).toContain("Codex is not signed in");
+    byText(".empty button", "Sign in")!.click();
+    await settle();
+    expect(fake.login).toHaveBeenCalledWith("codex");
+    expect(box()).not.toBeNull(); // the composer stays usable
+  });
+});
