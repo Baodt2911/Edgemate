@@ -1,0 +1,769 @@
+//! Local conversation history (SQLite). Only Rust writes it; the webview reads through commands
+//! that never carry tool titles or command output (those exist only for handoff).
+use crate::agent::ToolKind;
+use crate::config::AgentKind;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Command output kept per tool call (the end of it: verdicts are at the tail).
+pub const TOOL_OUTPUT_MAX: usize = 64 * 1024;
+const TITLE_CHARS: usize = 60;
+const MARK: char = '\u{200b}';
+
+/// The agent, model and thinking level a conversation (or an answer) uses.
+#[derive(Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ConvChoice {
+    pub agent: AgentKind,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    User,
+    Assistant,
+    Notice,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MsgStatus {
+    Done,
+    Running,
+    Interrupted,
+    Error,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ConvSummary {
+    pub id: String,
+    pub title: String,
+    pub updated_at: i64,
+    pub agent: AgentKind,
+    pub running: bool,
+    pub unread: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ToolSummary {
+    pub kind: ToolKind,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct StoredMessage {
+    pub seq: i64,
+    pub role: Role,
+    pub text: String,
+    pub agent: Option<AgentKind>,
+    pub model: Option<String>,
+    pub status: MsgStatus,
+    pub images: Vec<String>,
+    pub tools: Vec<ToolSummary>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Conversation {
+    pub id: String,
+    pub folder: String,
+    pub choice: ConvChoice,
+    pub messages: Vec<StoredMessage>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemKind {
+    Question,
+    Answer,
+    Command,
+    FileChange,
+    Error,
+}
+
+/// One piece of history for a handoff (Rust only: it holds command lines and output).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryItem {
+    pub seq: i64,
+    pub role: Role,
+    pub agent: Option<AgentKind>,
+    pub kind: ItemKind,
+    /// Command line or changed path (Command / FileChange), else empty.
+    pub title: String,
+    /// Message text, or command output.
+    pub text: String,
+    pub exit_code: Option<i32>,
+}
+
+fn agent_str(a: AgentKind) -> &'static str {
+    match a {
+        AgentKind::Agy => "agy",
+        AgentKind::Codex => "codex",
+        AgentKind::Claude => "claude",
+    }
+}
+fn agent_of(s: &str) -> AgentKind {
+    match s {
+        "codex" => AgentKind::Codex,
+        "claude" => AgentKind::Claude,
+        _ => AgentKind::Agy,
+    }
+}
+fn role_of(s: &str) -> Role {
+    match s {
+        "user" => Role::User,
+        "assistant" => Role::Assistant,
+        _ => Role::Notice,
+    }
+}
+fn status_str(s: MsgStatus) -> &'static str {
+    match s {
+        MsgStatus::Done => "done",
+        MsgStatus::Running => "running",
+        MsgStatus::Interrupted => "interrupted",
+        MsgStatus::Error => "error",
+    }
+}
+fn status_of(s: &str) -> MsgStatus {
+    match s {
+        "running" => MsgStatus::Running,
+        "interrupted" => MsgStatus::Interrupted,
+        "error" => MsgStatus::Error,
+        _ => MsgStatus::Done,
+    }
+}
+fn kind_str(k: ToolKind) -> &'static str {
+    match k {
+        ToolKind::Command => "command",
+        ToolKind::FileEdit => "file_edit",
+        ToolKind::Other => "other",
+    }
+}
+fn kind_of(s: &str) -> ToolKind {
+    match s {
+        "command" => ToolKind::Command,
+        "file_edit" => ToolKind::FileEdit,
+        _ => ToolKind::Other,
+    }
+}
+
+/// Lowercase and without Vietnamese diacritics, char by char (so fold(a + b) == fold(a) + fold(b)).
+pub fn fold(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).map(base_letter).collect()
+}
+
+fn base_letter(c: char) -> char {
+    const GROUPS: [(&str, char); 7] = [
+        ("àáảãạăằắẳẵặâầấẩẫậ", 'a'),
+        ("èéẻẽẹêềếểễệ", 'e'),
+        ("ìíỉĩị", 'i'),
+        ("òóỏõọôồốổỗộơờớởỡợ", 'o'),
+        ("ùúủũụưừứửữự", 'u'),
+        ("ỳýỷỹỵ", 'y'),
+        ("đ", 'd'),
+    ];
+    if c.is_ascii() {
+        return c;
+    }
+    GROUPS.iter().find(|(g, _)| g.contains(c)).map(|(_, b)| *b).unwrap_or(c)
+}
+
+/// The first question as a list title: image tokens dropped, spaces collapsed, at most 60 chars.
+fn title_of(text: &str) -> String {
+    let mut plain = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("[Image #") {
+        let tail = &rest[i..];
+        match tail.find(']') {
+            Some(j) if tail[..j].ends_with(MARK) => {
+                plain.push_str(&rest[..i]);
+                rest = &tail[j + 1..];
+            }
+            _ => {
+                plain.push_str(&rest[..i + 1]);
+                rest = &rest[i + 1..];
+            }
+        }
+    }
+    plain.push_str(rest);
+    let words: Vec<&str> = plain.split_whitespace().collect();
+    let joined = words.join(" ");
+    if joined.chars().count() <= TITLE_CHARS {
+        joined
+    } else {
+        joined.chars().take(TITLE_CHARS).collect::<String>() + "…"
+    }
+}
+
+/// The last `max` bytes of `s`, starting on a char boundary.
+fn tail(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut start = s.len() - max;
+    while !s.is_char_boundary(start) {
+        start += 1;
+    }
+    &s[start..]
+}
+
+fn like_pattern(q: &str) -> String {
+    let mut p = String::from("%");
+    for c in fold(q.trim()).chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            p.push('\\');
+        }
+        p.push(c);
+    }
+    p.push('%');
+    p
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS conversations(
+  id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', title_fold TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, folder TEXT NOT NULL,
+  agent TEXT NOT NULL, model TEXT, effort TEXT,
+  running INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS messages(
+  conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
+  role TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', text_fold TEXT NOT NULL DEFAULT '',
+  agent TEXT, model TEXT, effort TEXT, status TEXT NOT NULL, created_at INTEGER NOT NULL,
+  PRIMARY KEY(conv, seq));
+CREATE TABLE IF NOT EXISTS message_images(
+  conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
+  idx INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(conv, seq, idx));
+CREATE TABLE IF NOT EXISTS tool_calls(
+  conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
+  call_id TEXT NOT NULL, ord INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+  output TEXT, exit_code INTEGER, ok INTEGER, PRIMARY KEY(conv, call_id));
+CREATE TABLE IF NOT EXISTS sessions(
+  conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, agent TEXT NOT NULL,
+  native_id TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(conv, agent));
+CREATE INDEX IF NOT EXISTS conv_updated ON conversations(updated_at DESC);
+CREATE INDEX IF NOT EXISTS image_path ON message_images(path);
+INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '1');
+";
+
+pub struct History {
+    db: Mutex<Connection>,
+}
+
+type R<T> = rusqlite::Result<T>;
+
+impl History {
+    /// Open (or create) the history file; answers left running by a crash become interrupted.
+    pub fn open(path: &Path) -> R<History> {
+        let db = Connection::open(path)?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        Self::init(db)
+    }
+
+    pub fn open_in_memory() -> R<History> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(db: Connection) -> R<History> {
+        db.pragma_update(None, "foreign_keys", "ON")?;
+        db.execute_batch(SCHEMA)?;
+        let h = History { db: Mutex::new(db) };
+        h.close_interrupted()?;
+        Ok(h)
+    }
+
+    fn close_interrupted(&self) -> R<()> {
+        let db = self.db.lock().unwrap();
+        db.execute("UPDATE messages SET status='interrupted' WHERE status='running'", [])?;
+        db.execute("UPDATE conversations SET running=0 WHERE running=1", [])?;
+        Ok(())
+    }
+
+    pub fn ensure_conversation(&self, id: &str, folder: &str, c: &ConvChoice, now: i64) -> R<()> {
+        self.db.lock().unwrap().execute(
+            "INSERT OR IGNORE INTO conversations(id, created_at, updated_at, folder, agent, model, effort) VALUES(?1, ?2, ?2, ?3, ?4, ?5, ?6)",
+            params![id, now, folder, agent_str(c.agent), c.model, c.effort],
+        )?;
+        Ok(())
+    }
+
+    fn next_seq(db: &Connection, conv: &str) -> R<i64> {
+        db.query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE conv=?1", [conv], |r| r.get(0))
+    }
+
+    fn touch(db: &Connection, conv: &str, now: i64) -> R<()> {
+        db.execute("UPDATE conversations SET updated_at=MAX(updated_at, ?2) WHERE id=?1", params![conv, now])?;
+        Ok(())
+    }
+
+    pub fn add_user(&self, conv: &str, text: &str, images: &[PathBuf], now: i64) -> R<i64> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let seq = Self::next_seq(&tx, conv)?;
+        tx.execute(
+            "INSERT INTO messages(conv, seq, role, text, text_fold, status, created_at) VALUES(?1, ?2, 'user', ?3, ?4, 'done', ?5)",
+            params![conv, seq, text, fold(text), now],
+        )?;
+        for (i, p) in images.iter().enumerate() {
+            tx.execute("INSERT INTO message_images(conv, seq, idx, path) VALUES(?1, ?2, ?3, ?4)", params![conv, seq, i as i64, p.display().to_string()])?;
+        }
+        let title = title_of(text);
+        tx.execute(
+            "UPDATE conversations SET title=?2, title_fold=?3 WHERE id=?1 AND title=''",
+            params![conv, title, fold(&title)],
+        )?;
+        Self::touch(&tx, conv, now)?;
+        tx.commit()?;
+        Ok(seq)
+    }
+
+    pub fn begin_answer(&self, conv: &str, c: &ConvChoice, now: i64) -> R<i64> {
+        let db = self.db.lock().unwrap();
+        let seq = Self::next_seq(&db, conv)?;
+        db.execute(
+            "INSERT INTO messages(conv, seq, role, agent, model, effort, status, created_at) VALUES(?1, ?2, 'assistant', ?3, ?4, ?5, 'running', ?6)",
+            params![conv, seq, agent_str(c.agent), c.model, c.effort, now],
+        )?;
+        Self::touch(&db, conv, now)?;
+        Ok(seq)
+    }
+
+    pub fn append_answer(&self, conv: &str, seq: i64, text: &str) -> R<()> {
+        self.db.lock().unwrap().execute(
+            "UPDATE messages SET text = text || ?3, text_fold = text_fold || ?4 WHERE conv=?1 AND seq=?2",
+            params![conv, seq, text, fold(text)],
+        )?;
+        Ok(())
+    }
+
+    pub fn end_answer(&self, conv: &str, seq: i64, status: MsgStatus) -> R<()> {
+        self.db.lock().unwrap().execute("UPDATE messages SET status=?3 WHERE conv=?1 AND seq=?2", params![conv, seq, status_str(status)])?;
+        Ok(())
+    }
+
+    pub fn add_tool(&self, conv: &str, seq: i64, call_id: &str, kind: ToolKind, title: &str) -> R<()> {
+        self.db.lock().unwrap().execute(
+            "INSERT OR IGNORE INTO tool_calls(conv, seq, call_id, ord, kind, title) VALUES(?1, ?2, ?3, (SELECT COUNT(*) FROM tool_calls WHERE conv=?1), ?4, ?5)",
+            params![conv, seq, call_id, kind_str(kind), title],
+        )?;
+        Ok(())
+    }
+
+    pub fn finish_tool(&self, conv: &str, call_id: &str, output: &str, exit_code: Option<i32>, ok: bool) -> R<()> {
+        self.db.lock().unwrap().execute(
+            "UPDATE tool_calls SET output=?3, exit_code=?4, ok=?5 WHERE conv=?1 AND call_id=?2",
+            params![conv, call_id, tail(output, TOOL_OUTPUT_MAX), exit_code, ok],
+        )?;
+        Ok(())
+    }
+
+    pub fn add_notice(&self, conv: &str, code: &str, agent: Option<AgentKind>, now: i64) -> R<i64> {
+        let db = self.db.lock().unwrap();
+        let seq = Self::next_seq(&db, conv)?;
+        db.execute(
+            "INSERT INTO messages(conv, seq, role, text, agent, status, created_at) VALUES(?1, ?2, 'notice', ?3, ?4, 'done', ?5)",
+            params![conv, seq, code, agent.map(agent_str), now],
+        )?;
+        Self::touch(&db, conv, now)?;
+        Ok(seq)
+    }
+
+    pub fn set_choice(&self, conv: &str, c: &ConvChoice) -> R<()> {
+        self.db.lock().unwrap().execute(
+            "UPDATE conversations SET agent=?2, model=?3, effort=?4 WHERE id=?1",
+            params![conv, agent_str(c.agent), c.model, c.effort],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_running(&self, conv: &str, v: bool) -> R<()> {
+        self.db.lock().unwrap().execute("UPDATE conversations SET running=?2 WHERE id=?1", params![conv, v])?;
+        Ok(())
+    }
+
+    pub fn set_unread(&self, conv: &str, v: bool) -> R<()> {
+        self.db.lock().unwrap().execute("UPDATE conversations SET unread=?2 WHERE id=?1", params![conv, v])?;
+        Ok(())
+    }
+
+    /// Store the agent's native session id; a changed id keeps what the agent has seen.
+    pub fn set_session(&self, conv: &str, agent: AgentKind, native_id: &str) -> R<()> {
+        self.db.lock().unwrap().execute(
+            "INSERT INTO sessions(conv, agent, native_id) VALUES(?1, ?2, ?3) ON CONFLICT(conv, agent) DO UPDATE SET native_id=excluded.native_id",
+            params![conv, agent_str(agent), native_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn drop_session(&self, conv: &str, agent: AgentKind) -> R<()> {
+        self.db.lock().unwrap().execute("DELETE FROM sessions WHERE conv=?1 AND agent=?2", params![conv, agent_str(agent)])?;
+        Ok(())
+    }
+
+    pub fn set_seen(&self, conv: &str, agent: AgentKind, seq: i64) -> R<()> {
+        self.db.lock().unwrap().execute(
+            "UPDATE sessions SET seen=MAX(seen, ?3) WHERE conv=?1 AND agent=?2",
+            params![conv, agent_str(agent), seq],
+        )?;
+        Ok(())
+    }
+
+    pub fn session(&self, conv: &str, agent: AgentKind) -> R<Option<(String, i64)>> {
+        self.db
+            .lock()
+            .unwrap()
+            .query_row("SELECT native_id, seen FROM sessions WHERE conv=?1 AND agent=?2", params![conv, agent_str(agent)], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+    }
+
+    fn summary(r: &rusqlite::Row) -> R<ConvSummary> {
+        Ok(ConvSummary {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            updated_at: r.get(2)?,
+            agent: agent_of(&r.get::<_, String>(3)?),
+            running: r.get(4)?,
+            unread: r.get(5)?,
+        })
+    }
+
+    /// Conversations, newest first; `query` matches title and question/answer text (not tool output).
+    pub fn list(&self, query: &str, offset: u32, limit: u32) -> R<Vec<ConvSummary>> {
+        let db = self.db.lock().unwrap();
+        let cols = "SELECT id, title, updated_at, agent, running, unread FROM conversations c";
+        let order = "ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2";
+        if query.trim().is_empty() {
+            let mut st = db.prepare(&format!("{cols} {order}"))?;
+            let rows = st.query_map(params![limit, offset], Self::summary)?;
+            return rows.collect();
+        }
+        let mut st = db.prepare(&format!(
+            "{cols} WHERE c.title_fold LIKE ?3 ESCAPE '\\' OR EXISTS(SELECT 1 FROM messages m WHERE m.conv=c.id AND m.role!='notice' AND m.text_fold LIKE ?3 ESCAPE '\\') {order}"
+        ))?;
+        let rows = st.query_map(params![limit, offset, like_pattern(query)], Self::summary)?;
+        rows.collect()
+    }
+
+    pub fn load(&self, conv: &str) -> R<Option<Conversation>> {
+        let db = self.db.lock().unwrap();
+        let head = db
+            .query_row("SELECT folder, agent, model, effort FROM conversations WHERE id=?1", [conv], |r| {
+                Ok((r.get::<_, String>(0)?, ConvChoice { agent: agent_of(&r.get::<_, String>(1)?), model: r.get(2)?, effort: r.get(3)? }))
+            })
+            .optional()?;
+        let Some((folder, choice)) = head else { return Ok(None) };
+        let mut st = db.prepare("SELECT seq, role, text, agent, model, status FROM messages WHERE conv=?1 ORDER BY seq")?;
+        let mut messages: Vec<StoredMessage> = st
+            .query_map([conv], |r| {
+                Ok(StoredMessage {
+                    seq: r.get(0)?,
+                    role: role_of(&r.get::<_, String>(1)?),
+                    text: r.get(2)?,
+                    agent: r.get::<_, Option<String>>(3)?.as_deref().map(agent_of),
+                    model: r.get(4)?,
+                    status: status_of(&r.get::<_, String>(5)?),
+                    images: vec![],
+                    tools: vec![],
+                })
+            })?
+            .collect::<R<_>>()?;
+        let mut st = db.prepare("SELECT seq, path FROM message_images WHERE conv=?1 ORDER BY seq, idx")?;
+        for row in st.query_map([conv], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+            let (seq, path) = row?;
+            if let Some(m) = messages.iter_mut().find(|m| m.seq == seq) {
+                m.images.push(path);
+            }
+        }
+        let mut st = db.prepare("SELECT seq, kind FROM tool_calls WHERE conv=?1 ORDER BY ord")?;
+        for row in st.query_map([conv], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+            let (seq, kind) = row?;
+            if let Some(m) = messages.iter_mut().find(|m| m.seq == seq) {
+                m.tools.push(ToolSummary { kind: kind_of(&kind) });
+            }
+        }
+        Ok(Some(Conversation { id: conv.to_string(), folder, choice, messages }))
+    }
+
+    /// Everything a handoff may use, in order: each answer's tool calls come before its text.
+    pub fn items(&self, conv: &str) -> R<Vec<HistoryItem>> {
+        let db = self.db.lock().unwrap();
+        let mut tools: Vec<(i64, HistoryItem)> = vec![];
+        let mut st = db.prepare("SELECT t.seq, t.kind, t.title, COALESCE(t.output, ''), t.exit_code, m.agent FROM tool_calls t JOIN messages m ON m.conv=t.conv AND m.seq=t.seq WHERE t.conv=?1 ORDER BY t.ord")?;
+        for row in st.query_map([conv], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<i32>>(4)?, r.get::<_, Option<String>>(5)?))
+        })? {
+            let (seq, kind, title, output, exit_code, agent) = row?;
+            let kind = match kind_of(&kind) {
+                ToolKind::Command => ItemKind::Command,
+                ToolKind::FileEdit => ItemKind::FileChange,
+                ToolKind::Other => continue,
+            };
+            tools.push((seq, HistoryItem { seq, role: Role::Assistant, agent: agent.as_deref().map(agent_of), kind, title, text: output, exit_code }));
+        }
+        let mut out = vec![];
+        let mut st = db.prepare("SELECT seq, role, text, agent, status FROM messages WHERE conv=?1 AND role!='notice' ORDER BY seq")?;
+        for row in st.query_map([conv], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, String>(4)?)))? {
+            let (seq, role, text, agent, status) = row?;
+            let role = role_of(&role);
+            let agent = agent.as_deref().map(agent_of);
+            out.extend(tools.iter().filter(|(s, _)| *s == seq).map(|(_, i)| i.clone()));
+            let kind = if role == Role::User { ItemKind::Question } else { ItemKind::Answer };
+            if !text.is_empty() || role == Role::User {
+                out.push(HistoryItem { seq, role, agent, kind, title: String::new(), text, exit_code: None });
+            }
+            if role == Role::Assistant && status_of(&status) == MsgStatus::Error {
+                out.push(HistoryItem { seq, role, agent, kind: ItemKind::Error, title: String::new(), text: "The answer ended with an error.".into(), exit_code: None });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn folders(&self) -> R<HashSet<PathBuf>> {
+        let db = self.db.lock().unwrap();
+        let mut st = db.prepare("SELECT DISTINCT folder FROM conversations")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        rows.map(|r| r.map(PathBuf::from)).collect()
+    }
+
+    pub fn images_in_use(&self) -> R<HashSet<PathBuf>> {
+        let db = self.db.lock().unwrap();
+        let mut st = db.prepare("SELECT DISTINCT path FROM message_images")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        rows.map(|r| r.map(PathBuf::from)).collect()
+    }
+
+    /// Delete a conversation; returns its image files that no other conversation uses.
+    pub fn delete(&self, conv: &str) -> R<Vec<PathBuf>> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let paths: Vec<String> = {
+            let mut st = tx.prepare("SELECT DISTINCT path FROM message_images WHERE conv=?1 ORDER BY path")?;
+            let rows = st.query_map([conv], |r| r.get(0))?;
+            rows.collect::<R<_>>()?
+        };
+        tx.execute("DELETE FROM conversations WHERE id=?1", [conv])?;
+        let mut free = vec![];
+        for p in paths {
+            let used: i64 = tx.query_row("SELECT COUNT(*) FROM message_images WHERE path=?1", [&p], |r| r.get(0))?;
+            if used == 0 {
+                free.push(PathBuf::from(p));
+            }
+        }
+        tx.commit()?;
+        Ok(free)
+    }
+
+    pub fn delete_all(&self) -> R<Vec<PathBuf>> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let paths: Vec<String> = {
+            let mut st = tx.prepare("SELECT DISTINCT path FROM message_images ORDER BY path")?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            rows.collect::<R<_>>()?
+        };
+        tx.execute("DELETE FROM conversations", [])?;
+        tx.commit()?;
+        Ok(paths.into_iter().map(PathBuf::from).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::ToolKind;
+    use crate::config::AgentKind;
+
+    const MARK: char = '\u{200b}';
+    fn tok(n: u32) -> String {
+        format!("[Image #{n}{MARK}]")
+    }
+    fn choice(agent: AgentKind) -> ConvChoice {
+        ConvChoice { agent, model: Some("m1".into()), effort: Some("high".into()) }
+    }
+    fn mem() -> History {
+        History::open_in_memory().unwrap()
+    }
+
+    #[test]
+    fn roundtrip_conversation() {
+        let h = mem();
+        h.ensure_conversation("c1", "/w", &choice(AgentKind::Codex), 10).unwrap();
+        let q = h.add_user("c1", &format!("look {}", tok(1)), &[PathBuf::from("/d/a.png")], 11).unwrap();
+        let a = h.begin_answer("c1", &choice(AgentKind::Codex), 12).unwrap();
+        h.append_answer("c1", a, "Hel").unwrap();
+        h.append_answer("c1", a, "lo").unwrap();
+        h.add_tool("c1", a, "t1", ToolKind::Command, "ls -la").unwrap();
+        h.end_answer("c1", a, MsgStatus::Done).unwrap();
+        let n = h.add_notice("c1", "switched:claude", Some(AgentKind::Claude), 13).unwrap();
+        assert!(q < a && a < n);
+        let c = h.load("c1").unwrap().unwrap();
+        assert_eq!(c.folder, "/w");
+        assert_eq!(c.choice, choice(AgentKind::Codex));
+        let roles: Vec<Role> = c.messages.iter().map(|m| m.role).collect();
+        assert_eq!(roles, vec![Role::User, Role::Assistant, Role::Notice]);
+        assert_eq!(c.messages[0].images, vec!["/d/a.png".to_string()]);
+        assert_eq!(c.messages[1].text, "Hello");
+        assert_eq!(c.messages[1].agent, Some(AgentKind::Codex));
+        assert_eq!(c.messages[1].model.as_deref(), Some("m1"));
+        assert_eq!(c.messages[1].status, MsgStatus::Done);
+        assert_eq!(c.messages[1].tools.len(), 1);
+        assert_eq!(c.messages[2].text, "switched:claude");
+    }
+
+    #[test]
+    fn title_from_first_question() {
+        let h = mem();
+        h.ensure_conversation("c1", "/w", &choice(AgentKind::Agy), 1).unwrap();
+        let long = format!("{}  why   is this {}", tok(1), "x".repeat(80));
+        h.add_user("c1", &long, &[], 2).unwrap();
+        h.add_user("c1", "second question", &[], 3).unwrap();
+        let t = &h.list("", 0, 10).unwrap()[0].title;
+        assert!(t.starts_with("why is this xxx"), "{t}");
+        assert!(t.ends_with('…'));
+        assert_eq!(t.chars().count(), 61);
+        assert!(!t.contains(MARK));
+    }
+
+    #[test]
+    fn list_newest_first_and_pages() {
+        let h = mem();
+        for (i, id) in ["a", "b", "c"].iter().enumerate() {
+            h.ensure_conversation(id, "/w", &choice(AgentKind::Agy), i as i64).unwrap();
+            h.add_user(id, id, &[], 100 + i as i64).unwrap();
+        }
+        let ids: Vec<String> = h.list("", 0, 10).unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec!["c", "b", "a"]);
+        let page: Vec<String> = h.list("", 1, 1).unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(page, vec!["b"]);
+    }
+
+    #[test]
+    fn search_ignores_diacritics_and_case() {
+        let h = mem();
+        h.ensure_conversation("a", "/w", &choice(AgentKind::Agy), 1).unwrap();
+        h.add_user("a", "Hội thoại về Đà Lạt", &[], 2).unwrap();
+        h.ensure_conversation("b", "/w", &choice(AgentKind::Agy), 3).unwrap();
+        h.add_user("b", "something else", &[], 4).unwrap();
+        let a = h.begin_answer("b", &choice(AgentKind::Agy), 5).unwrap();
+        h.append_answer("b", a, "Câu trả lời có chữ KIWI").unwrap();
+        h.add_tool("b", a, "t", ToolKind::Command, "echo secretword").unwrap();
+        h.finish_tool("b", "t", "secretword", Some(0), true).unwrap();
+        let ids = |q: &str| h.list(q, 0, 10).unwrap().into_iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(ids("hoi THOAI"), vec!["a"]);
+        assert_eq!(ids("da lat"), vec!["a"]);
+        assert_eq!(ids("kiwi"), vec!["b"]);
+        assert_eq!(ids("cau tra loi"), vec!["b"]);
+        assert!(ids("secretword").is_empty(), "tool output is not searched");
+    }
+
+    #[test]
+    fn search_wildcards_are_literal() {
+        let h = mem();
+        h.ensure_conversation("a", "/w", &choice(AgentKind::Agy), 1).unwrap();
+        h.add_user("a", "rate 50%_x here", &[], 2).unwrap();
+        h.ensure_conversation("b", "/w", &choice(AgentKind::Agy), 3).unwrap();
+        h.add_user("b", "rate 50abx here", &[], 4).unwrap();
+        let ids: Vec<String> = h.list("50%_x", 0, 10).unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec!["a"]);
+    }
+
+    #[test]
+    fn tool_output_keeps_last_64k() {
+        let h = mem();
+        h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
+        let a = h.begin_answer("c", &choice(AgentKind::Codex), 2).unwrap();
+        h.add_tool("c", a, "t", ToolKind::Command, "cat big").unwrap();
+        let out = format!("{}END", "é".repeat(40_000));
+        h.finish_tool("c", "t", &out, Some(0), true).unwrap();
+        let items = h.items("c").unwrap();
+        let cmd = items.iter().find(|i| i.kind == ItemKind::Command).unwrap();
+        assert!(cmd.text.len() <= 64 * 1024);
+        assert!(cmd.text.ends_with("END"));
+        assert_eq!(cmd.title, "cat big");
+        assert_eq!(cmd.exit_code, Some(0));
+    }
+
+    #[test]
+    fn tool_titles_are_not_in_loaded_conversation() {
+        let h = mem();
+        h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
+        let a = h.begin_answer("c", &choice(AgentKind::Codex), 2).unwrap();
+        h.add_tool("c", a, "t", ToolKind::Command, "cat ~/.secret-title").unwrap();
+        h.finish_tool("c", "t", "secret-output", Some(0), true).unwrap();
+        let json = serde_json::to_string(&h.load("c").unwrap().unwrap()).unwrap();
+        assert!(!json.contains("secret-title") && !json.contains("secret-output"), "{json}");
+    }
+
+    #[test]
+    fn interrupted_turns_are_closed_on_open() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("history.sqlite");
+        {
+            let h = History::open(&p).unwrap();
+            h.ensure_conversation("c", "/w", &choice(AgentKind::Claude), 1).unwrap();
+            h.add_user("c", "q", &[], 2).unwrap();
+            let a = h.begin_answer("c", &choice(AgentKind::Claude), 3).unwrap();
+            h.append_answer("c", a, "partial").unwrap();
+            h.set_running("c", true).unwrap();
+        }
+        let h = History::open(&p).unwrap();
+        let c = h.load("c").unwrap().unwrap();
+        assert_eq!(c.messages[1].status, MsgStatus::Interrupted);
+        assert_eq!(c.messages[1].text, "partial");
+        assert!(!h.list("", 0, 10).unwrap()[0].running);
+    }
+
+    #[test]
+    fn delete_returns_only_unshared_images() {
+        let h = mem();
+        h.ensure_conversation("a", "/w", &choice(AgentKind::Agy), 1).unwrap();
+        h.add_user("a", "x", &[PathBuf::from("/d/shared.png"), PathBuf::from("/d/own.png")], 2).unwrap();
+        h.ensure_conversation("b", "/w", &choice(AgentKind::Agy), 3).unwrap();
+        h.add_user("b", "y", &[PathBuf::from("/d/shared.png")], 4).unwrap();
+        assert_eq!(h.delete("a").unwrap(), vec![PathBuf::from("/d/own.png")]);
+        assert!(h.load("a").unwrap().is_none());
+        assert!(h.load("b").unwrap().is_some());
+        assert_eq!(h.delete_all().unwrap(), vec![PathBuf::from("/d/shared.png")]);
+        assert!(h.list("", 0, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn folders_and_images_in_use() {
+        let h = mem();
+        h.ensure_conversation("a", "/w1", &choice(AgentKind::Agy), 1).unwrap();
+        h.ensure_conversation("b", "/w2", &choice(AgentKind::Agy), 2).unwrap();
+        h.add_user("b", "y", &[PathBuf::from("/d/i.png")], 3).unwrap();
+        assert_eq!(h.folders().unwrap(), [PathBuf::from("/w1"), PathBuf::from("/w2")].into_iter().collect());
+        assert_eq!(h.images_in_use().unwrap(), [PathBuf::from("/d/i.png")].into_iter().collect());
+    }
+
+    #[test]
+    fn sessions_per_agent() {
+        let h = mem();
+        h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
+        h.set_session("c", AgentKind::Codex, "th-1").unwrap();
+        h.set_session("c", AgentKind::Claude, "s-9").unwrap();
+        h.set_seen("c", AgentKind::Codex, 4).unwrap();
+        assert_eq!(h.session("c", AgentKind::Codex).unwrap(), Some(("th-1".into(), 4)));
+        assert_eq!(h.session("c", AgentKind::Claude).unwrap(), Some(("s-9".into(), 0)));
+        h.set_session("c", AgentKind::Codex, "th-2").unwrap(); // same logical session, new id
+        assert_eq!(h.session("c", AgentKind::Codex).unwrap(), Some(("th-2".into(), 4)));
+        h.drop_session("c", AgentKind::Codex).unwrap();
+        assert_eq!(h.session("c", AgentKind::Codex).unwrap(), None);
+        assert_eq!(h.session("c", AgentKind::Agy).unwrap(), None);
+    }
+
+    #[test]
+    fn choice_running_unread() {
+        let h = mem();
+        h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
+        h.set_choice("c", &choice(AgentKind::Claude)).unwrap();
+        h.set_running("c", true).unwrap();
+        h.set_unread("c", true).unwrap();
+        let s = &h.list("", 0, 10).unwrap()[0];
+        assert!(s.running && s.unread);
+        assert_eq!(s.agent, AgentKind::Claude);
+        assert_eq!(h.load("c").unwrap().unwrap().choice.agent, AgentKind::Claude);
+    }
+}
