@@ -220,7 +220,7 @@ pub fn switch_agent(agents: State<Agents>, hist: State<Hist>, id: String, choice
     if hist.history.exists(&id).unwrap_or(false) {
         let _ = hist.history.set_choice(&id, &choice);
         let code = format!("switched:{}", serde_json::to_value(choice.agent).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default());
-        let _ = hist.history.add_notice(&id, &code, Some(choice.agent), now_ms());
+        let _ = hist.history.add_notice(&id, &code, Some(choice.agent), now_ms(), None);
     }
     Ok(())
 }

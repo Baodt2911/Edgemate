@@ -69,6 +69,8 @@ pub struct StoredMessage {
 pub struct Conversation {
     pub id: String,
     pub folder: String,
+    /// A reply is being written into it right now.
+    pub running: bool,
     pub choice: ConvChoice,
     pub messages: Vec<StoredMessage>,
 }
@@ -150,7 +152,8 @@ fn kind_of(s: &str) -> ToolKind {
 
 /// Lowercase and without Vietnamese diacritics, char by char (so fold(a + b) == fold(a) + fold(b)).
 pub fn fold(s: &str) -> String {
-    s.chars().flat_map(char::to_lowercase).map(base_letter).collect()
+    // Combining marks (decomposed accents) are dropped, precomposed letters mapped to their base.
+    s.chars().flat_map(char::to_lowercase).filter(|c| !('\u{0300}'..='\u{036f}').contains(c)).map(base_letter).collect()
 }
 
 fn base_letter(c: char) -> char {
@@ -231,6 +234,7 @@ CREATE TABLE IF NOT EXISTS messages(
   conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
   role TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', text_fold TEXT NOT NULL DEFAULT '',
   agent TEXT, model TEXT, effort TEXT, status TEXT NOT NULL, created_at INTEGER NOT NULL,
+  turn INTEGER,
   PRIMARY KEY(conv, seq));
 CREATE TABLE IF NOT EXISTS message_images(
   conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
@@ -238,7 +242,10 @@ CREATE TABLE IF NOT EXISTS message_images(
 CREATE TABLE IF NOT EXISTS tool_calls(
   conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
   call_id TEXT NOT NULL, ord INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
-  output TEXT, exit_code INTEGER, ok INTEGER, PRIMARY KEY(conv, call_id));
+  output TEXT, exit_code INTEGER, ok INTEGER, PRIMARY KEY(conv, seq, call_id));
+CREATE TABLE IF NOT EXISTS pending_handoff(
+  conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, agent TEXT NOT NULL,
+  since INTEGER NOT NULL, PRIMARY KEY(conv, agent));
 CREATE TABLE IF NOT EXISTS sessions(
   conv TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, agent TEXT NOT NULL,
   native_id TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(conv, agent));
@@ -350,23 +357,93 @@ impl History {
         Ok(())
     }
 
-    pub fn finish_tool(&self, conv: &str, call_id: &str, output: &str, exit_code: Option<i32>, ok: bool) -> R<()> {
+    pub fn finish_tool(&self, conv: &str, seq: i64, call_id: &str, output: &str, exit_code: Option<i32>, ok: bool) -> R<()> {
         self.db.lock().unwrap().execute(
-            "UPDATE tool_calls SET output=?3, exit_code=?4, ok=?5 WHERE conv=?1 AND call_id=?2",
-            params![conv, call_id, tail(output, TOOL_OUTPUT_MAX), exit_code, ok],
+            "UPDATE tool_calls SET output=?4, exit_code=?5, ok=?6 WHERE conv=?1 AND seq=?2 AND call_id=?3",
+            params![conv, seq, call_id, tail(output, TOOL_OUTPUT_MAX), exit_code, ok],
         )?;
         Ok(())
     }
 
-    pub fn add_notice(&self, conv: &str, code: &str, agent: Option<AgentKind>, now: i64) -> R<i64> {
+    /// Stored output size of a tool call (tests and diagnostics).
+    pub fn tool_output_len(&self, conv: &str, seq: i64, call_id: &str) -> R<usize> {
+        self.db.lock().unwrap().query_row(
+            "SELECT COALESCE(length(CAST(output AS BLOB)), 0) FROM tool_calls WHERE conv=?1 AND seq=?2 AND call_id=?3",
+            params![conv, seq, call_id],
+            |r| r.get::<_, i64>(0).map(|n| n as usize),
+        )
+    }
+
+    /// A notice; `turn` (an answer's seq) places it before that answer, as the dock shows it live.
+    pub fn add_notice(&self, conv: &str, code: &str, agent: Option<AgentKind>, now: i64, turn: Option<i64>) -> R<i64> {
         let db = self.db.lock().unwrap();
         let seq = Self::next_seq(&db, conv)?;
         db.execute(
-            "INSERT INTO messages(conv, seq, role, text, agent, status, created_at) VALUES(?1, ?2, 'notice', ?3, ?4, 'done', ?5)",
-            params![conv, seq, code, agent.map(agent_str), now],
+            "INSERT INTO messages(conv, seq, role, text, agent, status, created_at, turn) VALUES(?1, ?2, 'notice', ?3, ?4, 'done', ?5, ?6)",
+            params![conv, seq, code, agent.map(agent_str), now, turn],
         )?;
         Self::touch(&db, conv, now)?;
         Ok(seq)
+    }
+
+    /// A send, all at once: the conversation (created on its first message), its choice, the
+    /// question with its images and an empty running answer. Returns (question seq, answer seq).
+    pub fn begin_send(&self, conv: &str, folder: &str, c: &ConvChoice, raw: &str, images: &[PathBuf], now: i64) -> R<(i64, i64)> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO conversations(id, created_at, updated_at, folder, agent, model, effort) VALUES(?1, ?2, ?2, ?3, ?4, ?5, ?6)",
+            params![conv, now, folder, agent_str(c.agent), c.model, c.effort],
+        )?;
+        tx.execute("UPDATE conversations SET agent=?2, model=?3, effort=?4, running=1 WHERE id=?1", params![conv, agent_str(c.agent), c.model, c.effort])?;
+        let q = Self::next_seq(&tx, conv)?;
+        tx.execute(
+            "INSERT INTO messages(conv, seq, role, text, text_fold, status, created_at) VALUES(?1, ?2, 'user', ?3, ?4, 'done', ?5)",
+            params![conv, q, raw, fold(raw), now],
+        )?;
+        for (i, p) in images.iter().enumerate() {
+            tx.execute("INSERT INTO message_images(conv, seq, idx, path) VALUES(?1, ?2, ?3, ?4)", params![conv, q, i as i64, p.display().to_string()])?;
+        }
+        let title = title_of(raw);
+        tx.execute("UPDATE conversations SET title=?2, title_fold=?3 WHERE id=?1 AND title=''", params![conv, title, fold(&title)])?;
+        let a = q + 1;
+        tx.execute(
+            "INSERT INTO messages(conv, seq, role, agent, model, effort, status, created_at) VALUES(?1, ?2, 'assistant', ?3, ?4, ?5, 'running', ?6)",
+            params![conv, a, agent_str(c.agent), c.model, c.effort, now],
+        )?;
+        Self::touch(&tx, conv, now)?;
+        tx.commit()?;
+        Ok((q, a))
+    }
+
+    /// A turn ends: the answer's status, not running, unread unless shown, moved up the list.
+    pub fn finish_answer(&self, conv: &str, seq: i64, status: MsgStatus, unread: bool, now: i64) -> R<()> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute("UPDATE messages SET status=?3 WHERE conv=?1 AND seq=?2", params![conv, seq, status_str(status)])?;
+        tx.execute("UPDATE conversations SET running=0, unread=?2 WHERE id=?1", params![conv, unread])?;
+        Self::touch(&tx, conv, now)?;
+        tx.commit()
+    }
+
+    /// A handoff an agent still owes: everything after `since` (kept from the first time it was owed).
+    pub fn set_pending_if_absent(&self, conv: &str, agent: AgentKind, since: i64) -> R<()> {
+        self.db.lock().unwrap().execute("INSERT OR IGNORE INTO pending_handoff(conv, agent, since) VALUES(?1, ?2, ?3)", params![conv, agent_str(agent), since])?;
+        Ok(())
+    }
+
+    pub fn pending(&self, conv: &str, agent: AgentKind) -> R<Option<i64>> {
+        self.db.lock().unwrap().query_row("SELECT since FROM pending_handoff WHERE conv=?1 AND agent=?2", params![conv, agent_str(agent)], |r| r.get(0)).optional()
+    }
+
+    pub fn clear_pending(&self, conv: &str, agent: AgentKind) -> R<()> {
+        self.db.lock().unwrap().execute("DELETE FROM pending_handoff WHERE conv=?1 AND agent=?2", params![conv, agent_str(agent)])?;
+        Ok(())
+    }
+
+    /// The folder a saved conversation runs in.
+    pub fn folder(&self, conv: &str) -> R<Option<String>> {
+        self.db.lock().unwrap().query_row("SELECT folder FROM conversations WHERE id=?1", [conv], |r| r.get(0)).optional()
     }
 
     pub fn set_choice(&self, conv: &str, c: &ConvChoice) -> R<()> {
@@ -431,7 +508,7 @@ impl History {
     /// Conversations, newest first; `query` matches title and question/answer text (not tool output).
     pub fn list(&self, query: &str, offset: u32, limit: u32) -> R<Vec<ConvSummary>> {
         let db = self.db.lock().unwrap();
-        let cols = "SELECT id, title, updated_at, agent, running, unread FROM conversations c";
+        let cols = "SELECT id, title, updated_at, COALESCE((SELECT m.agent FROM messages m WHERE m.conv=c.id AND m.role='assistant' ORDER BY m.seq DESC LIMIT 1), agent), running, unread FROM conversations c";
         let order = "ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2";
         if query.trim().is_empty() {
             let mut st = db.prepare(&format!("{cols} {order}"))?;
@@ -450,7 +527,7 @@ impl History {
         self.db
             .lock()
             .unwrap()
-            .query_row("SELECT id, title, updated_at, agent, running, unread FROM conversations WHERE id=?1", [conv], Self::summary_row)
+            .query_row("SELECT id, title, updated_at, COALESCE((SELECT m.agent FROM messages m WHERE m.conv=c.id AND m.role='assistant' ORDER BY m.seq DESC LIMIT 1), agent), running, unread FROM conversations c WHERE id=?1", [conv], Self::summary_row)
             .optional()
     }
 
@@ -461,12 +538,13 @@ impl History {
     pub fn load(&self, conv: &str) -> R<Option<Conversation>> {
         let db = self.db.lock().unwrap();
         let head = db
-            .query_row("SELECT folder, agent, model, effort FROM conversations WHERE id=?1", [conv], |r| {
-                Ok((r.get::<_, String>(0)?, ConvChoice { agent: agent_of(&r.get::<_, String>(1)?), model: r.get(2)?, effort: r.get(3)? }))
+            .query_row("SELECT folder, agent, model, effort, running FROM conversations WHERE id=?1", [conv], |r| {
+                Ok((r.get::<_, String>(0)?, ConvChoice { agent: agent_of(&r.get::<_, String>(1)?), model: r.get(2)?, effort: r.get(3)? }, r.get::<_, bool>(4)?))
             })
             .optional()?;
-        let Some((folder, choice)) = head else { return Ok(None) };
-        let mut st = db.prepare("SELECT seq, role, text, agent, model, status FROM messages WHERE conv=?1 ORDER BY seq")?;
+        let Some((folder, choice, running)) = head else { return Ok(None) };
+        // A notice raised during a turn sits just before that turn's answer.
+        let mut st = db.prepare("SELECT seq, role, text, agent, model, status FROM messages WHERE conv=?1 ORDER BY COALESCE(turn, seq), CASE WHEN turn IS NULL THEN 1 ELSE 0 END, seq")?;
         let mut messages: Vec<StoredMessage> = st
             .query_map([conv], |r| {
                 Ok(StoredMessage {
@@ -481,29 +559,38 @@ impl History {
                 })
             })?
             .collect::<R<_>>()?;
+        let at: std::collections::HashMap<i64, usize> = messages.iter().enumerate().map(|(i, m)| (m.seq, i)).collect();
         let mut st = db.prepare("SELECT seq, path FROM message_images WHERE conv=?1 ORDER BY seq, idx")?;
         for row in st.query_map([conv], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
             let (seq, path) = row?;
-            if let Some(m) = messages.iter_mut().find(|m| m.seq == seq) {
-                m.images.push(path);
+            if let Some(&i) = at.get(&seq) {
+                messages[i].images.push(path);
             }
         }
         let mut st = db.prepare("SELECT seq, kind FROM tool_calls WHERE conv=?1 ORDER BY ord")?;
         for row in st.query_map([conv], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
             let (seq, kind) = row?;
-            if let Some(m) = messages.iter_mut().find(|m| m.seq == seq) {
-                m.tools.push(ToolSummary { kind: kind_of(&kind) });
+            if let Some(&i) = at.get(&seq) {
+                messages[i].tools.push(ToolSummary { kind: kind_of(&kind) });
             }
         }
-        Ok(Some(Conversation { id: conv.to_string(), folder, choice, messages }))
+        Ok(Some(Conversation { id: conv.to_string(), folder, running, choice, messages }))
     }
 
     /// Everything a handoff may use, in order: each answer's tool calls come before its text.
     pub fn items(&self, conv: &str) -> R<Vec<HistoryItem>> {
+        self.items_since(conv, 0)
+    }
+
+    /// The handoff items after message `after` (0: all). Tool output is read as its last 2 001
+    /// characters only (the handoff keeps 2 000 and marks the cut).
+    pub fn items_since(&self, conv: &str, after: i64) -> R<Vec<HistoryItem>> {
         let db = self.db.lock().unwrap();
-        let mut tools: Vec<(i64, HistoryItem)> = vec![];
-        let mut st = db.prepare("SELECT t.seq, t.kind, t.title, COALESCE(t.output, ''), t.exit_code, m.agent FROM tool_calls t JOIN messages m ON m.conv=t.conv AND m.seq=t.seq WHERE t.conv=?1 ORDER BY t.ord")?;
-        for row in st.query_map([conv], |r| {
+        let mut tools: std::collections::HashMap<i64, Vec<HistoryItem>> = std::collections::HashMap::new();
+        let mut st = db.prepare(
+            "SELECT t.seq, t.kind, t.title, substr(COALESCE(t.output, ''), -2001), t.exit_code, m.agent FROM tool_calls t JOIN messages m ON m.conv=t.conv AND m.seq=t.seq WHERE t.conv=?1 AND t.seq>?2 ORDER BY t.ord",
+        )?;
+        for row in st.query_map(params![conv, after], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<i32>>(4)?, r.get::<_, Option<String>>(5)?))
         })? {
             let (seq, kind, title, output, exit_code, agent) = row?;
@@ -512,15 +599,15 @@ impl History {
                 ToolKind::FileEdit => ItemKind::FileChange,
                 ToolKind::Other => continue,
             };
-            tools.push((seq, HistoryItem { seq, role: Role::Assistant, agent: agent.as_deref().map(agent_of), kind, title, text: output, exit_code }));
+            tools.entry(seq).or_default().push(HistoryItem { seq, role: Role::Assistant, agent: agent.as_deref().map(agent_of), kind, title, text: output, exit_code });
         }
         let mut out = vec![];
-        let mut st = db.prepare("SELECT seq, role, text, agent, status FROM messages WHERE conv=?1 AND role!='notice' ORDER BY seq")?;
-        for row in st.query_map([conv], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, String>(4)?)))? {
+        let mut st = db.prepare("SELECT seq, role, text, agent, status FROM messages WHERE conv=?1 AND seq>?2 AND role!='notice' ORDER BY seq")?;
+        for row in st.query_map(params![conv, after], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, String>(4)?)))? {
             let (seq, role, text, agent, status) = row?;
             let role = role_of(&role);
             let agent = agent.as_deref().map(agent_of);
-            out.extend(tools.iter().filter(|(s, _)| *s == seq).map(|(_, i)| i.clone()));
+            out.extend(tools.remove(&seq).unwrap_or_default());
             let kind = if role == Role::User { ItemKind::Question } else { ItemKind::Answer };
             if !text.is_empty() || role == Role::User {
                 out.push(HistoryItem { seq, role, agent, kind, title: String::new(), text, exit_code: None });
@@ -608,7 +695,7 @@ mod tests {
         h.append_answer("c1", a, "lo").unwrap();
         h.add_tool("c1", a, "t1", ToolKind::Command, "ls -la").unwrap();
         h.end_answer("c1", a, MsgStatus::Done).unwrap();
-        let n = h.add_notice("c1", "switched:claude", Some(AgentKind::Claude), 13).unwrap();
+        let n = h.add_notice("c1", "switched:claude", Some(AgentKind::Claude), 13, None).unwrap();
         assert!(q < a && a < n);
         let c = h.load("c1").unwrap().unwrap();
         assert_eq!(c.folder, "/w");
@@ -661,7 +748,7 @@ mod tests {
         let a = h.begin_answer("b", &choice(AgentKind::Agy), 5).unwrap();
         h.append_answer("b", a, "Câu trả lời có chữ KIWI").unwrap();
         h.add_tool("b", a, "t", ToolKind::Command, "echo secretword").unwrap();
-        h.finish_tool("b", "t", "secretword", Some(0), true).unwrap();
+        h.finish_tool("b", a, "t", "secretword", Some(0), true).unwrap();
         let ids = |q: &str| h.list(q, 0, 10).unwrap().into_iter().map(|s| s.id).collect::<Vec<_>>();
         assert_eq!(ids("hoi THOAI"), vec!["a"]);
         assert_eq!(ids("da lat"), vec!["a"]);
@@ -688,10 +775,10 @@ mod tests {
         let a = h.begin_answer("c", &choice(AgentKind::Codex), 2).unwrap();
         h.add_tool("c", a, "t", ToolKind::Command, "cat big").unwrap();
         let out = format!("{}END", "é".repeat(40_000));
-        h.finish_tool("c", "t", &out, Some(0), true).unwrap();
+        h.finish_tool("c", a, "t", &out, Some(0), true).unwrap();
+        assert!(h.tool_output_len("c", a, "t").unwrap() <= 64 * 1024);
         let items = h.items("c").unwrap();
         let cmd = items.iter().find(|i| i.kind == ItemKind::Command).unwrap();
-        assert!(cmd.text.len() <= 64 * 1024);
         assert!(cmd.text.ends_with("END"));
         assert_eq!(cmd.title, "cat big");
         assert_eq!(cmd.exit_code, Some(0));
@@ -703,7 +790,7 @@ mod tests {
         h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
         let a = h.begin_answer("c", &choice(AgentKind::Codex), 2).unwrap();
         h.add_tool("c", a, "t", ToolKind::Command, "cat ~/.secret-title").unwrap();
-        h.finish_tool("c", "t", "secret-output", Some(0), true).unwrap();
+        h.finish_tool("c", a, "t", "secret-output", Some(0), true).unwrap();
         let json = serde_json::to_string(&h.load("c").unwrap().unwrap()).unwrap();
         assert!(!json.contains("secret-title") && !json.contains("secret-output"), "{json}");
     }
@@ -765,6 +852,103 @@ mod tests {
         h.drop_session("c", AgentKind::Codex).unwrap();
         assert_eq!(h.session("c", AgentKind::Codex).unwrap(), None);
         assert_eq!(h.session("c", AgentKind::Agy).unwrap(), None);
+    }
+
+
+    #[test]
+    fn tool_ids_are_per_answer() {
+        let h = mem();
+        h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
+        let a = h.begin_answer("c", &choice(AgentKind::Codex), 2).unwrap();
+        h.add_tool("c", a, "t1", ToolKind::Command, "first").unwrap();
+        h.finish_tool("c", a, "t1", "out-1", Some(0), true).unwrap();
+        let b = h.begin_answer("c", &choice(AgentKind::Claude), 3).unwrap();
+        h.add_tool("c", b, "t1", ToolKind::Command, "second").unwrap();
+        h.finish_tool("c", b, "t1", "out-2", Some(1), false).unwrap();
+        let cmds: Vec<(String, String)> = h.items("c").unwrap().into_iter().filter(|i| i.kind == ItemKind::Command).map(|i| (i.title, i.text)).collect();
+        assert_eq!(cmds, vec![("first".into(), "out-1".into()), ("second".into(), "out-2".into())]);
+    }
+
+    #[test]
+    fn notices_of_a_turn_come_before_its_answer() {
+        let h = mem();
+        h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
+        h.add_user("c", "q", &[], 2).unwrap();
+        let a = h.begin_answer("c", &choice(AgentKind::Codex), 3).unwrap();
+        h.add_notice("c", "context_moved", None, 4, Some(a)).unwrap();
+        h.add_notice("c", "switched:claude", Some(AgentKind::Claude), 5, None).unwrap();
+        let roles: Vec<(Role, String)> = h.load("c").unwrap().unwrap().messages.into_iter().map(|m| (m.role, m.text)).collect();
+        assert_eq!(roles.iter().map(|r| r.0).collect::<Vec<_>>(), vec![Role::User, Role::Notice, Role::Assistant, Role::Notice]);
+        assert_eq!(roles[1].1, "context_moved");
+    }
+
+    #[test]
+    fn begin_send_writes_question_and_answer_together() {
+        let h = mem();
+        let (q, a) = h.begin_send("c", "/w", &choice(AgentKind::Codex), "hello", &[PathBuf::from("/d/a.png")], 5).unwrap();
+        assert!(q < a);
+        let c = h.load("c").unwrap().unwrap();
+        assert!(c.running);
+        assert_eq!(c.messages[0].text, "hello");
+        assert_eq!(c.messages[1].status, MsgStatus::Running);
+        assert_eq!(h.list("", 0, 9).unwrap()[0].title, "hello");
+    }
+
+    #[test]
+    fn finish_answer_closes_the_turn_and_moves_the_chat_up() {
+        let h = mem();
+        let (_, a) = h.begin_send("old", "/w", &choice(AgentKind::Codex), "first", &[], 1).unwrap();
+        h.begin_send("new", "/w", &choice(AgentKind::Codex), "second", &[], 2).unwrap();
+        h.finish_answer("old", a, MsgStatus::Done, true, 10).unwrap();
+        let l = h.list("", 0, 9).unwrap();
+        assert_eq!(l[0].id, "old", "a reply finishing later moves its chat to the top");
+        assert!(!l[0].running && l[0].unread);
+        assert_eq!(h.load("old").unwrap().unwrap().messages[1].status, MsgStatus::Done);
+    }
+
+    #[test]
+    fn list_icon_is_the_last_answering_agent() {
+        let h = mem();
+        let (_, a) = h.begin_send("c", "/w", &choice(AgentKind::Codex), "q", &[], 1).unwrap();
+        h.finish_answer("c", a, MsgStatus::Done, false, 2).unwrap();
+        h.set_choice("c", &choice(AgentKind::Claude)).unwrap();
+        assert_eq!(h.list("", 0, 9).unwrap()[0].agent, AgentKind::Codex, "switching without asking keeps the icon");
+    }
+
+    #[test]
+    fn items_since_reads_only_missed_items_and_output_tails() {
+        let h = mem();
+        let (_, a) = h.begin_send("c", "/w", &choice(AgentKind::Codex), "q1", &[], 1).unwrap();
+        h.add_tool("c", a, "t", ToolKind::Command, "big").unwrap();
+        h.finish_tool("c", a, "t", &format!("{}END", "x".repeat(50_000)), Some(0), true).unwrap();
+        let (q2, _) = h.begin_send("c", "/w", &choice(AgentKind::Codex), "q2", &[], 2).unwrap();
+        let since = h.items_since("c", a).unwrap();
+        assert_eq!(since.iter().map(|i| i.seq).collect::<Vec<_>>(), vec![q2]);
+        let all = h.items_since("c", 0).unwrap();
+        let cmd = all.iter().find(|i| i.kind == ItemKind::Command).unwrap();
+        assert!(cmd.text.chars().count() <= 2_001 && cmd.text.ends_with("END"), "only the tail is read");
+    }
+
+    #[test]
+    fn search_ignores_decomposed_accents() {
+        let h = mem();
+        h.ensure_conversation("a", "/w", &choice(AgentKind::Agy), 1).unwrap();
+        let a = h.begin_answer("a", &choice(AgentKind::Agy), 2).unwrap();
+        h.append_answer("a", a, "ho\u{0302}\u{0323}").unwrap();
+        h.append_answer("a", a, "i thoa\u{0323}i").unwrap();
+        assert_eq!(h.list("hoi thoai", 0, 9).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn pending_handoff_per_agent() {
+        let h = mem();
+        h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
+        assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), None);
+        h.set_pending_if_absent("c", AgentKind::Claude, 3).unwrap();
+        h.set_pending_if_absent("c", AgentKind::Claude, 9).unwrap();
+        assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), Some(3), "the first gap is kept");
+        h.clear_pending("c", AgentKind::Claude).unwrap();
+        assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), None);
     }
 
     #[test]

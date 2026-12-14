@@ -94,7 +94,8 @@ impl Recorder {
                         let _ = self.history.drop_session(&conv, r.agent);
                     }
                 }
-                let _ = self.history.add_notice(&conv, code, None, now);
+                let turn = turns.get(&conv).map(|r| r.seq);
+                let _ = self.history.add_notice(&conv, code, None, now, turn);
                 None
             }
             AgentEvent::TextDelta { text, .. } => {
@@ -111,7 +112,8 @@ impl Recorder {
                 None
             }
             AgentEvent::ToolDone { call_id, output, exit_code, ok, .. } => {
-                let _ = self.history.finish_tool(&conv, call_id, output, *exit_code, *ok);
+                let r = turns.get(&conv)?;
+                let _ = self.history.finish_tool(&conv, r.seq, call_id, output, *exit_code, *ok);
                 None
             }
             AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. } => {
@@ -255,7 +257,7 @@ mod tests {
         h.add_user("c", "what is in /tmp?", &[], 2).unwrap();
         let a = h.begin_answer("c", &ch(AgentKind::Codex), 3).unwrap();
         h.add_tool("c", a, "t", ToolKind::Command, "echo edgemate-42").unwrap();
-        h.finish_tool("c", "t", "edgemate-42", Some(0), true).unwrap();
+        h.finish_tool("c", a, "t", "edgemate-42", Some(0), true).unwrap();
         h.append_answer("c", a, "It printed it.").unwrap();
         h.set_session("c", AgentKind::Codex, "th-1").unwrap();
         let p = plan_send(&h, "c", AgentKind::Claude, "what did it print?", "what did it print?", &[], 4).unwrap();
