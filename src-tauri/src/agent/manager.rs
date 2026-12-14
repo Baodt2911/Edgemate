@@ -618,8 +618,9 @@ impl SessionManager {
         let held = Arc::new(std::sync::Mutex::new(None::<AgentEvent>));
         let ended = {
             let _guard = TurnGuard(self, conv_id.to_string());
-            let (hold_tx, fwd) = Self::holding(tx.clone(), held.clone(), self.observer.clone());
-            self.run_inner(conv_id, agent, cwd, prompt, start, hold_tx).await;
+            let moved = Arc::new(tokio::sync::Notify::new());
+            let (hold_tx, fwd) = Self::holding(tx.clone(), held.clone(), self.observer.clone(), moved.clone());
+            self.run_inner(conv_id, agent, cwd, prompt, start, hold_tx, moved).await;
             let _ = fwd.await; // every event of the turn has been observed and forwarded or held
             let ended = held.lock().unwrap().take();
             if let (Some(o), Some(ev)) = (&self.observer, &ended) {
@@ -633,7 +634,9 @@ impl SessionManager {
     }
 
     /// A sender that forwards events but keeps the last terminal one for later.
-    fn holding(tx: EventTx, held: Arc<std::sync::Mutex<Option<AgentEvent>>>, observer: Option<Observer>) -> (EventTx, tokio::task::JoinHandle<()>) {
+    /// `moved` is signalled once the observer has handled a `context_moved` notice (the recorder
+    /// resets the old session there), so the fresh process starts only after that.
+    fn holding(tx: EventTx, held: Arc<std::sync::Mutex<Option<AgentEvent>>>, observer: Option<Observer>, moved: Arc<tokio::sync::Notify>) -> (EventTx, tokio::task::JoinHandle<()>) {
         let (h_tx, mut h_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
         let fwd = tokio::spawn(async move {
             while let Some(ev) = h_rx.recv().await {
@@ -642,6 +645,9 @@ impl SessionManager {
                     other => {
                         if let Some(o) = &observer {
                             o(&other);
+                        }
+                        if matches!(&other, AgentEvent::Notice { code, .. } if code == "context_moved") {
+                            moved.notify_one();
                         }
                         let _ = tx.send(other);
                     }
@@ -725,7 +731,7 @@ impl SessionManager {
         backend_for((self.command_for)(agent), conv_id.to_string(), cwd.to_path_buf(), self.opts, cancel_rx, prompt, resume, self.telemetry_for(conv_id, agent)).await
     }
 
-    async fn run_inner(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, mut prompt: Prompt, start: Start, tx: EventTx) {
+    async fn run_inner(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, mut prompt: Prompt, start: Start, tx: EventTx, moved: Arc<tokio::sync::Notify>) {
         if self.closing.load(SeqCst) || self.cancelled(conv_id) {
             return Self::end_cancelled(conv_id, &tx);
         }
@@ -747,6 +753,8 @@ impl SessionManager {
                     // The agent forgot the session before it got the question: start fresh and send
                     // the question with the whole history instead.
                     let _ = tx.send(AgentEvent::Notice { conv_id: conv_id.into(), code: "context_moved".into() });
+                    // The old session is reset (by the observer) before the new process can report.
+                    let _ = tokio::time::timeout(Duration::from_secs(5), moved.notified()).await;
                     if let Some(f) = &start.fallback {
                         match (f.0)() {
                             Some(p) => prompt = p,

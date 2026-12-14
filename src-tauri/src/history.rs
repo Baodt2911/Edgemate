@@ -777,7 +777,7 @@ impl History {
     pub fn set_context(&self, conv: &str, agent: AgentKind, s: &crate::agent::telemetry::ContextSample, compacted: bool, at: i64) -> R<bool> {
         self.check_fail("context")?;
         let n = self.db.lock().unwrap().execute(
-            "UPDATE sessions SET ctx_used=?3, ctx_window=COALESCE(?4, ctx_window), ctx_compact_threshold=COALESCE(?5, ctx_compact_threshold),
+            "UPDATE sessions SET ctx_used=?3, ctx_window=COALESCE(?4, 0), ctx_compact_threshold=?5,
                ctx_compacted=?6, ctx_at=?7 WHERE conv=?1 AND agent=?2",
             params![conv, agent_str(agent), s.used as i64, s.window.map(|w| w as i64), s.compact_threshold.map(|w| w as i64), compacted, at],
         )?;
@@ -1513,6 +1513,22 @@ mod tests {
         h.set_compacted("c", AgentKind::Claude, false).unwrap();
         assert!(!h.context("c", AgentKind::Claude).unwrap().unwrap().compacted);
         assert_eq!(h.context("c", AgentKind::Agy).unwrap(), None);
+    }
+
+    #[test]
+    fn a_new_reading_replaces_window_and_threshold_even_when_they_are_gone() {
+        let h = mem();
+        h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
+        h.set_session("c", AgentKind::Codex, "a").unwrap();
+        assert!(h.set_context("c", AgentKind::Codex, &sample(40, Some(200)), false, 9).unwrap());
+        let before = h.context("c", AgentKind::Codex).unwrap().unwrap();
+        assert_eq!((before.window, before.compact_threshold), (200, Some(150)));
+        // Auto-compaction switched off, and a model whose window is not known: both are unknown now.
+        let mut none = sample(50, None);
+        none.compact_threshold = None;
+        assert!(h.set_context("c", AgentKind::Codex, &none, false, 10).unwrap());
+        let after = h.context("c", AgentKind::Codex).unwrap().unwrap();
+        assert_eq!((after.used, after.window, after.compact_threshold), (50, 0, None));
     }
 
     #[test]

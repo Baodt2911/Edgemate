@@ -1172,3 +1172,31 @@ async fn discard_agent_gives_up_when_a_chat_does_not_stop() {
     t.abort();
     m.shutdown_all().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fresh_process_telemetry_comes_after_the_context_moved_notice_was_handled() {
+    use edgemate_lib::agent::telemetry::TelemetryMsg;
+    use std::sync::Mutex;
+    use std::time::Instant;
+    let order: Arc<Mutex<Vec<&'static str>>> = Default::default();
+    let (o_obs, o_tel) = (order.clone(), order.clone());
+    // The recorder is slow with the notice (it resets the session row there).
+    let observer: edgemate_lib::agent::manager::Observer = Arc::new(move |ev: &AgentEvent| {
+        if matches!(ev, AgentEvent::Notice { code, .. } if code == "context_moved") {
+            std::thread::sleep(Duration::from_millis(400));
+            o_obs.lock().unwrap().push("reset");
+        }
+    });
+    let sink: edgemate_lib::agent::telemetry::TelemetrySink = Arc::new(move |_m: TelemetryMsg| o_tel.lock().unwrap().push("telemetry"));
+    let m = SessionManager::new(factory(vec![("FAKE_RESUME_FAIL", "1".into()), ("FAKE_USAGE", "1".into())])).with_observer(observer).with_telemetry(sink);
+    m.reserve_for("c1", AgentKind::Agy).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let start = Start { resume: Some("s-old".into()), fallback: Some(Fallback::of(Prompt::text("HISTORY + Q"))) };
+    let t = Instant::now();
+    m.run_with("c1", AgentKind::Agy, std::env::temp_dir(), Prompt::text("Q"), start, tx).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let v = order.lock().unwrap().clone();
+    assert_eq!(v.first(), Some(&"reset"), "the fresh process reported before the old session was reset: {v:?} after {:?}", t.elapsed());
+    assert!(v.contains(&"telemetry"), "{v:?}");
+    m.shutdown_all().await;
+}

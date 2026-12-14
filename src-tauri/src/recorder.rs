@@ -50,6 +50,10 @@ enum Op {
     Notice { code: String, at: i64, turn: Option<i64> },
     /// The agent's session was lost: it owes everything before `until` (one write).
     Reset { agent: AgentKind, until: i64 },
+    /// A context reading of the session (kept until its row exists when it has none yet).
+    Context { agent: AgentKind, sample: ContextSample, at: i64 },
+    /// The compaction mark of the session is set or cleared.
+    Compacted { agent: AgentKind, on: bool, at: i64 },
     /// A turn's end: its last text, status, the time it ended and whether it was read then.
     Finish { seq: i64, text: String, status: MsgStatus, at: i64, unread: bool },
 }
@@ -122,6 +126,7 @@ impl Recorder {
     fn clear_compacted(&self, conv: &str, agent: AgentKind) {
         let key = (conv.to_string(), agent);
         let mut told = None;
+        let mut write = false;
         if let Some(h) = self.held_ctx.lock().unwrap().get_mut(&key) {
             if std::mem::take(&mut h.compacted) {
                 told = Some(h.state(conv, agent));
@@ -129,11 +134,16 @@ impl Recorder {
         }
         if told.is_none() {
             if let Ok(Some(mut st)) = self.history.context(conv, agent) {
-                if st.compacted && self.history.set_compacted(conv, agent, false).is_ok() {
+                if st.compacted {
                     st.compacted = false;
                     told = Some(st);
+                    write = true;
                 }
             }
+        }
+        if write {
+            // After the chat's earlier writes, like every other write of the session.
+            self.submit(conv, Op::Compacted { agent, on: false, at: 0 });
         }
         if let Some(st) = told {
             self.ctx_out.lock().unwrap().push(st);
@@ -141,42 +151,33 @@ impl Recorder {
     }
 
     /// An agent's telemetry: context and compaction are written with the session (or held until
-    /// it exists) and the new state returned for the dock. Rate limits are not the recorder's.
+    /// it exists), in order with the chat's other writes, and the new state returned for the dock.
+    /// Rate limits are not the recorder's.
     pub fn on_telemetry(&self, m: &TelemetryMsg, now: i64) -> Option<ContextState> {
         let key = (m.conv_id.clone(), m.agent);
         match &m.item {
             Telemetry::Context(s) => {
-                let mut held = self.held_ctx.lock().unwrap();
-                let compacted = match held.get(&key) {
-                    Some(h) => h.compacted,
-                    None => self.history.context(&m.conv_id, m.agent).ok().flatten().is_some_and(|c| c.compacted),
-                };
-                if self.history.set_context(&m.conv_id, m.agent, s, compacted, now) == Ok(true) {
-                    held.remove(&key);
-                    drop(held);
-                    return self.history.context(&m.conv_id, m.agent).ok().flatten();
-                }
-                let h = Held { sample: Some(s.clone()), compacted, at: now };
-                let st = h.state(&m.conv_id, m.agent);
-                held.insert(key, h);
-                Some(st)
-            }
-            Telemetry::Compacted => {
-                let mut held = self.held_ctx.lock().unwrap();
-                if let Some(h) = held.get_mut(&key) {
-                    h.compacted = true;
-                    return Some(h.state(&m.conv_id, m.agent));
-                }
-                if let Ok(Some(mut st)) = self.history.context(&m.conv_id, m.agent) {
-                    if self.history.set_compacted(&m.conv_id, m.agent, true).is_ok() {
-                        st.compacted = true;
+                let wrote = self.submit(&m.conv_id, Op::Context { agent: m.agent, sample: s.clone(), at: now });
+                if wrote {
+                    if let Some(h) = self.held_ctx.lock().unwrap().get(&key) {
+                        return Some(h.state(&m.conv_id, m.agent));
+                    }
+                    if let Ok(Some(st)) = self.history.context(&m.conv_id, m.agent) {
                         return Some(st);
                     }
                 }
-                // No session row yet (or the write failed): keep the mark with what is known.
-                let h = Held { sample: None, compacted: true, at: now };
-                let st = h.state(&m.conv_id, m.agent);
-                held.insert(key, h);
+                // Not saved (yet): the dock still gets the reading.
+                let compacted = self.held_ctx.lock().unwrap().get(&key).map(|h| h.compacted).or_else(|| self.history.context(&m.conv_id, m.agent).ok().flatten().map(|c| c.compacted)).unwrap_or(false);
+                Some(Held { sample: Some(s.clone()), compacted, at: now }.state(&m.conv_id, m.agent))
+            }
+            Telemetry::Compacted => {
+                self.submit(&m.conv_id, Op::Compacted { agent: m.agent, on: true, at: now });
+                if let Some(h) = self.held_ctx.lock().unwrap().get(&key) {
+                    return Some(h.state(&m.conv_id, m.agent));
+                }
+                // The numbers known so far with the mark on; none known: nothing to show (never a blank ring).
+                let mut st = self.history.context(&m.conv_id, m.agent).ok().flatten()?;
+                st.compacted = true;
                 Some(st)
             }
             Telemetry::RateLimit(_) => None,
@@ -242,6 +243,47 @@ impl Recorder {
             Op::Tool { seq, call_id, kind, title } => h.add_tool(conv, *seq, call_id, *kind, title).is_ok(),
             Op::ToolDone { seq, call_id, output, exit_code, ok } => h.finish_tool(conv, *seq, call_id, output, *exit_code, *ok).is_ok(),
             Op::Notice { code, at, turn } => h.add_notice(conv, code, None, *at, *turn).is_ok(),
+            Op::Context { agent, sample, at } => {
+                let key = (conv.to_string(), *agent);
+                let mut held = self.held_ctx.lock().unwrap();
+                let compacted = match held.get(&key) {
+                    Some(x) => x.compacted,
+                    None => match h.context(conv, *agent) {
+                        Ok(c) => c.is_some_and(|c| c.compacted),
+                        Err(_) => return false,
+                    },
+                };
+                match h.set_context(conv, *agent, sample, compacted, *at) {
+                    Ok(true) => {
+                        held.remove(&key);
+                        true
+                    }
+                    // No session row yet: kept until `Session` writes it.
+                    Ok(false) => {
+                        held.insert(key, Held { sample: Some(sample.clone()), compacted, at: *at });
+                        true
+                    }
+                    Err(_) => false,
+                }
+            }
+            Op::Compacted { agent, on, at } => {
+                let key = (conv.to_string(), *agent);
+                let mut held = self.held_ctx.lock().unwrap();
+                if let Some(x) = held.get_mut(&key) {
+                    x.compacted = *on;
+                    return true;
+                }
+                match h.context(conv, *agent) {
+                    Err(_) => false,
+                    Ok(Some(_)) => h.set_compacted(conv, *agent, *on).is_ok(),
+                    Ok(None) => {
+                        if *on {
+                            held.insert(key, Held { sample: None, compacted: true, at: *at });
+                        }
+                        true
+                    }
+                }
+            }
             Op::Reset { agent, until } => {
                 let ok = h.reset_session(conv, *agent, *until).is_ok();
                 if ok {
@@ -958,6 +1000,61 @@ mod tests {
         r.on_event(&AgentEvent::Notice { conv_id: "c".into(), code: "context_moved".into() }, 4);
         assert_eq!(r.take_context(), vec![ContextState::empty("c".into(), AgentKind::Codex)]);
         assert!(r.take_context().is_empty(), "taken once");
+    }
+
+    #[test]
+    fn a_failed_compaction_write_keeps_the_numbers_on_the_ring() {
+        let h = hist();
+        let r = rec(&h);
+        let p = plan_send(&h, "c", "/w", &ch(AgentKind::Claude), "q", "q", &[], 1).unwrap();
+        r.begin_turn("c", p.answer, AgentKind::Claude, p.slash, None);
+        r.on_event(&session(AgentKind::Claude, "s"), 2);
+        r.on_telemetry(&tel(AgentKind::Claude, ctx(10, Some(100))), 3);
+        h.fail_only(Some("context"));
+        let st = r.on_telemetry(&tel(AgentKind::Claude, Telemetry::Compacted), 4).unwrap();
+        assert_eq!((st.used, st.window, st.compacted), (10, 100, true), "the ring is not blanked: {st:?}");
+        // The write is retried and lands.
+        h.fail_only(None);
+        r.flush_all();
+        assert!(h.context("c", AgentKind::Claude).unwrap().unwrap().compacted);
+        assert_eq!(r.unsaved(), 0);
+    }
+
+    #[test]
+    fn a_failed_context_write_is_retried_not_dropped() {
+        let h = hist();
+        let r = rec(&h);
+        let p = plan_send(&h, "c", "/w", &ch(AgentKind::Codex), "q", "q", &[], 1).unwrap();
+        r.begin_turn("c", p.answer, AgentKind::Codex, p.slash, None);
+        r.on_event(&session(AgentKind::Codex, "th"), 2);
+        h.fail_only(Some("context"));
+        let st = r.on_telemetry(&tel(AgentKind::Codex, ctx(77, Some(1000))), 3).unwrap();
+        assert_eq!((st.used, st.window), (77, 1000), "the dock still gets the reading");
+        h.fail_only(None);
+        r.flush_all();
+        let saved = h.context("c", AgentKind::Codex).unwrap().unwrap();
+        assert_eq!((saved.used, saved.window, saved.at), (77, 1000, 3));
+    }
+
+    #[test]
+    fn telemetry_waits_behind_a_reset_that_could_not_be_written() {
+        let h = hist();
+        let r = rec(&h);
+        let p = plan_send(&h, "c", "/w", &ch(AgentKind::Codex), "q", "q", &[], 1).unwrap();
+        r.begin_turn("c", p.answer, AgentKind::Codex, p.slash, None);
+        r.on_event(&session(AgentKind::Codex, "old"), 2);
+        r.on_telemetry(&tel(AgentKind::Codex, ctx(50, Some(100))), 3);
+        // The old session is lost, but erasing its row fails: the reset waits in the queue.
+        h.fail_only(Some("reset"));
+        r.on_event(&AgentEvent::Notice { conv_id: "c".into(), code: "context_moved".into() }, 4);
+        // The fresh process reports at once. It must not be written onto the old, doomed row.
+        r.on_telemetry(&tel(AgentKind::Codex, ctx(9, Some(100))), 5);
+        assert_eq!(h.context("c", AgentKind::Codex).unwrap().unwrap().used, 50, "written ahead of the reset");
+        h.fail_only(None);
+        r.flush_all();
+        r.on_event(&session(AgentKind::Codex, "new"), 6);
+        let saved = h.context("c", AgentKind::Codex).unwrap().unwrap();
+        assert_eq!((saved.used, saved.at), (9, 5), "the fresh reading survives the reset");
     }
 
     #[test]
