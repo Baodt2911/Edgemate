@@ -1,0 +1,90 @@
+// Fake `claude -p --input-format stream-json --output-format stream-json` for tests, shaped like
+// a recorded real session (control initialize, stream_event deltas, assistant tool_use, result).
+import readline from "node:readline";
+import fs from "node:fs";
+const env = process.env;
+const log = (s) => env.FAKE_LOG && fs.appendFileSync(env.FAKE_LOG, s + "\n");
+const out = (v) => process.stdout.write(JSON.stringify(v) + "\n");
+log("pid:" + process.pid);
+log("argv:" + JSON.stringify(process.argv.slice(2)));
+if (env.FAKE_IGNORE_TERM === "1") process.on("SIGTERM", () => log("ignored SIGTERM"));
+
+const ok = (id, response = {}) => out({ type: "control_response", response: { subtype: "success", request_id: id, response } });
+let busy = false;
+const pending = new Map();
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("close", () => { if (env.FAKE_IGNORE_EOF !== "1") process.exit(0); });
+
+const result = (extra) => { busy = false; out({ type: "result", session_id: "s-1", ...extra }); };
+const delta = (text) => out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } });
+
+async function turn() {
+  busy = true;
+  out({ type: "system", subtype: "init", session_id: "s-1", model: "claude-fake" });
+  if (env.FAKE_HANG_TURN === "1") return;
+  if (env.FAKE_AUTH_ERR === "1") {
+    out({ type: "assistant", error: "authentication_failed", message: { content: [{ type: "text", text: "Please run /login" }] } });
+    return result({ subtype: "success", is_error: true, api_error_status: 401, result: "Please run /login" });
+  }
+  delta("Hello ");
+  if (env.FAKE_CRASH === "1") process.exit(1);
+  process.stdout.write("not json at all\n");
+  delta("world");
+  out({ type: "assistant", message: { content: [
+    { type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } },
+    { type: "tool_use", id: "t2", name: "Edit", input: { file_path: "/tmp/notes.md" } },
+    { type: "tool_use", id: "t3", name: "WebFetch", input: { url: "https://example.com" } },
+  ] } });
+  if (env.FAKE_ASK_PERMISSION === "1") {
+    const r = await new Promise((res) => {
+      pending.set("perm-1", res);
+      out({ type: "control_request", request_id: "perm-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "rm -rf build" } } });
+    });
+    log("permission:" + r?.behavior);
+  }
+  result({ subtype: "success", is_error: false, stop_reason: "end_turn", result: "Hello world" });
+}
+
+rl.on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.type === "control_response") {
+    const r = pending.get(m.response?.request_id);
+    if (r) { pending.delete(m.response.request_id); r(m.response.response); }
+    return;
+  }
+  if (m.type === "control_request") {
+    const q = m.request;
+    switch (q.subtype) {
+      case "initialize":
+        if (env.FAKE_HANG_INIT === "1") return;
+        return ok(m.request_id, {
+          commands: [{ name: "review", description: "Review code", argumentHint: "" }],
+          models: [
+            { value: "default", displayName: "Default (recommended)", supportedEffortLevels: ["low", "medium", "high"] },
+            { value: "sonnet", displayName: "Sonnet 5.5", supportedEffortLevels: ["low", "high"] },
+            { value: "claude-old", displayName: "Old", overflow: true, supportedEffortLevels: ["low"] },
+          ],
+          account: env.FAKE_SIGNED_OUT === "1" ? null : { email: "someone@example.com" },
+        });
+      case "interrupt":
+        log("interrupt");
+        if (env.FAKE_IGNORE_INTERRUPT === "1") return;
+        ok(m.request_id, { still_queued: [] });
+        if (busy) result({ subtype: "error_during_execution", is_error: true, stop_reason: null });
+        return;
+      case "set_model":
+        log("set_model:" + q.model);
+        return ok(m.request_id, { model: q.model });
+      case "apply_flag_settings":
+        log("effort:" + q.settings?.effortLevel);
+        return ok(m.request_id);
+      default:
+        return out({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: "unsupported" } });
+    }
+  }
+  if (m.type === "user") {
+    log("prompt");
+    log("content:" + JSON.stringify(m.message.content.map((c) => c.type === "image" ? { type: "image", media_type: c.source.media_type, bytes: Buffer.from(c.source.data, "base64").length } : { type: c.type, text: c.text })));
+    turn();
+  }
+});

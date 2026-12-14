@@ -1,0 +1,378 @@
+//! Claude backend over `claude -p --input-format stream-json --output-format stream-json`.
+//! One long-lived CLI process per conversation; each turn is one user message on stdin.
+use super::acp::{SpawnOpts, StartError};
+use super::jsonl::Child;
+use super::launch::{resolve, LaunchSpec};
+use super::manager::AgentBackend;
+use super::{AgentEvent, ErrorCode, EventTx, Prompt, ToolKind};
+use base64::Engine;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+
+enum Cmd {
+    Prompt(Prompt, EventTx, oneshot::Sender<()>, Arc<AtomicBool>),
+    Cancel(Arc<AtomicBool>),
+    Shutdown,
+}
+
+pub struct ClaudeBackend {
+    conv_id: String,
+    tx: mpsc::UnboundedSender<Cmd>,
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    child: Arc<Child>,
+    dead: Arc<AtomicBool>,
+}
+
+const START_FAILED: StartError = StartError::Failed(ErrorCode::StartFailed);
+
+fn control(id: &str, request: Value) -> Value {
+    json!({ "type": "control_request", "request_id": id, "request": request })
+}
+
+fn media_type(p: &Path) -> &'static str {
+    match p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => "image/png",
+    }
+}
+
+/// The user message for a turn: the text, then each image as a base64 block, in order.
+fn user_message(p: &Prompt) -> std::io::Result<Value> {
+    let mut content = vec![json!({ "type": "text", "text": p.text })];
+    for img in &p.images {
+        let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(img)?);
+        content.push(json!({ "type": "image", "source": { "type": "base64", "media_type": media_type(img), "data": data } }));
+    }
+    Ok(json!({ "type": "user", "message": { "role": "user", "content": content } }))
+}
+
+/// Tool activity for a `tool_use` block.
+fn tool_of(block: &Value) -> Option<(ToolKind, String)> {
+    if block.get("type")?.as_str()? != "tool_use" {
+        return None;
+    }
+    let name = block.get("name")?.as_str()?;
+    let input = block.get("input").cloned().unwrap_or(Value::Null);
+    let field = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    Some(match name {
+        "Bash" => (ToolKind::Command, field("command")),
+        "Edit" | "Write" | "MultiEdit" => (ToolKind::FileEdit, field("file_path")),
+        "NotebookEdit" => (ToolKind::FileEdit, field("notebook_path")),
+        other => (ToolKind::Other, other.to_string()),
+    })
+}
+
+struct Turn {
+    events: EventTx,
+    done: oneshot::Sender<()>,
+    flag: Arc<AtomicBool>,
+    deadline: Option<tokio::time::Instant>,
+    auth_failed: bool,
+    /// Control requests (model/effort) that must be answered before the message is sent.
+    waiting: Vec<String>,
+    queued: Option<Value>,
+}
+
+impl Turn {
+    fn finish(self, ev: AgentEvent) {
+        let _ = self.events.send(ev);
+        let _ = self.done.send(());
+    }
+}
+
+struct Conn {
+    child: Arc<Child>,
+    conv_id: String,
+    model: Option<String>,
+    effort: Option<String>,
+    next: u64,
+    effort_req: Option<String>,
+    turn: Option<Turn>,
+}
+
+impl Conn {
+    fn end(&self, reason: &str) -> AgentEvent {
+        AgentEvent::TurnEnd { conv_id: self.conv_id.clone(), stop_reason: reason.into() }
+    }
+
+    fn error(&self, code: ErrorCode) -> AgentEvent {
+        AgentEvent::Error { conv_id: self.conv_id.clone(), code, hint: None }
+    }
+
+    fn finish(&mut self, ev: AgentEvent) {
+        if let Some(t) = self.turn.take() {
+            t.finish(ev);
+        }
+    }
+
+    fn next_id(&mut self, prefix: &str) -> String {
+        self.next += 1;
+        format!("{prefix}-{}", self.next)
+    }
+
+    async fn send_queued(&mut self) -> bool {
+        let Some(msg) = self.turn.as_mut().and_then(|t| t.queued.take()) else { return true };
+        self.child.send(&msg).await.is_ok()
+    }
+
+    async fn handle(&mut self, v: Value) {
+        match v.get("type").and_then(Value::as_str).unwrap_or("") {
+            "stream_event" => {
+                let Some(t) = self.turn.as_ref() else { return };
+                let ev = v.get("event").cloned().unwrap_or(Value::Null);
+                if ev.get("type").and_then(Value::as_str) == Some("content_block_delta") && ev.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta") {
+                    if let Some(text) = ev.pointer("/delta/text").and_then(Value::as_str) {
+                        let _ = t.events.send(AgentEvent::TextDelta { conv_id: self.conv_id.clone(), text: text.into() });
+                    }
+                }
+            }
+            "assistant" => {
+                let conv_id = self.conv_id.clone();
+                let Some(t) = self.turn.as_mut() else { return };
+                if v.get("error").and_then(Value::as_str) == Some("authentication_failed") {
+                    t.auth_failed = true;
+                }
+                for b in v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
+                    if let Some((kind, title)) = tool_of(b) {
+                        let _ = t.events.send(AgentEvent::Tool { conv_id: conv_id.clone(), kind, title });
+                    }
+                }
+            }
+            "result" => {
+                let Some(t) = self.turn.as_ref() else { return };
+                let ev = if t.flag.load(SeqCst) {
+                    self.end("cancelled")
+                } else if v.get("is_error").and_then(Value::as_bool) != Some(true) {
+                    self.end(v.get("stop_reason").and_then(Value::as_str).unwrap_or("end_turn"))
+                } else if t.auth_failed || v.get("api_error_status").and_then(Value::as_u64) == Some(401) {
+                    self.error(ErrorCode::AuthRequired)
+                } else {
+                    self.error(ErrorCode::RequestFailed)
+                };
+                self.finish(ev);
+            }
+            // Answers to our control requests (model / effort / interrupt).
+            "control_response" => {
+                let id = v.pointer("/response/request_id").and_then(Value::as_str).unwrap_or("").to_string();
+                let failed = v.pointer("/response/subtype").and_then(Value::as_str) == Some("error");
+                if failed && self.effort_req.as_deref() == Some(id.as_str()) {
+                    if let Some(t) = self.turn.as_ref() {
+                        let _ = t.events.send(AgentEvent::Notice { conv_id: self.conv_id.clone(), code: "effort_next_chat".into() });
+                    }
+                }
+                let ready = match self.turn.as_mut() {
+                    Some(t) => {
+                        t.waiting.retain(|w| *w != id);
+                        t.waiting.is_empty()
+                    }
+                    None => false,
+                };
+                if ready && !self.send_queued().await {
+                    let ev = self.error(ErrorCode::Crashed);
+                    self.finish(ev);
+                }
+            }
+            // Permission prompts (bypass mode should not send any): allow, unless stopped.
+            "control_request" => {
+                let id = v.get("request_id").cloned().unwrap_or(Value::Null);
+                let stopping = self.turn.as_ref().is_none_or(|t| t.flag.load(SeqCst));
+                let reply = if v.pointer("/request/subtype").and_then(Value::as_str) == Some("can_use_tool") {
+                    let r = if stopping {
+                        json!({ "behavior": "deny", "message": "Stopped by the user" })
+                    } else {
+                        json!({ "behavior": "allow", "updatedInput": v.pointer("/request/input").cloned().unwrap_or(json!({})) })
+                    };
+                    json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": r } })
+                } else {
+                    json!({ "type": "control_response", "response": { "subtype": "error", "request_id": id, "error": "not supported by this client" } })
+                };
+                let _ = self.child.send(&reply).await;
+            }
+            _ => {}
+        }
+    }
+
+    async fn start_turn(&mut self, p: Prompt, events: EventTx, done: oneshot::Sender<()>, flag: Arc<AtomicBool>) -> bool {
+        let msg = match user_message(&p) {
+            Ok(m) => m,
+            Err(_) => {
+                let _ = events.send(self.error(ErrorCode::RequestFailed));
+                let _ = done.send(());
+                return true;
+            }
+        };
+        let mut waiting = vec![];
+        let mut sends = vec![];
+        if p.model.is_some() && p.model != self.model {
+            let id = self.next_id("model");
+            sends.push(control(&id, json!({ "subtype": "set_model", "model": p.model })));
+            waiting.push(id);
+            self.model = p.model.clone();
+        }
+        if p.effort.is_some() && p.effort != self.effort {
+            let id = self.next_id("effort");
+            sends.push(control(&id, json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": p.effort } })));
+            self.effort_req = Some(id.clone());
+            waiting.push(id);
+            self.effort = p.effort.clone();
+        }
+        let direct = waiting.is_empty();
+        self.turn = Some(Turn { events, done, flag, deadline: None, auth_failed: false, waiting, queued: Some(msg) });
+        for s in sends {
+            if self.child.send(&s).await.is_err() {
+                return false;
+            }
+        }
+        !direct || self.send_queued().await
+    }
+
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Value>, mut cmds: mpsc::UnboundedReceiver<Cmd>, grace: Duration) {
+        loop {
+            let deadline = self.turn.as_ref().and_then(|t| t.deadline);
+            let wait = async move {
+                match deadline {
+                    Some(d) => tokio::time::sleep_until(d).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            tokio::select! {
+                biased;
+                v = rx.recv() => match v {
+                    Some(v) => self.handle(v).await,
+                    None => {
+                        let ev = self.error(ErrorCode::Crashed);
+                        self.finish(ev);
+                        return;
+                    }
+                },
+                _ = wait => {
+                    let ev = self.end("cancelled");
+                    self.finish(ev);
+                    return;
+                }
+                c = cmds.recv() => match c {
+                    Some(Cmd::Prompt(p, events, done, flag)) => {
+                        if self.turn.is_some() {
+                            let _ = events.send(self.error(ErrorCode::Busy));
+                            let _ = done.send(());
+                        } else if flag.load(SeqCst) {
+                            let _ = events.send(self.end("cancelled"));
+                            let _ = done.send(());
+                        } else if !self.start_turn(p, events, done, flag).await {
+                            let ev = self.error(ErrorCode::Crashed);
+                            self.finish(ev);
+                            return;
+                        }
+                    }
+                    Some(Cmd::Cancel(f)) => {
+                        let Some(t) = self.turn.as_mut() else { continue };
+                        if !Arc::ptr_eq(&f, &t.flag) {
+                            continue;
+                        }
+                        if t.queued.is_some() {
+                            // The message never left: nothing to interrupt.
+                            let ev = self.end("cancelled");
+                            self.finish(ev);
+                            continue;
+                        }
+                        if t.deadline.is_none() {
+                            t.deadline = Some(tokio::time::Instant::now() + grace);
+                            let id = self.next_id("interrupt");
+                            let _ = self.child.send(&control(&id, json!({ "subtype": "interrupt" }))).await;
+                        }
+                    }
+                    Some(Cmd::Shutdown) | None => {
+                        let ev = self.end("cancelled");
+                        self.finish(ev);
+                        return;
+                    }
+                },
+            }
+        }
+    }
+}
+
+impl ClaudeBackend {
+    /// Start the CLI (model and effort of the first message become its flags), and wait for the
+    /// answer to the `initialize` control request. Cancel or timeout → the process is gone.
+    pub async fn spawn(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, first: &Prompt) -> Result<ClaudeBackend, StartError> {
+        let mut spec = spec;
+        if let Some(m) = &first.model {
+            spec.args.extend(["--model".to_string(), m.clone()]);
+        }
+        if let Some(e) = &first.effort {
+            spec.args.extend(["--effort".to_string(), e.clone()]);
+        }
+        let (program, args) = resolve(&spec)?;
+        let (child, mut rx) = Child::spawn(&program, &args, &spec.envs, &cwd).await.map_err(|_| START_FAILED)?;
+        let child = Arc::new(child);
+        let outcome = {
+            let hs = async {
+                child.send(&control("init", json!({ "subtype": "initialize" }))).await.map_err(|_| START_FAILED)?;
+                loop {
+                    let v = rx.recv().await.ok_or(START_FAILED)?;
+                    if v.get("type").and_then(Value::as_str) == Some("control_response") && v.pointer("/response/request_id").and_then(Value::as_str) == Some("init") {
+                        return if v.pointer("/response/subtype").and_then(Value::as_str) == Some("success") { Ok(()) } else { Err(START_FAILED) };
+                    }
+                }
+            };
+            tokio::select! {
+                r = hs => r,
+                _ = tokio::time::sleep(opts.start_timeout) => Err(StartError::TimedOut),
+                _ = cancel => Err(StartError::Cancelled),
+            }
+        };
+        if let Err(e) = outcome {
+            child.kill_and_wait().await;
+            return Err(e);
+        }
+        let (tx, cmds) = mpsc::unbounded_channel();
+        let dead = Arc::new(AtomicBool::new(false));
+        let conn = Conn { child: child.clone(), conv_id: conv_id.clone(), model: first.model.clone(), effort: first.effort.clone(), next: 0, effort_req: None, turn: None };
+        let task = tokio::spawn({
+            let (dead, child) = (dead.clone(), child.clone());
+            async move {
+                conn.run(rx, cmds, opts.cancel_grace).await;
+                dead.store(true, SeqCst);
+                child.kill_and_wait().await;
+            }
+        });
+        Ok(ClaudeBackend { conv_id, tx, task: Mutex::new(Some(task)), child, dead })
+    }
+}
+
+#[async_trait::async_trait]
+impl AgentBackend for ClaudeBackend {
+    async fn prompt(&self, p: Prompt, tx: EventTx, cancelled: Arc<AtomicBool>) {
+        let (done_tx, done_rx) = oneshot::channel();
+        if self.tx.send(Cmd::Prompt(p, tx.clone(), done_tx, cancelled)).is_err() || done_rx.await.is_err() {
+            let _ = tx.send(AgentEvent::Error { conv_id: self.conv_id.clone(), code: ErrorCode::Crashed, hint: None });
+        }
+    }
+
+    async fn cancel(&self, turn: Arc<AtomicBool>) {
+        let _ = self.tx.send(Cmd::Cancel(turn));
+    }
+
+    async fn shutdown(&self) {
+        let _ = self.tx.send(Cmd::Shutdown);
+        let t = self.task.lock().unwrap().take();
+        if let Some(mut t) = t {
+            if tokio::time::timeout(Duration::from_secs(3), &mut t).await.is_err() {
+                t.abort();
+                let _ = t.await;
+            }
+        }
+        self.child.kill_and_wait().await;
+    }
+
+    fn is_alive(&self) -> bool {
+        !self.dead.load(SeqCst) && self.task.lock().unwrap().as_ref().is_some_and(|t| !t.is_finished())
+    }
+}

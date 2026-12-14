@@ -1,0 +1,251 @@
+use edgemate_lib::agent::claude::ClaudeBackend;
+use edgemate_lib::agent::acp::{SpawnOpts, StartError};
+use edgemate_lib::agent::launch::LaunchSpec;
+use edgemate_lib::agent::manager::{AgentBackend, SessionManager};
+use edgemate_lib::agent::{AgentEvent, ErrorCode, Prompt, ToolKind};
+use edgemate_lib::config::AgentKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+
+fn fixture() -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-claude.mjs").display().to_string()
+}
+
+fn spec(envs: &[(&str, String)]) -> LaunchSpec {
+    LaunchSpec { kind: AgentKind::Claude, program: "node".into(), args: vec![fixture()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
+}
+
+fn tmp() -> tempfile::NamedTempFile {
+    tempfile::NamedTempFile::new().unwrap()
+}
+
+fn logged(log: &Path) -> String {
+    std::fs::read_to_string(log).unwrap_or_default()
+}
+
+fn drain(rx: &mut mpsc::UnboundedReceiver<AgentEvent>) -> Vec<AgentEvent> {
+    let mut v = vec![];
+    while let Ok(e) = rx.try_recv() {
+        v.push(e);
+    }
+    v
+}
+
+fn running(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+}
+
+fn gone_soon(pid: u32) -> bool {
+    for _ in 0..40 {
+        if !running(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    false
+}
+
+async fn pid_from(log: &Path) -> u32 {
+    for _ in 0..100 {
+        if let Some(l) = logged(log).lines().find(|l| l.starts_with("pid:")) {
+            return l[4..].trim().parse().unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no pid logged");
+}
+
+async fn wait_for(log: &Path, prefix: &str) {
+    for _ in 0..100 {
+        if logged(log).lines().any(|l| l.starts_with(prefix)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{prefix} not logged");
+}
+
+async fn start_with(envs: &[(&str, String)], opts: SpawnOpts, first: &Prompt) -> ClaudeBackend {
+    let (c, rx) = oneshot::channel();
+    std::mem::forget(c);
+    ClaudeBackend::spawn(spec(envs), "c1".into(), std::env::temp_dir(), opts, rx, first).await.expect("spawn")
+}
+
+async fn start(envs: &[(&str, String)], opts: SpawnOpts) -> ClaudeBackend {
+    start_with(envs, opts, &Prompt::text("hi")).await
+}
+
+fn quick() -> SpawnOpts {
+    SpawnOpts { cancel_grace: Duration::from_millis(300), ..SpawnOpts::default() }
+}
+
+fn no_stop() -> Arc<AtomicBool> {
+    Arc::new(AtomicBool::new(false))
+}
+
+#[tokio::test]
+async fn streams_text_and_tools() {
+    let b = start(&[], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, no_stop()).await;
+    assert_eq!(
+        drain(&mut rx),
+        vec![
+            AgentEvent::TextDelta { conv_id: "c1".into(), text: "Hello ".into() },
+            AgentEvent::TextDelta { conv_id: "c1".into(), text: "world".into() },
+            AgentEvent::Tool { conv_id: "c1".into(), kind: ToolKind::Command, title: "ls".into() },
+            AgentEvent::Tool { conv_id: "c1".into(), kind: ToolKind::FileEdit, title: "/tmp/notes.md".into() },
+            AgentEvent::Tool { conv_id: "c1".into(), kind: ToolKind::Other, title: "WebFetch".into() },
+            AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "end_turn".into() },
+        ]
+    );
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn sends_images_as_base64_blocks() {
+    let log = tmp();
+    let img = tempfile::Builder::new().suffix(".png").tempfile().unwrap();
+    std::fs::write(img.path(), [137u8, 80, 78, 71, 1, 2, 3]).unwrap();
+    let b = start(&[("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let p = Prompt { text: "see [Image #1]".into(), images: vec![img.path().to_path_buf()], ..Default::default() };
+    b.prompt(p, tx, no_stop()).await;
+    let content = logged(log.path()).lines().find(|l| l.starts_with("content:")).unwrap()[8..].to_string();
+    let v: serde_json::Value = serde_json::from_str(&content).unwrap();
+    assert_eq!(v, serde_json::json!([{"type": "text", "text": "see [Image #1]"}, {"type": "image", "media_type": "image/png", "bytes": 7}]));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn first_prompt_sets_model_and_effort_flags() {
+    let log = tmp();
+    let first = Prompt { text: "hi".into(), model: Some("sonnet".into()), effort: Some("high".into()), ..Default::default() };
+    let b = start_with(&[("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default(), &first).await;
+    let argv = logged(log.path()).lines().find(|l| l.starts_with("argv:")).unwrap().to_string();
+    assert!(argv.contains(r#""--model","sonnet""#) && argv.contains(r#""--effort","high""#), "{argv}");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn model_and_effort_changes_use_control_requests() {
+    let log = tmp();
+    let first = Prompt { text: "hi".into(), model: Some("default".into()), effort: Some("high".into()), ..Default::default() };
+    let b = start_with(&[("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default(), &first).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    b.prompt(first.clone(), tx.clone(), no_stop()).await;
+    assert!(!logged(log.path()).contains("set_model:"), "unchanged model must not be re-sent");
+    let next = Prompt { text: "again".into(), model: Some("sonnet".into()), effort: Some("low".into()), ..Default::default() };
+    b.prompt(next, tx, no_stop()).await;
+    let l = logged(log.path());
+    assert!(l.contains("set_model:sonnet") && l.contains("effort:low"), "{l}");
+    let (sm, pr) = (l.find("set_model:sonnet").unwrap(), l.rfind("prompt").unwrap());
+    assert!(sm < pr, "model must change before the turn is sent");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_interrupts_the_turn() {
+    let log = tmp();
+    let b = Arc::new(start(&[("FAKE_HANG_TURN", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick()).await);
+    let flag = no_stop();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let t = tokio::spawn({
+        let (b, f) = (b.clone(), flag.clone());
+        async move { b.prompt(Prompt::text("hi"), tx, f).await }
+    });
+    wait_for(log.path(), "prompt").await;
+    flag.store(true, SeqCst);
+    b.cancel(flag).await;
+    t.await.unwrap();
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
+    assert!(logged(log.path()).lines().any(|l| l == "interrupt"));
+    assert!(b.is_alive());
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_kills_a_claude_that_ignores_interrupt() {
+    let log = tmp();
+    let b = Arc::new(
+        start(&[("FAKE_HANG_TURN", "1".into()), ("FAKE_IGNORE_INTERRUPT", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick()).await,
+    );
+    let pid = pid_from(log.path()).await;
+    let flag = no_stop();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let t = tokio::spawn({
+        let (b, f) = (b.clone(), flag.clone());
+        async move { b.prompt(Prompt::text("hi"), tx, f).await }
+    });
+    wait_for(log.path(), "prompt").await;
+    flag.store(true, SeqCst);
+    let started = std::time::Instant::now();
+    b.cancel(flag).await;
+    t.await.unwrap();
+    assert!(started.elapsed() < Duration::from_millis(1300));
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
+    assert!(gone_soon(pid));
+    assert!(!b.is_alive());
+}
+
+#[tokio::test]
+async fn crash_mid_turn_is_crashed() {
+    let b = start(&[("FAKE_CRASH", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, no_stop()).await;
+    let evs = drain(&mut rx);
+    assert_eq!(evs.first(), Some(&AgentEvent::TextDelta { conv_id: "c1".into(), text: "Hello ".into() }));
+    assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::Crashed, .. })), "{evs:?}");
+    assert!(!b.is_alive());
+}
+
+#[tokio::test]
+async fn auth_error_gets_login_hint() {
+    let m = SessionManager::new(move |_| spec(&[("FAKE_AUTH_ERR", "1".into())]));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    m.send("c1", AgentKind::Claude, std::env::temp_dir(), "hi".into(), tx).await;
+    let evs = drain(&mut rx);
+    assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::AuthRequired, hint: Some(h), .. }) if h == "claude auth login"), "{evs:?}");
+    assert!(!format!("{evs:?}").contains("/login"), "CLI text must not reach the UI");
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn permission_requests_are_allowed() {
+    let log = tmp();
+    let b = start(&[("FAKE_ASK_PERMISSION", "1".into()), ("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, no_stop()).await;
+    assert!(logged(log.path()).contains("permission:allow"), "{}", logged(log.path()));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn missing_claude_is_not_found() {
+    let m = SessionManager::new(|_| LaunchSpec { kind: AgentKind::Claude, program: "claude-does-not-exist".into(), args: vec![], envs: vec![] });
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    m.send("c1", AgentKind::Claude, std::env::temp_dir(), "hi".into(), tx).await;
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::Error { code: ErrorCode::NotFound, hint: Some(h), .. }) if h == "which claude"));
+}
+
+#[tokio::test]
+async fn hung_start_times_out_and_the_process_is_gone() {
+    let log = tmp();
+    let (_c, rx) = oneshot::channel();
+    let opts = SpawnOpts { start_timeout: Duration::from_millis(500), ..SpawnOpts::default() };
+    let r = ClaudeBackend::spawn(spec(&[("FAKE_HANG_INIT", "1".into()), ("FAKE_LOG", log.path().display().to_string())]), "c1".into(), std::env::temp_dir(), opts, rx, &Prompt::text("hi")).await;
+    assert_eq!(r.err(), Some(StartError::TimedOut));
+    assert!(gone_soon(pid_from(log.path()).await));
+}
+
+#[tokio::test]
+async fn shutdown_ends_the_process() {
+    let log = tmp();
+    let b = start(&[("FAKE_IGNORE_EOF", "1".into()), ("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
+    let pid = pid_from(log.path()).await;
+    b.shutdown().await;
+    assert!(gone_soon(pid));
+}
