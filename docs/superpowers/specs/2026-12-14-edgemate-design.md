@@ -95,9 +95,10 @@ Lưu lịch sử: tham khảo T3 Code (SQLite riêng + lưu mã phiên CLI để
 Hiện dock → focus thẳng vào ô nhập. Ẩn → gỡ phần giữ chỗ. Wayland: không giữ chỗ (nổi đè), dùng `--toggle`.
 
 ### 7.2 Kết nối agent (CLI chính chủ, tiến trình con, stdio)
-- **agy**: `agy acp` (ACP chính chủ). Yêu cầu quyền ACP → tự chọn "cho phép".
-- **Codex**: `codex app-server` (JSON-RPC chính chủ), sandbox full access, không hỏi duyệt.
-- **Claude Code**: binary `claude` non-interactive, stream-json vào/ra, chế độ bỏ qua duyệt quyền chính thức của CLI. Không dùng Agent SDK hay adapter bên thứ ba.
+- **agy**: `agy acp` (ACP chính chủ), bật `--dangerously-skip-permissions` nếu bản ACP nhận cờ này; yêu cầu quyền ACP (`session/request_permission`) nào tới vẫn tự chọn "cho phép".
+- **Quyền mặc định của cả ba agent: Tự động (auto) hết**, không có hộp duyệt. Bản đầu không có tuỳ chọn "hỏi trước".
+- **Codex**: `codex app-server` (JSON-RPC chính chủ), sandbox `danger-full-access`, approval policy `never` (không hỏi duyệt).
+- **Claude Code**: binary `claude` non-interactive, stream-json vào/ra, chế độ bỏ qua duyệt quyền chính thức của CLI (`--permission-mode bypassPermissions` / `--dangerously-skip-permissions`). Không dùng Agent SDK hay adapter bên thứ ba.
 - **Agent ACP tuỳ thêm**: cấu hình lệnh + tham số, dùng chung lớp ACP với agy.
 - Lớp trong app: interface `AgentBackend` (start/resume session, send prompt, stream events, cancel, stop).
 - Agent khởi động khi gửi câu đầu tiên, tự tắt sau 10 phút không dùng (resume lại khi cần).
