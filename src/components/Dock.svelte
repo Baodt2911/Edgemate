@@ -22,7 +22,7 @@
   import QuotaBanner from "./QuotaBanner.svelte";
   import SwitchAgent from "./SwitchAgent.svelte";
   import SignIn from "./SignIn.svelte";
-  import { bannerState, settleQuota } from "$lib/quota";
+  import { bannerState, isSignedOut, settleQuota } from "$lib/quota";
   import { createTicker } from "$lib/ticker";
   import History from "./History.svelte";
   import { createDrafts, placeInDrafts, removeSummary, upsertSummary } from "$lib/conversations";
@@ -166,7 +166,8 @@
   $effect(() => {
     const [id, a] = ctxKey.split("|") as [string, api.AgentKind];
     ctxState = null;
-    api.contextOf(id, a).then((c) => { if (c && ctxKey === id + "|" + a) ctxState = c; }).catch(() => {});
+    // The stored reading only fills an empty ring: a `context-updated` that came while it was read is newer.
+    api.contextOf(id, a).then((c) => { if (c && ctxKey === id + "|" + a && ctxState === null) ctxState = c; }).catch(() => {});
   });
   // The clock runs only while the dock is on screen and a popover shows times.
   $effect(() => {
@@ -178,7 +179,13 @@
     const q = quotas.find((x) => x.agent === agent);
     return !!q && bannerState(q, cfg?.show_quota ?? true, nowSec) !== null;
   });
-  const signedOut = $derived(providers.find((p) => p.agent === agent)?.auth_status === "signed_out" || catalog?.status === "signed_out");
+  const signedOut = $derived(isSignedOut(providers.find((p) => p.agent === agent), catalog?.status));
+  // A dismissed band comes back when its agent dropped below the threshold and rose again.
+  $effect(() => {
+    if (dismissedBand === null) return;
+    const q = quotas.find((x) => x.agent === dismissedBand!.split("|")[0]);
+    if (!q || bannerState(q, cfg?.show_quota ?? true, nowSec) === null) dismissedBand = null;
+  });
   function startLogin(k: api.AgentKind) {
     loginTried = k;
     api.login(k).catch((e) => {

@@ -146,6 +146,13 @@ export function dismissKey(agent: AgentKind, level: BannerLevel, w: QuotaWindow 
   return `${agent}|${level}|${w?.id ?? ""}|${w?.resets_at ?? ""}`;
 }
 
+/** Whether an agent needs signing in. The status read straight from the CLI wins over the catalog, which
+ *  keeps saying `signed_out` until its next probe finishes after a sign-in. */
+export function isSignedOut(p: ProviderStatus | undefined, catalogStatus: Catalog["status"] | undefined): boolean {
+  if (p?.auth_status === "signed_in") return false;
+  return p?.auth_status === "signed_out" || catalogStatus === "signed_out";
+}
+
 export interface OtherAgent { agent: AgentKind; label: string; disabled: boolean }
 
 /** The agents a chat can move to when this one is out of quota, with their state in one line. */
@@ -155,7 +162,7 @@ export function otherAgents(current: AgentKind, quotas: QuotaState[], providers:
     const p = providers.find((x) => x.agent === k);
     const cs = catalogs[k]?.status;
     const missing = p?.auth_status === "not_found" || cs === "not_found";
-    const out = p?.auth_status === "signed_out" || cs === "signed_out";
+    const out = isSignedOut(p, cs);
     const status = missing ? t("notInstalledShort", lang) : out ? t("signedOutShort", lang) : q.exhausted ? t("quotaOutShort", lang) : agentSummary(q, p, lang);
     return { agent: k, label: `${agentMeta(k).name} · ${status}`, disabled: missing || out || q.exhausted };
   });

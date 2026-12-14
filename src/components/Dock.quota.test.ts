@@ -150,6 +150,25 @@ describe("quota warning in the dock", () => {
     expect(box().value).toBe("my next question");
     expect(document.querySelector(".err")).toBeNull();
   });
+  it("a_dismissed_band_returns_after_the_quota_dropped_below_the_threshold_and_rose_again", async () => {
+    await launch();
+    expect(document.querySelector(".qband")).not.toBeNull();
+    (document.querySelector(".qx") as HTMLButtonElement).click();
+    flushSync();
+    expect(document.querySelector(".qband")).toBeNull();
+    // Same window, same reset time: still dismissed while it stays high.
+    handlers.quota(quota("codex", [win({ used_percent: 96 })]));
+    await settle();
+    expect(document.querySelector(".qband")).toBeNull();
+    // It falls below the threshold (the band is gone anyway) ...
+    handlers.quota(quota("codex", [win({ used_percent: 40 })]));
+    await settle();
+    expect(document.querySelector(".qband")).toBeNull();
+    // ... and rises again: the band is back.
+    handlers.quota(quota("codex", [win({ used_percent: 93 })]));
+    await settle();
+    expect(document.querySelector(".qband")).not.toBeNull();
+  });
   it("unsaved_chat_only_changes_the_agent", async () => {
     await launch();
     expect(document.querySelector(".qband")!.textContent).toContain("Codex has used 94%");
@@ -189,7 +208,7 @@ describe("sign-in prompts", () => {
     await frame();
     byText(".err button", "Sign in")!.click();
     await settle();
-    handlers.provider({ agent: "codex", auth_status: "waiting", version: null, plan: null, login: "waiting" });
+    handlers.provider({ agent: "codex", auth_status: "signed_out", version: null, plan: null, login: "waiting" });
     await settle();
     expect(document.querySelector(".err")!.textContent).toContain("Waiting for sign-in");
     handlers.provider({ agent: "codex", auth_status: "signed_in", version: null, plan: null, login: "idle" });
@@ -207,6 +226,17 @@ describe("sign-in prompts", () => {
     byText(".pnote button", "Sign in")!.click();
     await settle();
     expect(fake.login).toHaveBeenCalledWith("codex");
+  });
+  it("empty_chat_card_goes_when_the_status_says_signed_in_even_if_the_catalog_lags", async () => {
+    fake.providers = [{ agent: "codex", auth_status: "signed_out", version: null, plan: null, login: "idle" }];
+    await launch();
+    handlers.catalog({ ...fake.catalogs[1], status: "signed_out", models: [], fetched_at: 9_999_999_999 });
+    await settle();
+    expect(document.querySelector(".empty")!.textContent).toContain("Codex is not signed in");
+    handlers.provider({ agent: "codex", auth_status: "signed_in", version: null, plan: null, login: "idle" });
+    await settle();
+    expect(document.querySelector(".signcard")).toBeNull();
+    expect(document.querySelector(".empty")!.textContent).not.toContain("not signed in");
   });
   it("signed_out_agent_on_an_empty_chat_shows_the_card", async () => {
     fake.providers = [{ agent: "codex", auth_status: "signed_out", version: null, plan: null, login: "idle" }];

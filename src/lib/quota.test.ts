@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { agentSummary, bannerState, bestWindow, contextLeft, contextPercent, dismissKey, otherAgents, resetText, ringLevel, settleQuota, windowLabel } from "./quota";
+import { agentSummary, bannerState, isSignedOut, bestWindow, contextLeft, contextPercent, dismissKey, otherAgents, resetText, ringLevel, settleQuota, windowLabel } from "./quota";
 import type { AgentKind, Catalog, ContextState, ProviderStatus, QuotaState, QuotaWindow } from "./api";
 
 const ctx = (used: number, window: number): ContextState => ({ conv_id: "c", agent: "claude", used, window, compact_threshold: null, compacted: false, at: 0 });
@@ -150,5 +150,18 @@ describe("warning band", () => {
     // The catalog alone can know it too.
     expect(by(otherAgents("codex", quotas, [], { ...catalogs, claude: cat("claude", "signed_out") }, "vi")).claude).toBe(true);
     expect(otherAgents("claude", quotas, [], catalogs, "vi").find((x) => x.agent === "codex")?.label).toBe("Codex · hết quota");
+  });
+  it("a_fresh_signed_in_status_beats_a_catalog_that_still_says_signed_out", () => {
+    const cat = (agent: AgentKind, status: Catalog["status"]): Catalog => ({ agent, status, models: [], commands: [], skills: [], fetched_at: 0, cwd: "" });
+    const catalogs: Record<AgentKind, Catalog | null> = { agy: cat("agy", "ready"), codex: cat("codex", "ready"), claude: cat("claude", "signed_out") };
+    const quotas = [quota([], { agent: "agy" }), quota([win({ used_percent: 3 })], { agent: "codex" }), quota([win({ used_percent: 3 })], { agent: "claude" })];
+    const claude = (ps: ProviderStatus[]) => otherAgents("codex", quotas, ps, catalogs, "vi").find((x) => x.agent === "claude")!;
+    expect(claude([]).disabled).toBe(true);
+    expect(claude([prov({ agent: "claude", auth_status: "signed_in" })])).toMatchObject({ disabled: false });
+    expect(claude([prov({ agent: "claude", auth_status: "signed_in" })]).label).not.toContain("chưa đăng nhập");
+    expect(claude([prov({ agent: "claude", auth_status: "signed_out" })]).disabled).toBe(true);
+    expect(isSignedOut(prov({ auth_status: "signed_in" }), "signed_out")).toBe(false);
+    expect(isSignedOut(prov({ auth_status: "unknown" }), "signed_out")).toBe(true);
+    expect(isSignedOut(undefined, "ready")).toBe(false);
   });
 });

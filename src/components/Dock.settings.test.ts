@@ -20,6 +20,7 @@ const fake = {
   glass: vi.fn(),
   dockWidth: vi.fn(),
   setHotkey: vi.fn(),
+  contextOf: vi.fn((..._a: unknown[]): Promise<unknown> => Promise.resolve(null)),
   login: vi.fn(),
   cancelLogin: vi.fn(),
 };
@@ -59,7 +60,7 @@ vi.mock("$lib/api", async () => {
     onContextUpdated: listen("context"),
     onQuotaUpdated: listen("quota"),
     onProviderUpdated: listen("provider"),
-    contextOf: () => Promise.resolve(null),
+    contextOf: (...a: unknown[]) => fake.contextOf(...a),
     quotaState: (agent: string) => Promise.resolve(quota(agent)),
     quotaStates: () => Promise.resolve(fake.quotas),
     refreshQuota: (agent: string) => Promise.resolve(quota(agent)),
@@ -195,6 +196,19 @@ describe("settings panel in the dock", () => {
     await settle();
     expect(document.querySelector(".settings")).not.toBeNull();
     expect(document.querySelector(".menu")).toBeNull();
+  });
+  it("a_late_context_read_does_not_overwrite_a_live_update", async () => {
+    let answer!: (c: unknown) => void;
+    fake.contextOf.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    await launch();
+    const [id, agent] = fake.contextOf.mock.calls[0] as [string, string];
+    const state = (used: number, at: number) => ({ conv_id: id, agent, used, window: 1000, compact_threshold: null, compacted: false, at });
+    handlers.context(state(500, 2)); // the live push comes first
+    await settle();
+    expect((document.querySelector(".ring") as HTMLElement).textContent).toContain("50");
+    answer(state(100, 1)); // the older stored reading arrives after it
+    await settle();
+    expect((document.querySelector(".ring") as HTMLElement).textContent).toContain("50");
   });
   it("app_start_uses_default_agent_not_last_agent", async () => {
     await launch("claude", { default_agent: "codex" });
