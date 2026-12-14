@@ -39,6 +39,11 @@ const ONE = "\u{200d}";
 const SLOT = new RegExp(String.raw`\[Image …${MARK}([${ZERO}${ONE}]+)\]`, "g");
 const slot = (id: number) => "[Image …" + MARK + id.toString(2).replaceAll("0", ZERO).replaceAll("1", ONE) + "]";
 
+/** Whether the text still holds a place an image is being read into. */
+export function hasPlaces(text: string): boolean {
+  return new RegExp(SLOT.source).test(text);
+}
+
 /** Keep a place for images at the caret, at the moment of the paste or drop. */
 export function reserve(text: string, caret: number, id: number): { text: string; caret: number } {
   const s = slot(id) + " ";

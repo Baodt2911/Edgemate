@@ -1,14 +1,14 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { t, type Lang, type MsgKey } from "$lib/i18n";
   import { composerHeight } from "$lib/composerSize";
-  import { checkImage, fill, removeImage, reserve, syncTokens, MAX_IMAGES, type Att } from "$lib/attachments";
+  import { checkImage, fill, hasPlaces, removeImage, reserve, syncTokens, MAX_IMAGES, type Att } from "$lib/attachments";
   import * as api from "$lib/api";
   import { acceptAt, edgemateCommands, rank, trigger, type Trigger } from "$lib/autocomplete";
   import { submitDraft } from "$lib/draft";
   import Suggest, { type SuggestItem } from "./Suggest.svelte";
 
-  let { onorphan = () => {}, dragging = false, lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal }: {
+  let { onneed = () => {}, onorphan = () => {}, dragging = false, lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal }: {
     dragging?: boolean; lang: Lang; agentName: string; chip?: string; chipLocked?: boolean; onchip?: () => void; folderLabel: string; folderLocked?: boolean; running?: boolean;
     /** The agent's `/` commands; `skills` is null for agents without `$` (all but Codex). */
     commands?: api.CommandInfo[]; skills?: api.SkillInfo[] | null; cwd?: string;
@@ -17,6 +17,8 @@
     onerror: (key: MsgKey) => void; onimage: (url: string, label: string) => void; onlocal: (cmd: string) => void;
     /** Images whose place is no longer in this draft (the user switched chats meanwhile). */
     onorphan?: (placeId: number, atts: Att[]) => void;
+    /** A `/` or `$` list was opened: the agent's commands and skills are wanted. */
+    onneed?: () => void;
   } = $props();
 
   // ---- / $ @ suggestions
@@ -43,6 +45,10 @@
     trig = tr;
     acSel = 0;
     acEmpty = t("acNone", lang);
+    if ((tr.char === "/" || tr.char === "$") && neededFor !== tr.char + tr.start) {
+      neededFor = tr.char + tr.start;
+      onneed();
+    }
     if (tr.char === "/") {
       const local = edgemateCommands.map((n) => ({ name: n, label: "/" + n, description: t(`cmd_${n}`, lang), insert: "/" + n, local: n }));
       const own = new Set<string>(edgemateCommands);
@@ -102,6 +108,17 @@
     return i < 0 ? { nm: s, lv: "" } : { nm: s.slice(0, i), lv: s.slice(i) };
   });
 
+  // The open list follows the agent's commands and skills as they arrive.
+  $effect(() => {
+    commands;
+    skills;
+    untrack(() => {
+      if (trig && trig.char !== "@") updateAc(); // an @ search is not about them
+    });
+  });
+  /** The trigger the agent's lists were last asked for (asked once per opened list). */
+  let neededFor = "";
+
   let text = $state("");
   let atts = $state<Att[]>([]);
   let ta: HTMLTextAreaElement;
@@ -126,14 +143,20 @@
 
   export function focus() { ta?.focus(); }
   /** Put a draft back (a rejected send, or a new chat that keeps what was typed). */
-  /** `other`: the draft of another chat: images still being read belong to the one left. */
-  export function setDraft(v: string, images: Att[] = [], other = false) {
-    if (other) { held.clear(); saving = 0; }
+  /** `other`: the draft of another chat (`places`: the images still being read into it). */
+  export function setDraft(v: string, images: Att[] = [], other = false, places: [number, number][] = []) {
+    if (other) {
+      held.clear();
+      for (const [id, n] of places) if (hasPlaces(v)) held.set(id, n);
+      saving = held.size;
+    }
     text = v;
     atts = images;
     ta?.focus();
   }
-  export function draft(): { text: string; atts: Att[] } { return { text, atts }; }
+  export function draft(): { text: string; atts: Att[]; held?: [number, number][] } {
+    return held.size ? { text, atts, held: [...held.entries()] } : { text, atts };
+  }
 
   async function caretTo(pos: number) {
     await tick();
@@ -255,7 +278,8 @@
 
   function submit() {
     if (running) return;
-    if (saving > 0) { onerror("imagesSaving"); return; }
+    // An image still being read (here or while this draft waited in another chat) is never sent as a placeholder.
+    if (saving > 0 || hasPlaces(text)) { onerror("imagesSaving"); return; }
     const r = submitDraft(text, atts, onsend);
     if (r.text === "" && r.atts.length === 0) closeAc();
     text = r.text;

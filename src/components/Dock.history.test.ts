@@ -32,6 +32,9 @@ const fake = {
   userImages: [] as string[],
   deleteFail: false,
   switchGate: null as null | ReturnType<typeof deferred<void>>,
+  pastes: [] as ReturnType<typeof deferred<unknown>>[],
+  imageGate: null as null | ReturnType<typeof deferred<string>>[],
+  imageReads: 0,
 };
 /** A saved chat as Rust returns it. */
 function stored(id: string, running: boolean, answer: string) {
@@ -76,7 +79,12 @@ vi.mock("$lib/api", async () => {
     setChoice: () => Promise.resolve(),
     deleteConversation: (...a: unknown[]) => { fake.deleteConversation(...a); return fake.deleteFail ? Promise.reject("busy") : Promise.resolve(); },
     deleteAllConversations: (...a: unknown[]) => { fake.deleteAllConversations(...a); return fake.deleteFail ? Promise.reject("delete_partial") : Promise.resolve(); },
-    imageData: (p: string) => (p.includes("missing") ? Promise.reject("gone") : Promise.resolve("data:" + p)),
+    imageData: (p: string) => {
+      fake.imageReads++;
+      if (fake.imageGate) { const d = deferred<string>(); fake.imageGate.push(d); return d.promise; }
+      return p.includes("missing") ? Promise.reject("bad_attachment") : Promise.resolve("data:" + p);
+    },
+    pasteImage: () => { const d = deferred<unknown>(); fake.pastes.push(d); return d.promise; },
     searchFiles: () => new Promise(() => {}),
   };
 });
@@ -113,6 +121,9 @@ beforeEach(() => {
   fake.userImages = [];
   fake.deleteFail = false;
   fake.switchGate = null;
+  fake.pastes = [];
+  fake.imageGate = null;
+  fake.imageReads = 0;
   fake.agentCatalog.mockClear();
   for (const f of [fake.sendPrompt, fake.listConversations, fake.loadConversation, fake.openConversation, fake.switchAgent, fake.deleteConversation, fake.deleteAllConversations, fake.cancelPrompt]) f.mockClear();
 });
@@ -494,6 +505,7 @@ describe("second review fixes", () => {
     expect(rows().length).toBe(50);
     fake.list = fake.list.slice(1);
     handlers.deleted("r0");
+    await wait(100); // the list is read again once the deletes stop
     await settle();
     (document.querySelector(".hist .rows") as HTMLElement).dispatchEvent(new Event("scroll"));
     await settle();
@@ -580,5 +592,126 @@ describe("third review fixes", () => {
     fake.loadGate[0].resolve(stored("c-old", false, "old answer"));
     await settle();
     expect(document.body.textContent).not.toContain("old answer");
+  });
+});
+
+describe("third review: dock", () => {
+  it("a second agent pick while one is being recorded is ignored", async () => {
+    await launch();
+    await finishFirstTurn();
+    fake.switchGate = deferred<void>();
+    pickClaude();
+    await settle();
+    (document.querySelector(".crow .chipbtn") as HTMLButtonElement)?.click();
+    flushSync();
+    ([...document.querySelectorAll(".agents .ag")].find((b) => b.textContent?.includes("agy") || b.textContent?.includes("Antigravity")) as HTMLButtonElement | undefined)?.click();
+    await settle();
+    expect(fake.switchAgent).toHaveBeenCalledTimes(1);
+    fake.switchGate.resolve();
+    await settle();
+  });
+
+  it("a refused first send comes back under the agent it was written for", async () => {
+    await launch();
+    (document.querySelector(".crow .chipbtn") as HTMLButtonElement).click();
+    flushSync();
+    ([...document.querySelectorAll(".agents .ag")].find((b) => b.textContent?.includes("Claude")) as HTMLButtonElement).click();
+    await settle();
+    type("for claude");
+    enter();
+    await settle();
+    expect(fake.sendPrompt.mock.calls[0][1]).toBe("claude");
+    await openRow(); // a Codex chat
+    fake.sends[0].reject("limit");
+    await settle();
+    btn("New chat").click();
+    await settle();
+    expect(box().value).toBe("for claude");
+    enter();
+    await settle();
+    expect(fake.sendPrompt.mock.calls[1][1]).toBe("claude");
+  });
+
+  it("deleting the chat on screen brings back the unsent draft", async () => {
+    await launch();
+    type("keep me");
+    await openRow();
+    fake.list = [];
+    handlers.deleted("c-old");
+    await settle();
+    expect(box().value).toBe("keep me");
+  });
+
+  it("an image still being read is never sent as a placeholder after leaving and coming back", async () => {
+    await launch();
+    type("look ");
+    box().dispatchEvent(new Event("paste", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(fake.pastes.length).toBe(1);
+    await openRow();
+    btn("New chat").click();
+    await settle();
+    enter();
+    await settle();
+    expect(fake.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("a background delta never lands in a chat opened before its frame", async () => {
+    await launch();
+    handlers.agent({ type: "text_delta", conv_id: "c-old", text: "BG-DUP" });
+    await openRow();
+    await wait(50);
+    await settle();
+    expect(document.body.textContent).not.toContain("BG-DUP");
+  });
+
+  it("a final read that is still running keeps following", async () => {
+    fake.oldRunning = true;
+    fake.list = [{ ...OLD, running: true }];
+    await launch();
+    await openRow();
+    handlers.updated({ ...OLD, running: false, updated_at: Date.now() });
+    await settle(); // the final read says it is still running
+    const n = fake.loads;
+    await wait(800);
+    expect(fake.loads).toBeGreaterThan(n);
+    fake.oldRunning = false;
+    await wait(800);
+    await settle();
+    expect(btn("Stop")).toBeNull();
+  });
+
+  it("a skill send waits when the folder's catalog could not be read", async () => {
+    fake.convFolder = "/p";
+    await launch();
+    handlers.catalog({ agent: "codex", status: "failed", models: [], commands: [], skills: [], fetched_at: 1, cwd: "/p" });
+    await openRow();
+    type("$review please");
+    enter();
+    await settle();
+    expect(fake.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("deleting many chats asks for the list once", async () => {
+    fake.list = Array.from({ length: 5 }, (_, i) => ({ ...OLD, id: "r" + i, title: "row " + i }));
+    await launch();
+    await openHistory();
+    fake.listConversations.mockClear();
+    fake.list = [];
+    for (let i = 0; i < 5; i++) handlers.deleted("r" + i);
+    await wait(150);
+    await settle();
+    expect(fake.listConversations).toHaveBeenCalledTimes(1);
+  });
+
+  it("images are read a few at a time", async () => {
+    fake.userImages = Array.from({ length: 20 }, (_, i) => "/d/attachments/i" + i + ".png");
+    fake.imageGate = [];
+    await launch();
+    await openRow();
+    await settle();
+    expect(fake.imageGate.length).toBeLessThanOrEqual(4);
+    for (const d of fake.imageGate) d.resolve("data:x");
+    await settle();
   });
 });

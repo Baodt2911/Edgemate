@@ -70,6 +70,22 @@
   let polling = false;
   /** A followed chat whose final snapshot is still loading: its stream stays ignored until then. */
   let finalizing: string | null = null;
+  /** A followed chat whose final snapshot is shown: late events of that turn are ignored. */
+  let closed: string | null = null;
+  let finalTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Bumped whenever the transcript on screen is replaced (events queued for an older one drop). */
+  let view = 0;
+  /** Unsent new chats whose draft came back while another unsent chat held the slot. */
+  const unsent: string[] = [];
+  let listTimer: ReturnType<typeof setTimeout> | undefined;
+  /** List entries that arrived while the list was being read (applied on top of the answer). */
+  let upserts: api.ConvSummary[] = [];
+  /** Bumped when chats are deleted: an image read for a deleted chat is not kept. */
+  let imgGen = 0;
+  let imageBytes = 0;
+  const IMAGE_BYTES = 64 * 1024 * 1024;
+  const imageQueue: (() => void)[] = [];
+  let imagesReading = 0;
   let openSeq = 0;
   /** The chat an open is loading (dropped if it is deleted meanwhile). */
   let opening: string | null = null;
@@ -102,11 +118,12 @@
   const folderLabel = $derived(folder ? folder.split("/").filter(Boolean).pop() ?? folder : t("folderDefault", lang));
 
   // Apply streamed events at most once per animation frame (long answers stay smooth).
-  const enqueue = createFrameBatcher<AgentEvent>((events) => {
+  const enqueue = createFrameBatcher<{ e: AgentEvent; view: number }>((items) => {
     let s = chat;
     let mine = false;
-    for (const e of events) {
-      if (e.conv_id !== s.convId) continue;
+    for (const { e, view: v } of items) {
+      // Queued for a view that is gone (another chat, or this chat reloaded since): dropped.
+      if (v !== view || e.conv_id !== s.convId) continue;
       mine = true;
       s = applyEvent(s, e);
     }
@@ -124,8 +141,10 @@
       if (e.type === "turn_end" || e.type === "error") stopFollowing(true);
       return;
     }
-    if (finalizing === e.conv_id) return;
-    enqueue(e);
+    // A chat not on screen is read from the history when opened; a finished followed turn
+    // stays as its final snapshot shows it until the next send.
+    if (e.conv_id !== chat.convId || finalizing === e.conv_id || closed === e.conv_id) return;
+    enqueue({ e, view });
   }
   function showToast(msg: string, ms = 6000) { toast = msg; setTimeout(() => (toast = null), ms); }
   const glass = createGlass(api.glassBackground, (v) => (bg = v), api.dockVisible);
@@ -158,17 +177,23 @@
       if (following === s.id && !s.running) stopFollowing(true);
       // A search shows Rust's matches: another chat finishing asks again rather than joining.
       if (histQuery) { clearTimeout(histTimer); histTimer = setTimeout(() => refreshList(Math.max(50, convs.length)), 300); }
-      else convs = upsertSummary(convs, s);
+      else { convs = upsertSummary(convs, s); upserts.push(s); }
     }));
     un.push(api.onConversationDeleted((id) => {
       convs = removeSummary(convs, id);
       imageUrls.clear();
+      imageBytes = 0;
       if (id === "*" || id === opening) { openSeq++; opening = null; }
       if (id === "*") saved.clear();
       else { saved.delete(id); drafts.set(id, { text: "", atts: [] }); }
-      // The loaded rows moved up: ask again for the same window, so the next page starts right.
-      refreshList(Math.max(50, convs.length));
-      if (id === "*" || id === chat.convId) startFresh();
+      imgGen++;
+      histReady = false; // no page from the old offsets until the list is read again
+      // The loaded rows moved up: ask again for the same window (once for a burst of deletes),
+      // so the next page starts right.
+      clearTimeout(listTimer);
+      const keep = Math.max(50, convs.length);
+      listTimer = setTimeout(() => refreshList(keep), 50);
+      if (id === "*" || id === chat.convId) startFresh(pickUnsent());
     }));
     refreshList();
     api.openConversation(null).catch(() => {});
@@ -191,7 +216,7 @@
     // Clicking into the dock must give it the keyboard (the WM will not do it for a dock window).
     const grabFocus = () => { if (!document.hasFocus()) api.focusDock().catch(() => {}); };
     window.addEventListener("pointerdown", grabFocus, true);
-    return () => { clearInterval(followTimer); followGen++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
+    return () => { clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); un.forEach((p) => p.then((f) => f())); };
   });
 
   /** A new chat (the unsent one, with its draft, if there is one); the current chat keeps
@@ -200,18 +225,30 @@
     openSeq++; // a chat still loading is not shown any more
     if (chat.messages.length === 0) { composer?.focus(); return; }
     keepDraft();
-    startFresh(unsavedId);
+    startFresh(pickUnsent());
+  }
+  /** The unsent new chat to come back to: the current slot, else one whose draft came back later. */
+  function pickUnsent(): string | null {
+    if (unsavedId && unsavedId !== chat.convId && !saved.has(unsavedId)) return unsavedId;
+    while (unsent.length) {
+      const id = unsent.pop()!;
+      if (!saved.has(id) && id !== chat.convId) return id;
+    }
+    return null;
   }
   /** Keep what was typed in the chat being left (an unsent new chat keeps its agent and folder too). */
   function keepDraft() {
     if (!composer) return;
     const d = composer.draft();
-    drafts.set(chat.convId, chat.convId === unsavedId ? { ...d, ctx: { agent, folder, choice: convChoice } } : d);
+    drafts.set(chat.convId, chat.convId === unsavedId || !saved.has(chat.convId) ? { ...d, ctx: { agent, folder, choice: convChoice } } : d);
   }
   function startFresh(reuse: string | null = null) {
     stopFollowing(false);
     finalizing = null;
+    closed = null;
+    view++;
     openSeq++;
+    if (unsavedId && unsavedId !== reuse && unsavedId !== chat.convId && !saved.has(unsavedId) && drafts.get(unsavedId).text) unsent.push(unsavedId);
     const id = reuse && !saved.has(reuse) ? reuse : crypto.randomUUID();
     unsavedId = id;
     chat = createChat(id);
@@ -220,7 +257,7 @@
     folder = d.ctx?.folder ?? null;
     convChoice = d.ctx?.choice ?? null;
     if (d.ctx) agent = d.ctx.agent;
-    composer?.setDraft(d.text, d.atts, true);
+    composer?.setDraft(d.text, d.atts, true, d.held);
     api.openConversation(null).catch(() => {});
     loadCatalog(agent); // back to the default folder's commands and skills
     composer?.focus();
@@ -232,6 +269,7 @@
   }
   function stopFollowing(reload: boolean) {
     clearInterval(followTimer);
+    clearTimeout(finalTimer);
     const g = ++followGen;
     const id = following;
     following = null;
@@ -252,32 +290,48 @@
   }
   /** The finished answer, read again until it is read (the stream stays ignored meanwhile). */
   async function finalLoad(id: string, g: number, tries: number) {
+    if (g !== followGen || chat.convId !== id) return;
     finalizing = id;
     const c = await api.loadConversation(id).catch(() => null);
     if (g !== followGen || chat.convId !== id) { if (finalizing === id) finalizing = null; return; }
     if (!c) {
-      if (tries < 5) setTimeout(() => finalLoad(id, g, tries + 1), 700);
-      else finalizing = null;
+      // Read again (slower each time) while this chat stays on screen.
+      finalTimer = setTimeout(() => finalLoad(id, g, tries + 1), Math.min(700 * 2 ** tries, 10_000));
       return;
     }
-    show(c);
     finalizing = null;
+    show(c);
+    if (c.running) follow(id); // not written yet (e.g. a retried write): keep following
+    else closed = id;
   }
   function show(c: api.Conversation) {
+    view++;
     chat = { ...chatFromStored(c), running: c.running };
     loadImages(c.id);
     if (chatEl && chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 120) queueMicrotask(() => chatEl && (chatEl.scrollTop = chatEl.scrollHeight));
   }
-  function refreshList(limit = 50) {
+  /** Read the first `limit` rows again (in pages Rust accepts); entries that arrived meanwhile win. */
+  async function refreshList(limit = 50) {
     const gen = ++histGen;
     histReady = false;
-    api.listConversations(histQuery, 0, limit).then((l) => {
-      if (gen !== histGen) return;
-      convs = l;
-      for (const s of l) saved.add(s.id);
-      histOffset = l.length;
-      histReady = true;
-    }).catch(() => {});
+    upserts = [];
+    let rows: api.ConvSummary[] = [];
+    try {
+      while (rows.length < limit) {
+        const page = await api.listConversations(histQuery, rows.length, Math.min(200, limit - rows.length));
+        if (gen !== histGen) return;
+        rows = rows.concat(page);
+        if (page.length === 0 || page.length < Math.min(200, limit - (rows.length - page.length))) break;
+      }
+    } catch {
+      return;
+    }
+    if (gen !== histGen) return;
+    histOffset = rows.length;
+    for (const s of rows) saved.add(s.id);
+    convs = histQuery ? rows : upserts.reduce(upsertSummary, rows);
+    upserts = [];
+    histReady = true;
   }
   function moreList() {
     if (histPaging || !histReady) return;
@@ -296,7 +350,7 @@
     histGen++; // answers to the old query (and its pages) are dropped from now on
     histReady = false;
     clearTimeout(histTimer);
-    histTimer = setTimeout(refreshList, 150);
+    histTimer = setTimeout(() => refreshList(), 150);
   }
   function toggleHistory() {
     historyOpen = !historyOpen;
@@ -315,6 +369,8 @@
     keepDraft(); // what was typed until now, in the chat being left
     stopFollowing(false);
     finalizing = null;
+    closed = null;
+    view++;
     chat = { ...chatFromStored(c), running: c.running };
     if (c.running) follow(id);
     turns.reset();
@@ -322,38 +378,83 @@
     convChoice = c.choice.model ? { model: c.choice.model, effort: c.choice.effort } : null;
     folder = c.folder === cfg?.default_cwd ? null : c.folder;
     const d = drafts.get(id);
-    composer?.setDraft(d.text, d.atts, true);
+    composer?.setDraft(d.text, d.atts, true, d.held);
     api.openConversation(id).catch(() => {});
     loadCatalog(agent, true); // the cache only: opening a chat starts no CLI
     loadImages(id);
     queueMicrotask(() => chatEl && (chatEl.scrollTop = chatEl.scrollHeight));
   }
   /** Saved images are fetched when their conversation is shown. */
-  async function loadImages(id: string) {
+  /** Saved images are fetched when their conversation is shown, a few at a time, each shown
+   *  as soon as it is read. */
+  function loadImages(id: string) {
     const want = [...new Set(chat.messages.flatMap((m) => m.imagePaths ?? []))];
-    if (!want.length) return;
-    const got = new Map(await Promise.all(want.map(async (p) => [p, await imageUrl(p)] as const)));
-    if (chat.convId !== id) return;
-    chat = { ...chat, messages: chat.messages.map((m) => (m.imagePaths?.length ? { ...m, images: m.imagePaths.map((p) => got.get(p) ?? imageUrls.get(p) ?? "") } : m)) };
+    const got = new Map<string, string>();
+    const v = view;
+    const apply = () => {
+      if (chat.convId !== id || view !== v) return;
+      // Not read yet: "pending" (nothing shown); "" a file that could not be read.
+      chat = { ...chat, messages: chat.messages.map((m) => (m.imagePaths?.length ? { ...m, images: m.imagePaths.map((q) => got.get(q) ?? "pending") } : m)) };
+    };
+    for (const p of want) {
+      const known = imageUrls.get(p);
+      if (known !== undefined) got.set(p, known);
+    }
+    apply();
+    for (const p of want.filter((q) => !got.has(q))) {
+      imageUrl(p).then((url) => {
+        got.set(p, url);
+        apply();
+      });
+    }
   }
-  /** One read per image at a time; "" when the file could not be read. */
+  /** At most four reads at once. */
+  function limited<T>(job: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve) => {
+      const run = () => {
+        imagesReading++;
+        job().then(resolve).finally(() => {
+          imagesReading--;
+          imageQueue.shift()?.();
+        });
+      };
+      if (imagesReading < 4) run();
+      else imageQueue.push(run);
+    });
+  }
+  /** One read per image at a time; "" when the file could not be read (only a missing file is
+   *  remembered as missing; another failure is tried again next time). */
   function imageUrl(p: string): Promise<string> {
     const have = imageUrls.get(p);
     if (have !== undefined) return Promise.resolve(have);
     let r = imageReads.get(p);
     if (!r) {
-      r = api.imageData(p).then((u) => u ?? "", () => "").then((u) => { imageReads.delete(p); remember(p, u); return u; });
+      const gen = imgGen;
+      r = limited(() =>
+        api.imageData(p).then(
+          (u) => ({ url: u ?? "", keep: true }),
+          (e) => ({ url: "", keep: String(e).includes("bad_attachment") }),
+        ),
+      ).then(({ url, keep }) => {
+        imageReads.delete(p);
+        if (keep && gen === imgGen) remember(p, url);
+        return url;
+      });
       imageReads.set(p, r);
     }
     return r;
   }
   function remember(p: string, url: string) {
     imageUrls.set(p, url);
-    if (imageUrls.size <= IMAGE_CACHE) return;
+    imageBytes += url.length;
+    if (imageUrls.size <= IMAGE_CACHE && imageBytes <= IMAGE_BYTES) return;
     const shown = new Set(chat.messages.flatMap((m) => m.imagePaths ?? []));
-    for (const k of imageUrls.keys()) {
-      if (imageUrls.size <= IMAGE_CACHE) break;
-      if (!shown.has(k)) imageUrls.delete(k);
+    for (const [k, v] of imageUrls) {
+      if (imageUrls.size <= IMAGE_CACHE && imageBytes <= IMAGE_BYTES) break;
+      if (!shown.has(k)) {
+        imageUrls.delete(k);
+        imageBytes -= v.length;
+      }
     }
   }
   /** "Codex · GPT-6.2-Sol": who gave an answer (the model by its catalog name when known). */
@@ -361,7 +462,8 @@
     if (m.role !== "assistant" || !m.agent) return agentName;
     const name = agentMeta(m.agent).name;
     if (!m.model) return name;
-    const model = Object.values(catalogs).filter((c) => c.agent === m.agent).flatMap((c) => c.models).find((x) => x.id === m.model)?.name ?? m.model;
+    // This folder's catalog first (another project may name a model differently).
+    const model = folderCatalogs[m.agent]?.models.find((x) => x.id === m.model)?.name ?? Object.values(catalogs).filter((c) => c.agent === m.agent).flatMap((c) => c.models).find((x) => x.id === m.model)?.name ?? m.model;
     return name + " · " + model;
   }
   /** Images finished for a chat the user left go to that chat's draft. */
@@ -383,8 +485,8 @@
   function send(raw: string, atts: Att[] = []): boolean {
     const text = plainText(raw);
     if (!ready || switching) return false;
-    // Images and skills depend on this folder's catalog: ask for it first.
-    if (!catalog && (atts.length || (agent === "codex" && /(^|\s)\$\S/.test(text)))) {
+    // Images and skills depend on this folder's catalog (read, not failed): ask for it first.
+    if (catalog?.status !== "ready" && (atts.length || (agent === "codex" && /(^|\s)\$\S/.test(text)))) {
       loadCatalog(agent);
       showToast(t("catalogLoading", lang), 3000);
       return false;
@@ -394,9 +496,13 @@
       return false;
     }
     chat = userMessage(chat, raw, atts.map((a) => a.url), { agent, model: choice?.model ?? null });
+    // This send's own message (a refusal undoes only it) and what it was written for.
+    const mine = chat.messages.findLast((m) => m.role === "user");
+    const ctx = { agent, folder, choice: convChoice };
     const convId = chat.convId;
     if (unsavedId === convId) unsavedId = null;
     finalizing = null;
+    closed = null;
     const skills = agent === "codex" ? skillRefs(text, catalog?.skills ?? []) : [];
     // Rust learns the chat on screen before the send (a later navigation always comes after).
     api.openConversation(convId).catch(() => {});
@@ -408,25 +514,31 @@
       // Refused before the agent got it: the draft comes back, unless something newer was typed
       // meanwhile (then the refused text stays readable in the transcript).
       const e = String(err);
-      const why = e.includes("busy") ? "err_busy" : e.includes("slot_soon") ? "err_slot_soon" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : e.includes("history_failed") ? "err_history" : e.includes("storage_unavailable") ? "err_storage" : e.includes("catalog_unknown") ? "catalogLoading" : e.includes("not_found") ? "err_gone" : e.includes("stopped") ? "stopped" : null;
+      const why = e.includes("busy") ? "err_busy" : e.includes("slot_soon") ? "err_slot_soon" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : e.includes("history_failed") ? "err_history" : e.includes("storage_unavailable") ? "err_storage" : e.includes("catalog_unknown") ? "catalogLoading" : e.includes("not_found") ? "err_gone" : e.includes("stopped") ? "stopped" : e.includes("use_switch") ? "err_use_switch" : null;
       if (chat.convId !== convId) {
         // The user left that chat: its draft waits there.
         if (why && handBack(drafts.get(convId))) {
-          drafts.set(convId, { text: raw, atts });
-          if (!unsavedId && !saved.has(convId)) unsavedId = convId;
+          const unsaved = !saved.has(convId);
+          drafts.set(convId, unsaved ? { text: raw, atts, ctx } : { text: raw, atts });
+          // An unsent new chat stays reachable: the New chat slot, or after it.
+          if (unsaved) {
+            if (!unsavedId) unsavedId = convId;
+            else if (unsavedId !== convId) unsent.push(convId);
+          }
           if (why !== "stopped") showToast(t(why, lang), 4000);
         }
         return;
       }
       if (why) {
         const back = !!composer && handBack(composer.draft());
-        chat = revertLastTurn(chat, !back);
+        // Only this send's own message is undone (not a transcript reloaded since).
+        if (mine && chat.messages.includes(mine)) chat = revertLastTurn(chat, !back);
         if (back) composer.setDraft(raw, atts);
         // A first send refused: the chat is an unsent new one again.
         if (!saved.has(convId) && chat.messages.length === 0) unsavedId = convId;
         if (why !== "stopped") showToast(t(why, lang), 4000); // the user stopped it: nothing to say
       } else {
-        enqueue({ type: "error", conv_id: convId, code: "start_failed" });
+        enqueue({ e: { type: "error", conv_id: convId, code: "start_failed" }, view });
       }
     });
     return true;
@@ -438,14 +550,16 @@
   /** The model/level becomes the agent's default and the open conversation's choice. */
   function saveChoice(c: Choice) {
     convChoice = c;
-    if (chat.messages.length) api.setChoice(chat.convId, { agent, model: c.model, effort: c.effort }).catch(() => {});
+    if (chat.messages.length && saved.has(chat.convId)) {
+      api.setChoice(chat.convId, { agent, model: c.model, effort: c.effort }).catch((e) => showToast(t(String(e).includes("busy") ? "err_busy" : "err_history", lang), 3000));
+    }
     if (!cfg) return;
     saveConfig({ ...cfg, choices: { ...cfg.choices, [agent]: c } });
   }
   /** Another agent continues the same chat: nothing is sent now; the next message carries the
    *  earlier conversation to it (handoff, in Rust). */
   async function pickAgent(k: api.AgentKind) {
-    if (k === agent) return;
+    if (k === agent || switching) return; // one change at a time
     if (!canSwitchAgent(chat)) { showToast(t("err_busy", lang), 3000); return; }
     if (chat.messages.length) {
       const c = cfg?.choices?.[k];
@@ -463,13 +577,13 @@
     if (cfg) saveConfig({ ...cfg, last_agent: k });
   }
   function pickModel(id: string) {
-    if (chat.running) return;
+    if (chat.running || switching) return;
     saveChoice({ model: id, effort: effortForModel(catalog, id, choice?.effort ?? null) });
     pickerOpen = false;
     composer?.focus();
   }
   function pickEffort(e: string) {
-    if (chat.running) return;
+    if (chat.running || switching) return;
     if (choice) saveChoice({ model: choice.model, effort: e });
   }
   /** Edgemate's own / commands. */
@@ -552,7 +666,7 @@
       </div>
     {/if}
   </div>
-  <Composer bind:this={composer} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? (pickerOpen = false) : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onorphan={orphan} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
+  <Composer bind:this={composer} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? (pickerOpen = false) : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onorphan={orphan} onneed={() => { if (catalog?.status !== "ready") loadCatalog(agent); }} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
   {#if pickerOpen}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="pickback" onclick={() => (pickerOpen = false)}></div>

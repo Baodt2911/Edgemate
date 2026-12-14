@@ -13,7 +13,7 @@
 
   /** The user's text split around its image tokens (chips with a hover preview); a typed
    *  "[Image #1]" is only text. */
-  const parts = $derived(role === "user" ? splitTokens(text, images) : []);
+  const parts = $derived(role === "user" ? splitTokens(text, images.map((u) => (u.startsWith("data:") ? u : ""))) : []);
 
   const html = $derived(role === "assistant" ? renderMarkdown(text) : "");
   const act = $derived(activityLabel(activity, lang));
@@ -59,7 +59,9 @@
     {#if images.length}
       <div class="imgs">
         {#each images as url, i (i)}
-          {#if url}
+          {#if url === "pending"}
+            <span class="imgwait" aria-hidden="true"></span>
+          {:else if url}
             <button type="button" class="imgbtn" onclick={() => onimage?.(url, "[Image #" + (i + 1) + "]")}><img src={url} alt={"[Image #" + (i + 1) + "]"} /></button>
           {:else}
             <span class="imgmissing">{t("imageMissing", lang)}</span>

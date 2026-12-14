@@ -17,6 +17,8 @@ export interface Draft {
   atts: Att[];
   /** An unsent new chat keeps its agent, folder and model with its draft. */
   ctx?: { agent: AgentKind; folder: string | null; choice: { model: string; effort: string | null } | null };
+  /** Images still being read into this draft: place id -> images it may take. */
+  held?: [number, number][];
 }
 
 /** What was typed in each conversation (kept while the app runs). */
