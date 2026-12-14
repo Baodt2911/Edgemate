@@ -10,6 +10,7 @@ const send = (o) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }
 // The session updates belong to: "s1" when created, the loaded id after session/load.
 let sid = "s1";
 const update = (u) => send({ method: "session/update", params: { sessionId: sid, update: u } });
+const usage = (used) => update({ sessionUpdate: "usage_update", used, size: 1048576 });
 let pendingPrompt = null;
 log("pid:" + process.pid);
 
@@ -30,7 +31,9 @@ rl.on("line", (line) => {
       { id: "model", name: "Model", category: "model", type: "select", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }, { value: "claude-opus-5-5", name: "Claude Opus 5.5" }] },
       { id: "thought_level", name: "Thinking Level", category: "thought_level", type: "select", currentValue: "high", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
     ] } });
-    return update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "plan", description: "Plan first" }, { name: "goal", description: "Run until done" }] });
+    update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "plan", description: "Plan first" }, { name: "goal", description: "Run until done" }] });
+    if (env.FAKE_USAGE === "1") usage(0);
+    return;
   }
   if (m.method === "session/load") {
     log("load:" + m.params.sessionId + ":" + m.params.cwd);
@@ -40,6 +43,7 @@ rl.on("line", (line) => {
     update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "OLD QUESTION" } });
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OLD ANSWER" } });
     update({ sessionUpdate: "tool_call", toolCallId: "old-t", title: "old", kind: "execute", status: "completed" });
+    if (env.FAKE_USAGE_REPLAY === "1") { usage(100); usage(200); usage(300); }
     return setTimeout(() => send({ id: m.id, result: {} }), 50);
   }
   if (m.method === "session/set_config_option") {
@@ -119,7 +123,10 @@ rl.on("line", (line) => {
     } else {
       update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "content", content: { type: "text", text: "a\nb" } }] });
     }
-    return send({ id: pendingPrompt, result: { stopReason: "end_turn" } });
+    send({ id: pendingPrompt, result: { stopReason: "end_turn" } });
+    // Between turns: the agent reports the context as it stands now.
+    if (env.FAKE_USAGE === "1") setTimeout(() => usage(5000), 30);
+    return;
   }
   if (m.id === 901 && m.result) {
     log("late-permission:" + (m.result.outcome?.optionId ?? m.result.outcome?.outcome));

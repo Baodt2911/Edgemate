@@ -362,3 +362,96 @@ async fn a_refused_turn_start_is_not_accepted() {
     assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Accepted { .. })), "{evs:?}");
     b.shutdown().await;
 }
+
+use edgemate_lib::agent::telemetry::{ContextSample, Telemetry};
+
+async fn start_tel(envs: &[(&str, String)]) -> (CodexBackend, mpsc::UnboundedReceiver<Telemetry>) {
+    let (_c, rx) = oneshot::channel();
+    std::mem::forget(_c);
+    let (ttx, trx) = mpsc::unbounded_channel();
+    let b = CodexBackend::spawn_with(spec(envs), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx, None, ttx).await.expect("spawn");
+    (b, trx)
+}
+
+async fn next_tel(rx: &mut mpsc::UnboundedReceiver<Telemetry>) -> Telemetry {
+    tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("no telemetry").expect("channel closed")
+}
+
+async fn one_turn(b: &CodexBackend, p: Prompt) {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::time::timeout(Duration::from_secs(5), b.prompt(p, tx, Arc::new(AtomicBool::new(false)))).await.expect("turn hung");
+    drain(&mut rx);
+}
+
+fn sample(used: u64, window: Option<u64>, model: &str) -> Telemetry {
+    Telemetry::Context(ContextSample { used, window, compact_threshold: None, model: Some(model.into()) })
+}
+
+#[tokio::test]
+async fn token_usage_uses_last_not_total() {
+    let (b, mut t) = start_tel(&[("FAKE_USAGE", "1".into())]).await;
+    one_turn(&b, Prompt::text("hi")).await;
+    assert_eq!(next_tel(&mut t).await, sample(4200, Some(258400), "gpt-fake"));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn token_usage_between_turns_is_reported() {
+    let (b, mut t) = start_tel(&[("FAKE_USAGE_IDLE", "1".into())]).await;
+    assert_eq!(next_tel(&mut t).await, sample(1500, Some(258400), "gpt-fake"));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn token_usage_during_resume_is_reported() {
+    let (_c, rx) = oneshot::channel();
+    std::mem::forget(_c);
+    let (ttx, mut t) = mpsc::unbounded_channel();
+    let b = CodexBackend::spawn_with(spec(&[("FAKE_USAGE_ON_RESUME", "1".into())]), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx, Some("th-9".into()), ttx).await.expect("resumed");
+    assert_eq!(next_tel(&mut t).await, sample(7000, Some(258400), "gpt-fake"));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn null_window_is_reported_as_none_with_model() {
+    let (b, mut t) = start_tel(&[("FAKE_USAGE", "1".into()), ("FAKE_USAGE_NULL", "1".into())]).await;
+    one_turn(&b, Prompt::text("hi")).await;
+    assert_eq!(next_tel(&mut t).await, sample(4200, None, "gpt-fake"));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn rerouted_model_is_tracked() {
+    let (b, mut t) = start_tel(&[("FAKE_USAGE", "1".into()), ("FAKE_REROUTE", "1".into())]).await;
+    one_turn(&b, Prompt::text("hi")).await;
+    assert_eq!(next_tel(&mut t).await, sample(4200, Some(258400), "gpt-rerouted"));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_model_asked_for_a_turn_is_the_current_model() {
+    let (b, mut t) = start_tel(&[("FAKE_USAGE", "1".into())]).await;
+    let mut p = Prompt::text("hi");
+    p.model = Some("gpt-b".into());
+    one_turn(&b, p).await;
+    assert_eq!(next_tel(&mut t).await, sample(4200, Some(258400), "gpt-b"));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn other_thread_usage_is_ignored() {
+    let (b, mut t) = start_tel(&[("FAKE_USAGE_OTHER", "1".into()), ("FAKE_USAGE", "1".into())]).await;
+    one_turn(&b, Prompt::text("hi")).await;
+    assert_eq!(next_tel(&mut t).await, sample(4200, Some(258400), "gpt-fake"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(t.try_recv().ok(), None);
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn compaction_item_reports_compacted() {
+    let (b, mut t) = start_tel(&[("FAKE_COMPACT", "1".into())]).await;
+    one_turn(&b, Prompt::text("hi")).await;
+    assert_eq!(next_tel(&mut t).await, Telemetry::Compacted);
+    b.shutdown().await;
+}

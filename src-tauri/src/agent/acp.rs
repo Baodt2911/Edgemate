@@ -1,5 +1,6 @@
 //! ACP client: spawns an official ACP agent (e.g. `agy acp`) and drives one session.
 use super::launch::{resolve, LaunchSpec};
+use super::telemetry::{ContextSample, Telemetry};
 use super::{AgentEvent, CommandInfo, ErrorCode, EventTx, Prompt, ToolKind};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
@@ -64,6 +65,10 @@ struct Shared {
     tools: Mutex<std::collections::HashMap<String, ToolState>>,
     /// The agent answered something for the running turn (it has the prompt).
     accepted: AtomicBool,
+    /// The session being loaded, while `session/load` runs: its replayed `usage_update`s are not
+    /// sent one by one, only the last one is kept (in `replay_usage`).
+    loading: Mutex<Option<String>>,
+    replay_usage: Mutex<Option<ContextSample>>,
 }
 
 impl Shared {
@@ -274,7 +279,7 @@ impl AcpBackend {
 
     /// Like `spawn`, but loads session `resume` (`session/load`) instead of opening a new one.
     /// The conversation the agent replays while loading is not forwarded (no turn is listening yet).
-    pub async fn spawn_with(cmd: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, resume: Option<String>, _telemetry: super::telemetry::TelemetryTx) -> Result<AcpBackend, StartError> {
+    pub async fn spawn_with(cmd: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, resume: Option<String>, telemetry: super::telemetry::TelemetryTx) -> Result<AcpBackend, StartError> {
         let (program, args) = resolve(&cmd)?;
         let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args).envs(cmd.envs.clone()));
 
@@ -291,6 +296,7 @@ impl AcpBackend {
             async move {
                 let (s_notif, s_perm, s_close, s_run) = (shared.clone(), shared.clone(), shared.clone(), shared.clone());
                 let notif_cid = cid.clone();
+                let tel = telemetry.clone();
                 let res = agent_client_protocol::Client
                     .v1()
                     .on_receive_notification(
@@ -301,6 +307,15 @@ impl AcpBackend {
                             }
                             // Only this session's updates count (another session's are never this turn's).
                             let mine = s_notif.native.lock().unwrap().as_deref().is_none_or(|id| id == n.session_id.0.as_ref());
+                            // Context size: always reported, with or without a turn listening.
+                            if let SessionUpdate::UsageUpdate(u) = &n.update {
+                                let sample = ContextSample { used: u.used, window: Some(u.size), compact_threshold: None, model: None };
+                                if s_notif.loading.lock().unwrap().as_deref().is_some_and(|id| id == n.session_id.0.as_ref()) {
+                                    *s_notif.replay_usage.lock().unwrap() = Some(sample);
+                                } else if mine {
+                                    let _ = tel.send(Telemetry::Context(sample));
+                                }
+                            }
                             // Only while a turn listens (a session/load replay never becomes events).
                             if let Some(s) = s_notif.sink.lock().unwrap().as_ref().filter(|_| mine) {
                                 // Answer content proves the agent has the prompt; session metadata does not.
@@ -362,8 +377,16 @@ impl AcpBackend {
                                     fail(StartError::ResumeFailed);
                                     return Ok(());
                                 }
-                                Some(id) => match conn.send_request(LoadSessionRequest::new(SessionId::new(id.as_str()), cwd.clone())).block_task().await {
+                                Some(id) => {
+                                    *shared.loading.lock().unwrap() = Some(id.clone());
+                                    let loaded = conn.send_request(LoadSessionRequest::new(SessionId::new(id.as_str()), cwd.clone())).block_task().await;
+                                    *shared.loading.lock().unwrap() = None;
+                                    let last = shared.replay_usage.lock().unwrap().take();
+                                    match loaded {
                                     Ok(_) => {
+                                        if let Some(s) = last {
+                                            let _ = telemetry.send(Telemetry::Context(s));
+                                        }
                                         *shared.native.lock().unwrap() = Some(id.clone());
                                         SessionId::new(id.as_str())
                                     }
@@ -371,7 +394,8 @@ impl AcpBackend {
                                         fail(if classify(&e) == ErrorCode::AuthRequired { StartError::Failed(ErrorCode::AuthRequired) } else { StartError::ResumeFailed });
                                         return Ok(());
                                     }
-                                },
+                                    }
+                                }
                                 None => match conn.send_request(NewSessionRequest::new(cwd)).block_task().await {
                                     Ok(s) => {
                                         *shared.native.lock().unwrap() = Some(s.session_id.0.to_string());

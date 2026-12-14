@@ -4,6 +4,7 @@ use super::acp::{SpawnOpts, StartError};
 use super::jsonl::Child;
 use super::launch::{resolve, LaunchSpec};
 use super::manager::AgentBackend;
+use super::telemetry::{ContextSample, Telemetry, TelemetryTx};
 use super::{AgentEvent, ErrorCode, EventTx, Prompt, ToolKind};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -31,11 +32,12 @@ const START_FAILED: StartError = StartError::Failed(ErrorCode::StartFailed);
 
 /// Send a request and wait for its response, skipping notifications.
 async fn request(child: &Child, rx: &mut mpsc::UnboundedReceiver<Value>, id: u64, method: &str, params: Value) -> Result<Value, StartError> {
-    request_or(child, rx, id, method, params, START_FAILED).await
+    request_or(child, rx, id, method, params, START_FAILED, &mut vec![]).await
 }
 
-/// Like `request`, with `refused` as the error when the server answers with an error.
-async fn request_or(child: &Child, rx: &mut mpsc::UnboundedReceiver<Value>, id: u64, method: &str, params: Value, refused: StartError) -> Result<Value, StartError> {
+/// Like `request`, with `refused` as the error when the server answers with an error. The
+/// notifications that come before the answer are put in `notes` (the caller decides which count).
+async fn request_or(child: &Child, rx: &mut mpsc::UnboundedReceiver<Value>, id: u64, method: &str, params: Value, refused: StartError, notes: &mut Vec<Value>) -> Result<Value, StartError> {
     child.send(&json!({ "id": id, "method": method, "params": params })).await.map_err(|_| START_FAILED)?;
     loop {
         let v = rx.recv().await.ok_or(START_FAILED)?;
@@ -45,7 +47,22 @@ async fn request_or(child: &Child, rx: &mut mpsc::UnboundedReceiver<Value>, id: 
             }
             return Ok(v.get("result").cloned().unwrap_or(Value::Null));
         }
+        if v.get("id").is_none() {
+            notes.push(v);
+        }
     }
+}
+
+/// A context sample from a `thread/tokenUsage/updated` notification. `last` is the latest
+/// request (what the context holds now); `total` is the running sum over the thread.
+fn usage_sample(params: &Value, model: Option<&str>) -> Option<ContextSample> {
+    let usage = params.get("tokenUsage")?;
+    Some(ContextSample {
+        used: usage.pointer("/last/totalTokens").and_then(Value::as_u64)?,
+        window: usage.get("modelContextWindow").and_then(Value::as_u64),
+        compact_threshold: None,
+        model: model.map(String::from),
+    })
 }
 
 /// The error code for a failed turn (fixed codes only; the CLI's message is never shown).
@@ -133,6 +150,8 @@ fn turn_params(thread_id: &str, p: &Prompt) -> Value {
 }
 
 struct Turn {
+    /// The model this turn asked for, current once the server accepts the turn.
+    model: Option<String>,
     events: EventTx,
     done: oneshot::Sender<()>,
     flag: Arc<AtomicBool>,
@@ -150,6 +169,9 @@ impl Turn {
 }
 
 struct Conn {
+    telemetry: TelemetryTx,
+    /// The model the thread runs on: from thread start/resume, a turn's `model`, or a reroute.
+    current_model: Option<String>,
     child: Arc<Child>,
     conv_id: String,
     thread_id: String,
@@ -217,6 +239,9 @@ impl Conn {
                 }
                 if let Some(id) = v.pointer("/result/turn/id").and_then(Value::as_str) {
                     t.id = Some(id.to_string());
+                    if let Some(m) = t.model.clone() {
+                        self.current_model = Some(m);
+                    }
                     // The turn exists on the server: the agent has the question.
                     let _ = t.events.send(AgentEvent::Accepted { conv_id: self.conv_id.clone() });
                 }
@@ -240,6 +265,25 @@ impl Conn {
                 let p = v.get("params").cloned().unwrap_or(Value::Null);
                 let tid = p.get("turnId").and_then(Value::as_str).or_else(|| p.pointer("/turn/id").and_then(Value::as_str)).map(String::from);
                 let thread = p.get("threadId").and_then(Value::as_str);
+                // About the thread, not the running turn: also reported between turns.
+                if thread == Some(self.thread_id.as_str()) {
+                    match m.as_str() {
+                        "thread/tokenUsage/updated" => {
+                            if let Some(s) = usage_sample(&p, self.current_model.as_deref()) {
+                                let _ = self.telemetry.send(Telemetry::Context(s));
+                            }
+                        }
+                        "model/rerouted" => {
+                            if let Some(to) = p.get("toModel").and_then(Value::as_str) {
+                                self.current_model = Some(to.to_string());
+                            }
+                        }
+                        "item/completed" if p.pointer("/item/type").and_then(Value::as_str) == Some("contextCompaction") => {
+                            let _ = self.telemetry.send(Telemetry::Compacted);
+                        }
+                        _ => {}
+                    }
+                }
                 if !self.ours(thread, tid.as_deref()) {
                     return;
                 }
@@ -316,12 +360,13 @@ impl Conn {
                             let req = self.next;
                             self.next += 1;
                             let msg = json!({ "id": req, "method": "turn/start", "params": turn_params(&self.thread_id, &p) });
+                            let model = p.model.clone();
                             if self.child.send(&msg).await.is_err() {
                                 let _ = events.send(self.error(ErrorCode::Crashed));
                                 let _ = done.send(());
                                 return;
                             }
-                            self.turn = Some(Turn { events, done, flag, req, id: None, want_interrupt: false, deadline: None });
+                            self.turn = Some(Turn { model, events, done, flag, req, id: None, want_interrupt: false, deadline: None });
                         }
                     }
                     Some(Cmd::Cancel(f)) => {
@@ -363,7 +408,7 @@ impl CodexBackend {
 
     /// Like `spawn`, but continues thread `resume` (`thread/resume`); a thread the server does not
     /// know is `ResumeFailed`.
-    pub async fn spawn_with(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, resume: Option<String>, _telemetry: super::telemetry::TelemetryTx) -> Result<CodexBackend, StartError> {
+    pub async fn spawn_with(spec: LaunchSpec, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>, resume: Option<String>, telemetry: super::telemetry::TelemetryTx) -> Result<CodexBackend, StartError> {
         let (program, args) = resolve(&spec)?;
         let (child, mut rx) = Child::spawn(&program, &args, &spec.envs, &cwd).await.map_err(|_| START_FAILED)?;
         let child = Arc::new(child);
@@ -373,14 +418,26 @@ impl CodexBackend {
                 request(&child, &mut rx, 1, "initialize", info).await?;
                 child.send(&json!({ "method": "initialized" })).await.map_err(|_| START_FAILED)?;
                 let mut params = json!({ "cwd": cwd.display().to_string(), "sandbox": "danger-full-access", "approvalPolicy": "never" });
+                let mut notes = vec![];
                 let r = match &resume {
                     Some(id) => {
                         params["threadId"] = json!(id);
-                        request_or(&child, &mut rx, 2, "thread/resume", params, StartError::ResumeFailed).await?
+                        request_or(&child, &mut rx, 2, "thread/resume", params, StartError::ResumeFailed, &mut notes).await?
                     }
-                    None => request(&child, &mut rx, 2, "thread/start", params).await?,
+                    None => request_or(&child, &mut rx, 2, "thread/start", params, START_FAILED, &mut notes).await?,
                 };
-                r.pointer("/thread/id").and_then(Value::as_str).map(String::from).ok_or(START_FAILED)
+                let id = r.pointer("/thread/id").and_then(Value::as_str).map(String::from).ok_or(START_FAILED)?;
+                let model = r.pointer("/thread/model").and_then(Value::as_str).map(String::from);
+                // Usage that came before the answer (a resumed thread reports where it stands).
+                for n in notes {
+                    let p = n.get("params").unwrap_or(&Value::Null);
+                    if n.get("method").and_then(Value::as_str) == Some("thread/tokenUsage/updated") && p.get("threadId").and_then(Value::as_str) == Some(id.as_str()) {
+                        if let Some(s) = usage_sample(p, model.as_deref()) {
+                            let _ = telemetry.send(Telemetry::Context(s));
+                        }
+                    }
+                }
+                Ok((id, model))
             };
             tokio::select! {
                 r = hs => r,
@@ -388,7 +445,7 @@ impl CodexBackend {
                 _ = cancel => Err(StartError::Cancelled),
             }
         };
-        let thread_id = match outcome {
+        let (thread_id, current_model) = match outcome {
             Ok(t) => t,
             Err(e) => {
                 child.kill_and_wait().await;
@@ -397,7 +454,7 @@ impl CodexBackend {
         };
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
-        let conn = Conn { child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default() };
+        let conn = Conn { telemetry, current_model, child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default() };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {

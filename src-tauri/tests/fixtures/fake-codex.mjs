@@ -23,6 +23,9 @@ function completeTurn(status, error = null) {
   current = null;
 }
 
+// Context usage: `last` is the latest request, `total` is the thread's running sum (not the context).
+const usage = (th, turnId, last, window) => out({ method: "thread/tokenUsage/updated", params: { threadId: th, turnId, tokenUsage: { total: { totalTokens: 90000, inputTokens: 80000, outputTokens: 10000 }, last: { totalTokens: last, inputTokens: last, outputTokens: 0 }, modelContextWindow: window } } });
+
 async function runTurn(id) {
   out({ method: "turn/started", params: { threadId: thread, turn: { id, status: "inProgress" } } });
   if (env.FAKE_HANG_TURN === "1") return;
@@ -37,6 +40,10 @@ async function runTurn(id) {
   out({ method: "item/completed", params: { threadId: thread, turnId: id, item: { type: "commandExecution", id: "c1", command: "ls", cwd: "/tmp", status: "failed", aggregatedOutput: "a\nb", exitCode: 2, commandActions: [] } } });
   out({ method: "item/started", params: { threadId: thread, turnId: id, item: { type: "fileChange", id: "f1", changes: [{ path: "/tmp/notes.md", kind: { type: "update" } }], status: "inProgress" } } });
   out({ method: "item/completed", params: { threadId: thread, turnId: id, item: { type: "fileChange", id: "f1", changes: [{ path: "/tmp/notes.md", kind: { type: "update" } }, { path: "/tmp/b.md", kind: { type: "add" } }], status: "completed" } } });
+  if (env.FAKE_COMPACT === "1") out({ method: "item/completed", params: { threadId: thread, turnId: id, item: { type: "contextCompaction", id: "cc1" } } });
+  if (env.FAKE_REROUTE === "1") out({ method: "model/rerouted", params: { threadId: thread, turnId: id, fromModel: "gpt-fake", toModel: "gpt-rerouted", reason: "highRiskCyberActivity" } });
+  if (env.FAKE_USAGE_OTHER === "1") usage("th-other", id, 111, 222);
+  if (env.FAKE_USAGE === "1") usage(thread, id, 4200, env.FAKE_USAGE_NULL === "1" ? null : 258400);
   if (env.FAKE_PERMISSIONS === "1") {
     const r = await new Promise((res) => {
       pendingServer.set("srv-p", res);
@@ -71,12 +78,16 @@ rl.on("line", (line) => {
     case "thread/start":
       log("thread:" + JSON.stringify(m.params));
       out({ id: m.id, result: { thread: { id: "th-1", model: "gpt-fake", reasoningEffort: "medium" } } });
+      // Between turns: the server reports the usage the thread starts with.
+      if (env.FAKE_USAGE_IDLE === "1") usage("th-1", "tu-0", 1500, 258400);
       if (env.FAKE_STOP_READING === "1") { log("stopped-reading"); rl.pause(); process.stdin.pause(); setInterval(() => {}, 1000); }
       return;
     case "thread/resume":
       log("resume:" + JSON.stringify(m.params));
       if (env.FAKE_RESUME_FAIL === "1") return out({ id: m.id, error: { code: -32600, message: "no rollout found for thread id" } });
       thread = m.params.threadId;
+      // The history is replayed before the answer: usage notifications come first.
+      if (env.FAKE_USAGE_ON_RESUME === "1") usage(thread, "tu-0", 7000, 258400);
       return out({ id: m.id, result: { thread: { id: thread, model: "gpt-fake", reasoningEffort: "medium" } } });
     case "turn/start": {
       if (env.FAKE_TURN_START_ERR === "1") return out({ id: m.id, error: { code: -32600, message: "refused" } });

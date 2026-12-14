@@ -1075,3 +1075,51 @@ async fn a_deleted_chat_leaves_no_lost_session_marker() {
     assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Notice { code, .. } if code == "context_lost")), "{evs:?}");
     m.shutdown_all().await;
 }
+
+// ---- plan 4: context numbers
+
+use edgemate_lib::agent::telemetry::{ContextSample, Telemetry};
+
+fn used(n: u64) -> Telemetry {
+    Telemetry::Context(ContextSample { used: n, window: Some(1048576), compact_threshold: None, model: None })
+}
+
+async fn next_tel(rx: &mut mpsc::UnboundedReceiver<Telemetry>) -> Telemetry {
+    tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("no telemetry").expect("channel closed")
+}
+
+async fn open(envs: &[(&str, String)], resume: Option<&str>) -> (AcpBackend, mpsc::UnboundedReceiver<Telemetry>) {
+    let (_c, rx) = oneshot::channel();
+    std::mem::forget(_c);
+    let (ttx, trx) = mpsc::unbounded_channel();
+    let b = AcpBackend::spawn_with(cmd(envs), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx, resume.map(String::from), ttx).await.expect("spawn");
+    (b, trx)
+}
+
+#[tokio::test]
+async fn usage_update_after_session_new_is_reported() {
+    let (b, mut t) = open(&[("FAKE_USAGE", "1".into())], None).await;
+    assert_eq!(next_tel(&mut t).await, used(0));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn usage_between_turns_is_reported() {
+    let (b, mut t) = open(&[("FAKE_USAGE", "1".into())], None).await;
+    assert_eq!(next_tel(&mut t).await, used(0));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { .. })));
+    // It arrives after the turn ended, when no turn listens.
+    assert_eq!(next_tel(&mut t).await, used(5000));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn load_replay_keeps_only_last_usage() {
+    let (b, mut t) = open(&[("FAKE_USAGE_REPLAY", "1".into())], Some("s-old")).await;
+    assert_eq!(next_tel(&mut t).await, used(300));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(t.try_recv().ok(), None, "the replay's earlier readings are not sent");
+    b.shutdown().await;
+}
