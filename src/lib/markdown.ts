@@ -18,12 +18,20 @@ const ALLOWED_TAGS = ["p", "br", "strong", "b", "em", "i", "del", "code", "pre",
  * attributes; links limited to http(s)/mailto. Copy buttons are added by the UI as real DOM nodes. */
 export function renderMarkdown(src: string): string {
   const raw = marked.parse(src, { async: false }) as string;
-  return DOMPurify.sanitize(raw, {
+  const frag = DOMPurify.sanitize(raw, {
     ALLOWED_TAGS,
     ALLOWED_ATTR: ["href", "title"],
     ALLOW_DATA_ATTR: false,
     ALLOWED_URI_REGEXP: /^(?:https?:|mailto:)/i,
-  });
+    RETURN_DOM_FRAGMENT: true,
+  }) as DocumentFragment;
+  // A link must never wrap a code block: its Copy button would sit inside the link.
+  for (const a of Array.from(frag.querySelectorAll("a"))) {
+    if (a.querySelector("pre")) a.replaceWith(...Array.from(a.childNodes));
+  }
+  const box = document.createElement("div");
+  box.append(frag);
+  return box.innerHTML;
 }
 
 /** Queue items and hand them to `apply` together, at most once per animation frame. */

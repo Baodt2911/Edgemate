@@ -9,13 +9,13 @@ use tauri::{AppHandle, Emitter, Manager, State};
 pub struct Agents(pub Arc<SessionManager>);
 
 #[tauri::command]
-pub fn send_prompt(app: AppHandle, agents: State<Agents>, state: State<AppState>, conv_id: String, agent: AgentKind, text: String, cwd: Option<String>) {
+pub fn send_prompt(app: AppHandle, agents: State<Agents>, state: State<AppState>, conv_id: String, agent: AgentKind, text: String, cwd: Option<String>) -> Result<(), String> {
     let cwd = cwd.map(PathBuf::from).unwrap_or_else(|| state.config.lock().unwrap().default_cwd.clone());
     let mgr = agents.0.clone();
     // Reserve the turn before returning so Stop can always reach it.
+    // A rejected send is answered to its caller only; the running turn is untouched.
     if mgr.reserve(&conv_id).is_err() {
-        let _ = app.emit("agent-event", crate::agent::error_event(&conv_id, agent, crate::agent::ErrorCode::Busy));
-        return;
+        return Err("busy".into());
     }
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -30,6 +30,7 @@ pub fn send_prompt(app: AppHandle, agents: State<Agents>, state: State<AppState>
         mgr.run_reserved(&conv_id, agent, cwd, text, tx).await;
         let _ = forward.await;
     });
+    Ok(())
 }
 
 #[tauri::command]

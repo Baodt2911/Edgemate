@@ -63,6 +63,14 @@ struct Shared {
     cancelling: AtomicBool,
     /// Set when the transport closed or the connection is being torn down.
     dead: AtomicBool,
+    /// The current turn's Stop flag, set synchronously by the manager's Stop.
+    turn_flag: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl Shared {
+    fn stopping(&self) -> bool {
+        self.cancelling.load(SeqCst) || self.turn_flag.lock().unwrap().as_ref().is_some_and(|f| f.load(SeqCst))
+    }
 }
 
 pub struct AcpBackend {
@@ -155,7 +163,7 @@ impl AcpBackend {
                     .on_receive_request(
                         async move |req: RequestPermissionRequest, responder, _c| {
                             // Fully automatic while a turn is active; never approve after Stop.
-                            let id = if s_perm.cancelling.load(SeqCst) {
+                            let id = if s_perm.stopping() {
                                 None
                             } else {
                                 [PermissionOptionKind::AllowAlways, PermissionOptionKind::AllowOnce]
@@ -208,6 +216,7 @@ impl AcpBackend {
                                     continue;
                                 }
                                 shared.cancelling.store(false, SeqCst);
+                                *shared.turn_flag.lock().unwrap() = Some(turn_cancelled.clone());
                                 *shared.sink.lock().unwrap() = Some(events.clone());
                                 let fut = conn.send_request(PromptRequest::new(sid.clone(), vec![ContentBlock::Text(TextContent::new(text))])).block_task();
                                 tokio::pin!(fut);
@@ -259,15 +268,19 @@ impl AcpBackend {
                                     }
                                     Some(Ok(resp)) => AgentEvent::TurnEnd { conv_id: cid.clone(), stop_reason: snake(resp.stop_reason) },
                                     Some(Err(e)) => {
-                                        // Transport loss vs. a request error answered by the agent.
-                                        for _ in 0..10 {
-                                            if shared.dead.load(SeqCst) {
-                                                break;
-                                            }
-                                            tokio::time::sleep(Duration::from_millis(20)).await;
-                                        }
-                                        if shared.dead.load(SeqCst) {
+                                        if agent_client_protocol::is_connection_terminated(&e) || agent_client_protocol::is_incoming_transport_closed(&e) {
+                                            // Transport loss: the agent is gone.
+                                            shared.dead.store(true, SeqCst);
                                             let _ = events.send(AgentEvent::Error { conv_id: cid.clone(), code: ErrorCode::Crashed, hint: None });
+                                            let _ = done.send(());
+                                            return Ok(());
+                                        }
+                                        // An explicit reply from the agent: keep its meaning even if it exits right after.
+                                        let session_gone = e.code == agent_client_protocol::ErrorCode::RESOURCE_NOT_FOUND
+                                            && e.data.as_ref().and_then(|d| d.get("sessionId")).and_then(|v| v.as_str()) == Some(&*sid.0);
+                                        if session_gone {
+                                            shared.dead.store(true, SeqCst);
+                                            let _ = events.send(AgentEvent::Error { conv_id: cid.clone(), code: ErrorCode::SessionLost, hint: None });
                                             let _ = done.send(());
                                             return Ok(());
                                         }
@@ -278,6 +291,7 @@ impl AcpBackend {
                                         }
                                     }
                                 };
+                                *shared.turn_flag.lock().unwrap() = None;
                                 let _ = events.send(ev);
                                 let _ = done.send(());
                             }

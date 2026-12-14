@@ -34,3 +34,10 @@ test("frame batcher applies all queued items once per frame", async () => {
   expect(calls[0].length).toBe(1000);
   expect(calls[0][999]).toBe(999);
 });
+
+test("code blocks are never inside a link", () => {
+  const h = renderMarkdown('<blockquote><a href="https://example.com"><pre>sample</pre></a></blockquote>');
+  const doc = new DOMParser().parseFromString(h, "text/html");
+  expect(doc.querySelector("a pre")).toBeNull();
+  expect(doc.querySelector("pre")?.textContent).toBe("sample");
+});

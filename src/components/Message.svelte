@@ -32,7 +32,11 @@
         btn.type = "button";
         btn.className = "copy";
         btn.textContent = t("copy", lang);
-        btn.addEventListener("click", () => copy(btn, pre.textContent ?? ""));
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          copy(btn, pre.textContent ?? "");
+        });
         pre.replaceWith(wrap);
         wrap.append(btn, pre);
       }

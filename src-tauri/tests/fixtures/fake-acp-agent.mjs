@@ -12,6 +12,7 @@ let pendingPrompt = null;
 log("pid:" + process.pid);
 
 if (env.FAKE_IGNORE_EOF === "1") setInterval(() => {}, 1000);
+if (env.FAKE_IGNORE_TERM === "1") process.on("SIGTERM", () => log("ignored SIGTERM"));
 
 const rl = createInterface({ input: process.stdin });
 rl.on("line", (line) => {
@@ -32,10 +33,17 @@ rl.on("line", (line) => {
   }
   if (m.method === "session/prompt") {
     pendingPrompt = m.id;
+    log("prompt");
+    if (env.FAKE_SESSION_GONE_ONCE && !existsSync(env.FAKE_SESSION_GONE_ONCE)) {
+      writeFileSync(env.FAKE_SESSION_GONE_ONCE, "x");
+      return send({ id: m.id, error: { code: -32002, message: "Session not found", data: { sessionId: "s1" } } });
+    }
     if (env.FAKE_HANG_PROMPT === "1" || env.FAKE_PERM_AFTER_CANCEL === "1") return;
     if (env.FAKE_AUTH_ERR === "1") {
       process.stderr.write("token=SECRET-STDERR-123\n");
-      return send({ id: m.id, error: { code: -32000, message: "Session expired", data: { token: "SECRET-DATA-456" } } });
+      send({ id: m.id, error: { code: -32000, message: "Session expired", data: { token: "SECRET-DATA-456" } } });
+      if (env.FAKE_EXIT_AFTER_REPLY === "1") setTimeout(() => process.exit(0), 50);
+      return;
     }
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello " } });
     const crashOnce = env.FAKE_CRASH_ONCE && !existsSync(env.FAKE_CRASH_ONCE);

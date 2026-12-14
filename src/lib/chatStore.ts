@@ -1,6 +1,6 @@
 import type { ToolKind } from "./activity";
 
-export type ErrorCode = "not_found" | "auth_required" | "start_timeout" | "start_failed" | "crashed" | "request_failed" | "busy";
+export type ErrorCode = "not_found" | "auth_required" | "start_timeout" | "start_failed" | "crashed" | "request_failed" | "session_lost" | "busy";
 
 export type AgentEvent =
   | { type: "text_delta"; conv_id: string; text: string }
@@ -44,6 +44,14 @@ export function userMessage(s: ChatState, text: string): ChatState {
     error: undefined,
     messages: [...s.messages, { role: "user", text, tools: [] }, { role: "assistant", text: "", tools: [] }],
   };
+}
+
+/** Undo `userMessage` when the send was rejected before reaching the agent. */
+export function revertLastTurn(s: ChatState): ChatState {
+  const msgs = s.messages.slice();
+  if (msgs.at(-1)?.role === "assistant" && msgs.at(-1)?.text === "") msgs.pop();
+  if (msgs.at(-1)?.role === "user") msgs.pop();
+  return { ...s, messages: msgs, running: false };
 }
 
 function patchLast(s: ChatState, f: (m: Msg) => Msg): Msg[] {

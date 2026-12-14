@@ -144,9 +144,11 @@ pub fn on_second_instance(app: &AppHandle, args: &[String]) {
 /// The dock may only show its own UI: dev server, Tauri's local origins. Everything else
 /// (a link that slipped through, a form) is blocked; links open in the system browser instead.
 pub fn navigation_allowed(url: &str) -> bool {
-    ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1420", "http://127.0.0.1:1420"]
-        .iter()
-        .any(|p| url == *p || url.starts_with(&format!("{p}/")))
+    let mut allowed = vec!["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"];
+    if cfg!(debug_assertions) {
+        allowed.extend(["http://localhost:1420", "http://127.0.0.1:1420"]); // dev server only
+    }
+    allowed.iter().any(|p| url == *p || url.starts_with(&format!("{p}/")))
 }
 
 pub fn nav_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {

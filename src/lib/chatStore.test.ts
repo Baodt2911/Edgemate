@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { applyEvent, canChangeFolder, canStartNewChat, createChat, userMessage } from "./chatStore";
+import { applyEvent, canChangeFolder, canStartNewChat, createChat, revertLastTurn, userMessage } from "./chatStore";
 import { summarizeActivity } from "./activity";
 
 const d = (text: string) => ({ type: "text_delta", conv_id: "c1", text }) as const;
@@ -57,4 +57,13 @@ test("new chat is blocked while a turn runs", () => {
   const s = userMessage(createChat("c1"), "hi");
   expect(canStartNewChat(s)).toBe(false);
   expect(canStartNewChat(applyEvent(s, { type: "turn_end", conv_id: "c1", stop_reason: "end_turn" }))).toBe(true);
+});
+
+test("a rejected send is taken back without touching earlier turns", () => {
+  let s = userMessage(createChat("c1"), "first");
+  s = applyEvent(s, { type: "turn_end", conv_id: "c1", stop_reason: "end_turn" });
+  const before = s;
+  s = revertLastTurn(userMessage(s, "second"));
+  expect(s.messages).toEqual(before.messages);
+  expect(s.running).toBe(false);
 });

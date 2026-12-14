@@ -46,6 +46,7 @@ pub struct SessionManager {
     /// Conversations whose agent session was lost; the next message gets a context_lost notice.
     reset: std::sync::Mutex<HashSet<String>>,
     closing: AtomicBool,
+    /// Turns in flight plus backends being shut down; Quit waits for both to reach zero.
     active: AtomicUsize,
     idle: Notify,
 }
@@ -89,6 +90,15 @@ impl SessionManager {
         self
     }
 
+    /// Shut a backend down, counted as active work so Quit waits for the process to be gone.
+    async fn retire(&self, b: Arc<dyn AgentBackend>) {
+        self.active.fetch_add(1, SeqCst);
+        b.shutdown().await;
+        if self.active.fetch_sub(1, SeqCst) == 1 {
+            self.idle.notify_waiters();
+        }
+    }
+
     /// Reserve the conversation's turn slot (sync, before the command returns).
     pub fn reserve(&self, conv_id: &str) -> Result<(), Busy> {
         let mut t = self.turns.lock().unwrap();
@@ -116,10 +126,40 @@ impl SessionManager {
         let _ = tx.send(AgentEvent::TurnEnd { conv_id: conv_id.into(), stop_reason: "cancelled".into() });
     }
 
-    /// Run a turn whose slot was reserved with `reserve`.
+    /// Run a turn whose slot was reserved with `reserve`. The turn's terminal event (TurnEnd or
+    /// Error) is sent only after the slot is free, so a follow-up sent on it is accepted.
     pub async fn run_reserved(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, text: String, tx: EventTx) {
         self.active.fetch_add(1, SeqCst);
-        let _guard = ActiveGuard(self, conv_id.to_string());
+        let held = Arc::new(std::sync::Mutex::new(None::<AgentEvent>));
+        {
+            let _guard = ActiveGuard(self, conv_id.to_string());
+            let (hold_tx, fwd) = Self::holding(tx.clone(), held.clone());
+            self.run_inner(conv_id, agent, cwd, text, hold_tx).await;
+            let _ = fwd.await; // every event of the turn has been forwarded or held
+        }
+        if let Some(ev) = held.lock().unwrap().take() {
+            let _ = tx.send(ev);
+        }
+    }
+
+    /// A sender that forwards events but keeps the last terminal one for later.
+    fn holding(tx: EventTx, held: Arc<std::sync::Mutex<Option<AgentEvent>>>) -> (EventTx, tokio::task::JoinHandle<()>) {
+        let (h_tx, mut h_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
+        let (fwd_tx, held2) = (tx, held);
+        let fwd = tokio::spawn(async move {
+            while let Some(ev) = h_rx.recv().await {
+                match ev {
+                    AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. } => *held2.lock().unwrap() = Some(ev),
+                    other => {
+                        let _ = fwd_tx.send(other);
+                    }
+                }
+            }
+        });
+        (h_tx, fwd)
+    }
+
+    async fn run_inner(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, text: String, tx: EventTx) {
         if self.closing.load(SeqCst) || self.cancelled(conv_id) {
             return Self::end_cancelled(conv_id, &tx);
         }
@@ -130,7 +170,7 @@ impl SessionManager {
             Some(b) if b.is_alive() => Some(b),
             Some(b) => {
                 self.sessions.lock().await.remove(conv_id);
-                b.shutdown().await;
+                self.retire(b).await;
                 self.reset.lock().unwrap().insert(conv_id.to_string());
                 None
             }
@@ -153,7 +193,7 @@ impl SessionManager {
                     Ok(b) => {
                         let b: Arc<dyn AgentBackend> = Arc::new(b);
                         if self.closing.load(SeqCst) || self.cancelled(conv_id) {
-                            b.shutdown().await;
+                            self.retire(b).await;
                             return Self::end_cancelled(conv_id, &tx);
                         }
                         self.sessions.lock().await.insert(conv_id.to_string(), Entry { backend: b.clone(), last_used: Instant::now() });
@@ -199,7 +239,7 @@ impl SessionManager {
         }
         if !backend.is_alive() {
             self.sessions.lock().await.remove(conv_id);
-            backend.shutdown().await;
+            self.retire(backend).await;
             self.reset.lock().unwrap().insert(conv_id.to_string());
         }
     }
@@ -227,15 +267,17 @@ impl SessionManager {
 
     /// Stop agents with no turn whose last turn ended more than `idle` ago.
     pub async fn reap_idle(&self, idle: Duration) {
-        let busy: HashSet<String> = self.turns.lock().unwrap().keys().cloned().collect();
         let stale: Vec<Arc<dyn AgentBackend>> = {
+            // Hold the sessions lock while checking turns: a send reserves before it looks up its
+            // session, so a reserved conversation is never taken from under its new turn.
             let mut s = self.sessions.lock().await;
+            let busy: HashSet<String> = self.turns.lock().unwrap().keys().cloned().collect();
             let ids: Vec<String> = s.iter().filter(|(k, e)| !busy.contains(*k) && e.last_used.elapsed() >= idle).map(|(k, _)| k.clone()).collect();
             let mut reset = self.reset.lock().unwrap();
             ids.into_iter().filter_map(|k| s.remove(&k).map(|e| { reset.insert(k); e.backend })).collect()
         };
         for b in stale {
-            b.shutdown().await;
+            self.retire(b).await;
         }
     }
 
@@ -246,18 +288,19 @@ impl SessionManager {
         for id in ids {
             self.cancel(&id).await;
         }
-        let deadline = tokio::time::Instant::now() + self.opts.cancel_grace + Duration::from_secs(2);
-        while self.active.load(SeqCst) > 0 {
+        // Turns end within the cancel grace; each backend shutdown takes at most ~3 s and then
+        // aborts its connection, which kills the process. Wait for all of it.
+        let deadline = tokio::time::Instant::now() + self.opts.cancel_grace + Duration::from_secs(8);
+        loop {
             let notified = self.idle.notified();
-            if self.active.load(SeqCst) == 0 {
-                break;
-            }
-            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+            if self.active.load(SeqCst) == 0 || tokio::time::timeout_at(deadline, notified).await.is_err() {
                 break;
             }
         }
         let all: Vec<_> = self.sessions.lock().await.drain().map(|(_, e)| e.backend).collect();
-        futures_join(all.iter().map(|b| b.shutdown())).await;
+        for b in all {
+            self.retire(b).await;
+        }
     }
 
     pub async fn live(&self) -> usize {
@@ -265,12 +308,6 @@ impl SessionManager {
     }
 }
 
-async fn futures_join<F: std::future::Future<Output = ()>>(fs: impl Iterator<Item = F>) {
-    let handles: Vec<_> = fs.collect();
-    for f in handles {
-        f.await;
-    }
-}
 
 #[cfg(test)]
 mod tests {

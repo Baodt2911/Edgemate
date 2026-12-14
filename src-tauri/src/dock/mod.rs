@@ -91,6 +91,7 @@ pub fn show(app: &AppHandle, win: &WebviewWindow) -> Option<Rect> {
 /// Release the reserved edge before hiding. Call on the main thread.
 pub fn hide(_app: &AppHandle, win: &WebviewWindow) {
     FOCUS.next();
+    *CURRENT.lock().unwrap() = None;
     #[cfg(target_os = "linux")]
     if let Some(id) = x11::xid(win) {
         let _ = x11::set_strut(id, [0; 12]);

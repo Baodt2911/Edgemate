@@ -36,9 +36,14 @@ pub fn workarea() -> Option<Rect> {
         .and_then(|c| c.reply().ok())
         .and_then(|r| r.value32().and_then(|mut v| v.next()));
     let wa_atom = atom(&conn, "_NET_WORKAREA")?;
-    let reply = conn.get_property(false, root, wa_atom, AtomEnum::CARDINAL, 0, 4 * 64).ok()?.reply().ok()?;
-    let v: Vec<u32> = reply.value32()?.collect();
-    super::geometry::workarea_for(&v, current)
+    // Read the current desktop's four values at their offset; fall back to desktop 0.
+    let read = |desk: u32| -> Option<Vec<u32>> {
+        let r = conn.get_property(false, root, wa_atom, AtomEnum::CARDINAL, desk * 4, 4).ok()?.reply().ok()?;
+        let v: Vec<u32> = r.value32()?.collect();
+        (v.len() == 4).then_some(v)
+    };
+    let v = current.and_then(read).or_else(|| read(0))?;
+    super::geometry::workarea_for(&v, Some(0))
 }
 
 /// Set (or clear, with zeros) the strut on a window.

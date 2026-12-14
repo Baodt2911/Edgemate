@@ -93,6 +93,19 @@ pub fn glass_source(monitor: Rect, root: (u32, u32), mode: FitMode, dock: Rect) 
     }
 }
 
+/// True when the current work area ends at or before the dock's left edge.
+fn strut_honoured(p: &crate::dock::Placement) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::dock::x11::workarea().is_some_and(|wa| wa.x + wa.w as i32 <= p.rect.x + 1)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = p;
+        false
+    }
+}
+
 fn gsettings(schema: &str, key: &str) -> Option<String> {
     let out = std::process::Command::new("gsettings").args(["get", schema, key]).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -139,8 +152,9 @@ pub async fn glass_background(app: tauri::AppHandle) -> Option<String> {
     use base64::Engine;
     use tauri::Manager;
     let p = (*crate::dock::CURRENT.lock().ok()?)?;
-    if !p.reserved {
-        return None; // other windows may be behind the dock: solid glass
+    // Only when the WM honours the strut is nothing but wallpaper behind the dock.
+    if !p.reserved || !strut_honoured(&p) {
+        return None;
     }
     let dir = app.path().app_cache_dir().ok()?;
     tauri::async_runtime::spawn_blocking(move || {

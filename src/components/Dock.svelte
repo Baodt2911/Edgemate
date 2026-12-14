@@ -4,7 +4,7 @@
   import Composer from "./Composer.svelte";
   import { detectLanguage, t, type Lang, type MsgKey } from "$lib/i18n";
   import { summarizeActivity } from "$lib/activity";
-  import { applyEvent, canChangeFolder, canStartNewChat, createChat, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
+  import { applyEvent, canChangeFolder, canStartNewChat, createChat, revertLastTurn, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
   import { createFrameBatcher } from "$lib/markdown";
   import * as api from "$lib/api";
 
@@ -68,7 +68,16 @@
   function send(text: string) {
     chat = userMessage(chat, text);
     const convId = chat.convId;
-    api.sendPrompt(convId, "agy", text, folder).catch(() => enqueue({ type: "error", conv_id: convId, code: "start_failed" }));
+    api.sendPrompt(convId, "agy", text, folder).catch((err) => {
+      if (chat.convId !== convId) return;
+      if (String(err).includes("busy")) {
+        chat = revertLastTurn(chat);
+        composer?.setText(text);
+        showToast(t("err_busy", lang), 3000);
+      } else {
+        enqueue({ type: "error", conv_id: convId, code: "start_failed" });
+      }
+    });
   }
   function stop() { api.cancelPrompt(chat.convId); }
   async function chooseFolder() {

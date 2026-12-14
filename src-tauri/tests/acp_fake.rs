@@ -53,6 +53,16 @@ async fn pid_from(log: &Path) -> u32 {
     panic!("no pid logged");
 }
 
+async fn wait_for(log: &Path, marker: &str) {
+    for _ in 0..100 {
+        if std::fs::read_to_string(log).unwrap_or_default().lines().any(|l| l == marker) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("marker {marker} not logged");
+}
+
 fn tmp() -> tempfile::NamedTempFile {
     tempfile::NamedTempFile::new().unwrap()
 }
@@ -87,7 +97,8 @@ async fn missing_binary_is_not_found() {
 
 #[tokio::test]
 async fn crash_then_send_again_warns_and_answers() {
-    let marker = tempfile::tempdir().unwrap().keep().join("crashed");
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("crashed");
     let m = SessionManager::new(factory(vec![("FAKE_CRASH_ONCE", marker.display().to_string())]));
     let (tx, mut rx) = mpsc::unbounded_channel();
     m.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx.clone()).await;
@@ -162,7 +173,7 @@ async fn stop_on_a_hung_prompt_kills_the_agent_and_ends_the_turn() {
     let m2 = m.clone();
     let h = tokio::spawn(async move { m2.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await });
     let pid = pid_from(log.path()).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    wait_for(log.path(), "prompt").await;
     m.cancel("c1").await;
     tokio::time::timeout(Duration::from_secs(5), h).await.expect("turn must end after stop").unwrap();
     assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
@@ -177,8 +188,7 @@ async fn permission_after_stop_is_refused() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let m2 = m.clone();
     let h = tokio::spawn(async move { m2.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await });
-    pid_from(log.path()).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    wait_for(log.path(), "prompt").await;
     m.cancel("c1").await;
     tokio::time::timeout(Duration::from_secs(5), h).await.expect("turn must end").unwrap();
     let l = std::fs::read_to_string(log.path()).unwrap();
@@ -222,7 +232,7 @@ async fn quit_during_a_hung_prompt_returns_only_after_the_agent_is_gone() {
     let m2 = m.clone();
     let _h = tokio::spawn(async move { m2.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await });
     let pid = pid_from(log.path()).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    wait_for(log.path(), "prompt").await;
     m.shutdown_all().await;
     assert!(!alive(pid), "agent {pid} alive when shutdown_all returned");
 }
@@ -234,4 +244,77 @@ async fn sends_after_quit_are_refused() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     m.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await;
     assert!(matches!(drain(&mut rx).as_slice(), [AgentEvent::TurnEnd { stop_reason, .. }] if stop_reason == "cancelled"));
+}
+
+#[tokio::test]
+async fn quit_when_the_agent_ignores_eof_and_sigterm_returns_only_after_it_is_gone() {
+    let log = tmp();
+    let m = Arc::new(
+        SessionManager::new(factory(vec![
+            ("FAKE_HANG_PROMPT", "1".into()), ("FAKE_IGNORE_EOF", "1".into()), ("FAKE_IGNORE_TERM", "1".into()),
+            ("FAKE_LOG", log.path().display().to_string()),
+        ]))
+        .with_cancel_grace(Duration::from_millis(300)),
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let m2 = m.clone();
+    let _h = tokio::spawn(async move { m2.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await });
+    let pid = pid_from(log.path()).await;
+    wait_for(log.path(), "prompt").await;
+    m.shutdown_all().await;
+    assert!(!alive(pid), "agent {pid} alive when shutdown_all returned");
+}
+
+#[tokio::test]
+async fn a_follow_up_sent_on_turn_end_is_accepted() {
+    let log = tmp();
+    let m = Arc::new(
+        SessionManager::new(factory(vec![("FAKE_HANG_PROMPT", "1".into()), ("FAKE_IGNORE_EOF", "1".into()), ("FAKE_LOG", log.path().display().to_string())]))
+            .with_cancel_grace(Duration::from_millis(300)),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let m2 = m.clone();
+    let h = tokio::spawn(async move { m2.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await });
+    wait_for(log.path(), "prompt").await;
+    m.cancel("c1").await;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("turn end").expect("event") {
+            AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. } => break,
+            _ => {}
+        }
+    }
+    assert!(m.reserve("c1").is_ok(), "slot must be free when the terminal event arrives");
+    h.await.unwrap();
+}
+
+#[tokio::test]
+async fn reaper_keeps_a_session_whose_turn_is_reserved() {
+    let m = SessionManager::new(factory(vec![]));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    m.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await;
+    m.reserve("c1").unwrap();
+    m.reap_idle(Duration::from_secs(0)).await;
+    assert_eq!(m.live().await, 1);
+}
+
+#[tokio::test]
+async fn expired_session_on_a_live_cli_restarts_with_a_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = SessionManager::new(factory(vec![("FAKE_SESSION_GONE_ONCE", dir.path().join("gone").display().to_string())]));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    m.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx.clone()).await;
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::Error { code: ErrorCode::SessionLost, .. })));
+    m.send("c1", AgentKind::Agy, std::env::temp_dir(), "again".into(), tx).await;
+    let evs = drain(&mut rx);
+    assert!(matches!(evs.first(), Some(AgentEvent::Notice { code, .. }) if code == "context_lost"), "{evs:?}");
+    assert!(matches!(evs.last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "end_turn"), "{evs:?}");
+}
+
+#[tokio::test]
+async fn auth_reply_followed_by_exit_keeps_the_login_hint() {
+    let m = SessionManager::new(factory(vec![("FAKE_AUTH_ERR", "1".into()), ("FAKE_EXIT_AFTER_REPLY", "1".into())]));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    m.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await;
+    let evs = drain(&mut rx);
+    assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::AuthRequired, hint: Some(_), .. })), "{evs:?}");
 }

@@ -10,6 +10,7 @@
   let ta: HTMLTextAreaElement;
 
   export function focus() { ta?.focus(); }
+  export function setText(v: string) { text = v; ta?.focus(); }
 
   function submit() {
     const v = text.trim();
