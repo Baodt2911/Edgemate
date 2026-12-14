@@ -111,3 +111,35 @@ async fn invalid_utf8_line_is_skipped() {
     assert_eq!(next(&mut rx).await, Some(json!({"echo": {"c": 3}})));
     assert_eq!(c.skipped(), 1);
 }
+
+#[tokio::test]
+async fn a_child_that_closes_stdin_is_ended_on_the_next_write() {
+    let (c, mut rx, pid) = start(&[("ECHO_CLOSE_STDIN", "1")]).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let _ = c.send(&json!({"x": 1})).await;
+    let end = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.expect("stream never ended after a failed write");
+    assert_eq!(end, None);
+    for _ in 0..40 {
+        if !running(pid) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("child {pid} survived a failed write");
+}
+
+#[tokio::test]
+async fn stream_ends_after_leader_exit_even_if_a_detached_helper_holds_stdout() {
+    let (_c, mut rx, _) = start(&[("ECHO_DETACHED_HELPER", "1")]).await;
+    let helper = next(&mut rx).await.unwrap()["helper"].as_u64().unwrap() as u32;
+    let end = tokio::time::timeout(Duration::from_secs(4), rx.recv()).await;
+    unsafe { libc::kill(helper as i32, libc::SIGKILL) };
+    assert_eq!(end.expect("stream never ended after the leader exited"), None);
+}
+
+#[tokio::test]
+async fn an_oversized_line_is_skipped() {
+    let (c, mut rx, _) = start(&[("ECHO_HUGE_LINE", "1")]).await;
+    assert_eq!(tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap(), Some(json!({"after": true})));
+    assert_eq!(c.skipped(), 1);
+}

@@ -75,6 +75,7 @@ rl.on("line", (line) => {
           return out({ type: "control_request", request_id: "perm-9", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" } } });
         }
         if (env.FAKE_IGNORE_INTERRUPT === "1") return;
+        if (env.FAKE_INTERRUPT_ACK_ONLY === "1") { log("ack-only"); return ok(m.request_id, { still_queued: [] }); }
         ok(m.request_id, { still_queued: [] });
         if (busy) result({ subtype: "error_during_execution", is_error: true, stop_reason: null });
         return;

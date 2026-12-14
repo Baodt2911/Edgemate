@@ -109,6 +109,14 @@ impl Conn {
 
     fn finish(&mut self, ev: AgentEvent) {
         if let Some(t) = self.turn.take() {
+            // A model/effort change still unanswered: the CLI may apply it later, so what the
+            // session runs on is unknown; the next turn sends the wanted values again.
+            if t.pending_model.is_some() {
+                self.model = None;
+            }
+            if t.pending_effort.is_some() {
+                self.effort = None;
+            }
             t.finish(ev);
         }
     }
@@ -119,6 +127,11 @@ impl Conn {
     }
 
     async fn send_queued(&mut self) -> bool {
+        // Nothing waiting: the message already left (later control replies, e.g. to an interrupt,
+        // must not end the turn — only its result, an exit or the Stop deadline do).
+        if self.turn.as_ref().is_none_or(|t| t.queued.is_none()) {
+            return true;
+        }
         // Stop may have landed while model/effort changes were being answered: never send then.
         if self.turn.as_ref().is_some_and(|t| t.flag.load(SeqCst)) {
             let ev = self.end("cancelled");

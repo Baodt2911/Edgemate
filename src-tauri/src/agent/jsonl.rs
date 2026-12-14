@@ -41,28 +41,54 @@ impl Child {
         let pid = child.id();
 
         // Writer: queued lines, written in order; ends (closing stdin) when the queue is dropped.
+        // A failed write means the child no longer reads us: it is ended, so nothing waits for a
+        // reply to a message that never arrived.
         let (wtx, mut wrx) = mpsc::unbounded_channel::<Vec<u8>>();
         tokio::spawn(async move {
             while let Some(buf) = wrx.recv().await {
                 if stdin.write_all(&buf).await.is_err() || stdin.flush().await.is_err() {
+                    kill_group(pid);
                     break;
                 }
             }
         });
 
-        // Reader: one JSON value per line.
+        // Waiter: when the leader exits, take its whole group down with it.
+        let (etx, erx) = watch::channel(false);
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+            kill_group(pid);
+            let _ = etx.send(true);
+        });
+
+        // Reader: one JSON value per line. After the leader exits, what is already buffered is
+        // still read for a moment, then the stream ends even if a stray process holds stdout.
         let (tx, rx) = mpsc::unbounded_channel();
         let closed = Arc::new(AtomicBool::new(false));
         let skipped = Arc::new(AtomicUsize::new(0));
         let (c2, s2) = (closed.clone(), skipped.clone());
+        let mut exited = erx.clone();
         tokio::spawn(async move {
             let mut r = BufReader::new(stdout);
             let mut buf = Vec::new();
+            let grace = async move {
+                let _ = exited.wait_for(|e| *e).await;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            };
+            tokio::pin!(grace);
             loop {
                 buf.clear();
-                match r.read_until(b'\n', &mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
+                let line = tokio::select! {
+                    l = read_line(&mut r, &mut buf) => l,
+                    _ = &mut grace => break,
+                };
+                match line {
+                    Line::Eof => break,
+                    Line::TooLong => {
+                        s2.fetch_add(1, SeqCst);
+                        continue;
+                    }
+                    Line::Ok => {}
                 }
                 let line = buf.trim_ascii();
                 if line.is_empty() {
@@ -78,14 +104,6 @@ impl Child {
                 }
             }
             c2.store(true, SeqCst);
-        });
-
-        // Waiter: when the leader exits, take its whole group down with it.
-        let (etx, erx) = watch::channel(false);
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-            kill_group(pid);
-            let _ = etx.send(true);
         });
         Ok((Child { out: Mutex::new(Some(wtx)), pid, closed, exited: erx, skipped }, rx))
     }
@@ -137,6 +155,37 @@ impl Drop for Child {
         // After the leader is reaped the waiter already signalled the group; its id may be reused.
         if !self.exited() {
             kill_group(self.pid);
+        }
+    }
+}
+
+/// Longest line kept (a 5 MB image as base64 plus envelope fits); longer ones are skipped.
+const MAX_LINE: usize = 16 * 1024 * 1024;
+
+enum Line {
+    Ok,
+    Eof,
+    TooLong,
+}
+
+/// Read one line into `buf`, never holding more than MAX_LINE bytes of it.
+async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(r: &mut R, buf: &mut Vec<u8>) -> Line {
+    use tokio::io::AsyncReadExt;
+    match (&mut *r).take(MAX_LINE as u64).read_until(b'\n', buf).await {
+        Ok(0) | Err(_) => return Line::Eof,
+        Ok(_) if buf.last() == Some(&b'\n') || buf.len() < MAX_LINE => return Line::Ok,
+        Ok(_) => {}
+    }
+    // Over the limit: drop the rest of this line, a bounded piece at a time.
+    loop {
+        buf.clear();
+        match (&mut *r).take(64 * 1024).read_until(b'\n', buf).await {
+            Ok(0) | Err(_) => return Line::Eof,
+            Ok(_) if buf.last() == Some(&b'\n') => {
+                buf.clear();
+                return Line::TooLong;
+            }
+            Ok(_) => {}
         }
     }
 }

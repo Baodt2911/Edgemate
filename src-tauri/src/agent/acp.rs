@@ -236,7 +236,7 @@ impl AcpBackend {
                                 *shared.turn_flag.lock().unwrap() = Some(turn_cancelled.clone());
                                 // Model and thinking level are session config options; set only on change,
                                 // remembered only once the agent accepted them. Stop wins over a slow reply.
-                                let mut setup_failed = false;
+                                let (mut setup_failed, mut abandoned) = (false, false);
                                 for (config, want, cur) in [("model", &prompt.model, &mut cur_model), ("thought_level", &prompt.effort, &mut cur_effort)] {
                                     if want.is_none() || want == cur || turn_cancelled.load(SeqCst) {
                                         continue;
@@ -253,7 +253,9 @@ impl AcpBackend {
                                             Ok(_) => *cur = want.clone(),
                                             Err(_) => { setup_failed = true; break; }
                                         },
-                                        _ = stopped => break,
+                                        // Stopped with the request unanswered: the agent may still apply it
+                                        // or ask permissions for it, so this session is not reused.
+                                        _ = stopped => { abandoned = true; break; }
                                         // An agent that never answers is retired (the next message starts afresh).
                                         _ = tokio::time::sleep(Duration::from_secs(10)) => { setup_failed = true; shared.dead.store(true, SeqCst); break; }
                                     }
@@ -267,6 +269,10 @@ impl AcpBackend {
                                     };
                                     let _ = events.send(ev);
                                     let _ = done.send(());
+                                    if abandoned {
+                                        shared.dead.store(true, SeqCst);
+                                        return Ok(());
+                                    }
                                     continue;
                                 }
                                 *shared.sink.lock().unwrap() = Some(events.clone());

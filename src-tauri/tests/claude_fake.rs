@@ -327,3 +327,47 @@ async fn permission_after_stop_is_denied() {
     assert!(logged(log.path()).contains("late-permission:deny"), "{}", logged(log.path()));
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn an_interrupt_acknowledgement_is_not_the_end_of_the_turn() {
+    let log = tmp();
+    let b = Arc::new(start(&[("FAKE_HANG_TURN", "1".into()), ("FAKE_INTERRUPT_ACK_ONLY", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick()).await);
+    let pid = pid_from(log.path()).await;
+    let flag = no_stop();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let t = tokio::spawn({
+        let (b, f) = (b.clone(), flag.clone());
+        async move { b.prompt(Prompt::text("hi"), tx, f).await }
+    });
+    wait_for(log.path(), "prompt").await;
+    flag.store(true, SeqCst);
+    let started = std::time::Instant::now();
+    b.cancel(flag).await;
+    t.await.unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(250), "turn ended on the ack after {:?}", started.elapsed());
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
+    assert!(gone_soon(pid), "a CLI that only acknowledged Stop keeps running");
+}
+
+#[tokio::test]
+async fn a_model_change_abandoned_by_stop_is_sent_again() {
+    let log = tmp();
+    let first = Prompt { text: "hi".into(), model: Some("default".into()), ..Default::default() };
+    let b = Arc::new(start_with(&[("FAKE_SLOW_CONTROL", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick(), &first).await);
+    let flag = no_stop();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let p = Prompt { text: "x".into(), model: Some("sonnet".into()), ..Default::default() };
+    let t = tokio::spawn({
+        let (b, f, tx) = (b.clone(), flag.clone(), tx.clone());
+        async move { b.prompt(p, tx, f).await }
+    });
+    wait_for(log.path(), "set_model:sonnet").await;
+    flag.store(true, SeqCst);
+    b.cancel(flag).await;
+    t.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await; // the CLI applied sonnet after all
+    let back = Prompt { text: "y".into(), model: Some("default".into()), ..Default::default() };
+    tokio::time::timeout(Duration::from_secs(5), b.prompt(back, tx, no_stop())).await.expect("turn hung");
+    assert!(logged(log.path()).contains("set_model:default"), "the session's model is unknown after an abandoned change: {}", logged(log.path()));
+    b.shutdown().await;
+}

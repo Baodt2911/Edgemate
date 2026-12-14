@@ -544,7 +544,8 @@ async fn permission_during_setup_after_stop_is_refused() {
     let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
     tokio::time::sleep(Duration::from_millis(900)).await;
     let l = std::fs::read_to_string(log.path()).unwrap();
-    assert!(l.contains("setup-permission:cancelled"), "{l}");
+    // Refused, or never answered because the session was retired — never allowed.
+    assert!(!l.contains("setup-permission:allow"), "{l}");
     assert!(!l.lines().any(|x| x == "prompt"), "{l}");
     b.shutdown().await;
 }
@@ -562,4 +563,28 @@ async fn rejected_config_fails_the_turn_and_is_retried() {
     assert_eq!(l.matches("config:model=m2").count(), 2, "{l}");
     assert!(!l.lines().any(|x| x == "prompt"), "{l}");
     b.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_abandoned_model_change_retires_the_session() {
+    let log = tmp();
+    let b = Arc::new(acp_with(&[("FAKE_SLOW_CONFIG_PERM", "1".into()), ("FAKE_LOG", log.path().display().to_string())], quick_acp()).await);
+    let flag = Arc::new(AtomicBool::new(false));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let p = Prompt { text: "hi".into(), model: Some("m2".into()), ..Default::default() };
+    let t = tokio::spawn({
+        let (b, f, tx) = (b.clone(), flag.clone(), tx.clone());
+        async move { b.prompt(p, tx, f).await }
+    });
+    wait_for(log.path(), "config:model=m2").await;
+    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    b.cancel(flag).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
+    // Next turn right away, before the old setup's permission request arrives.
+    let (tx2, _rx2) = mpsc::unbounded_channel();
+    let _ = tokio::time::timeout(Duration::from_secs(2), b.prompt(Prompt::text("next"), tx2, Arc::new(AtomicBool::new(false)))).await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let l = std::fs::read_to_string(log.path()).unwrap();
+    assert!(!l.contains("setup-permission:allow"), "a stopped setup was approved under the next turn: {l}");
+    assert!(!b.is_alive(), "a session with an abandoned setup must be retired");
 }
