@@ -854,7 +854,7 @@
     {#if chat.messages.length === 0}
       <div class="empty"><img class="agico big" class:inv={meta.invert} src={meta.icon} alt="" /><div>{t("newChatWith", lang, { agent: agentName })}</div>
         {#if signedOut}
-          <div class="signcard"><div>{t("notSignedIn", lang, { agent: agentName })}</div><SignIn {lang} {agent} status={providers.find((p) => p.agent === agent)} tried={loginTried === agent} onlogin={startLogin} oncancel={stopLogin} /></div>
+          <div class="signcard"><div>{t("notSignedIn", lang, { agent: agentName })}</div><SignIn {lang} {agent} status={providers.find((p) => p.agent === agent)} tried={loginTried === agent} onlogin={startLogin} oncancel={stopLogin} oncopy={copyHint} /></div>
         {/if}
       </div>
     {/if}
@@ -871,7 +871,7 @@
         {#if chat.error.code === "quota_exceeded"}
           <div class="erract"><SwitchAgent {lang} {agent} {quotas} {providers} catalogs={folderCatalogs} now={nowSec} running={chat.running} onswitch={useOtherAgent} /></div>
         {:else if chat.error.code === "auth_required"}
-          <div class="erract"><SignIn {lang} {agent} status={providers.find((p) => p.agent === agent)} tried={loginTried === agent} onlogin={startLogin} oncancel={stopLogin} /></div>
+          <div class="erract"><SignIn {lang} {agent} status={providers.find((p) => p.agent === agent)} tried={loginTried === agent} onlogin={startLogin} oncancel={stopLogin} oncopy={copyHint} /></div>
         {/if}
       </div>
     {/if}
@@ -889,7 +889,7 @@
   {#if pickerOpen}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="pickback" onclick={() => (pickerOpen = false)}></div>
-    <Picker {lang} {agent} catalogs={folderCatalogs} {choice} onagent={pickAgent} onmodel={pickModel} oneffort={pickEffort} {providers} tried={loginTried} onlogin={startLogin} oncancel={stopLogin} />
+    <Picker {lang} {agent} catalogs={folderCatalogs} {choice} onagent={pickAgent} onmodel={pickModel} oneffort={pickEffort} {providers} tried={loginTried} onlogin={startLogin} oncancel={stopLogin} oncopy={copyHint} />
   {/if}
   {#if historyOpen}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
