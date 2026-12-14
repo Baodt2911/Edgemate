@@ -1,172 +1,274 @@
 //! One agent backend per conversation; spawned on first message, reaped when idle.
-use super::acp::{AcpBackend, AcpCommand};
-use super::{hint_for_error, spawn_error_event, AgentBackend, AgentEvent};
+//! A conversation has at most one turn at a time; the turn slot is reserved before the
+//! command returns so Stop can always reach it.
+use super::acp::{AcpBackend, AcpCommand, SpawnOpts, StartError};
+use super::{error_event, AgentEvent, ErrorCode, EventTx};
 use crate::config::AgentKind;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{oneshot, Mutex, Notify};
+
+#[async_trait::async_trait]
+pub trait AgentBackend: Send + Sync {
+    /// Run one turn; every outcome is reported as events on `tx`.
+    /// `cancelled` is the turn's Stop flag; a Stop before dispatch ends the turn without running it.
+    async fn prompt(&self, text: String, tx: EventTx, cancelled: Arc<AtomicBool>);
+    async fn cancel(&self);
+    /// Returns once the agent process is gone.
+    async fn shutdown(&self);
+    fn is_alive(&self) -> bool;
+}
+
+pub type CommandFor = Arc<dyn Fn(AgentKind) -> AcpCommand + Send + Sync>;
 
 struct Entry {
     backend: Arc<dyn AgentBackend>,
     last_used: Instant,
-    running: bool,
 }
 
+#[derive(Default)]
+struct Turn {
+    cancelled: Arc<AtomicBool>,
+    start_cancel: Option<oneshot::Sender<()>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Busy;
+
 pub struct SessionManager {
-    command_for: fn(AgentKind) -> AcpCommand,
+    command_for: CommandFor,
+    opts: SpawnOpts,
     sessions: Mutex<HashMap<String, Entry>>,
-    /// Conversations whose agent is still starting; sending () cancels the start.
-    starting: Mutex<HashMap<String, oneshot::Sender<()>>>,
-    /// Conversations whose idle agent was stopped; the next message warns that context was lost.
-    reaped: Mutex<HashSet<String>>,
-    closing: std::sync::atomic::AtomicBool,
-    start_timeout: Duration,
-    cancel_grace: Duration,
+    turns: std::sync::Mutex<HashMap<String, Turn>>,
+    /// Conversations whose agent session was lost; the next message gets a context_lost notice.
+    reset: std::sync::Mutex<HashSet<String>>,
+    closing: AtomicBool,
+    active: AtomicUsize,
+    idle: Notify,
 }
 
 /// Command for each agent in plan 1 (only agy speaks ACP here).
-pub fn default_command(agent: AgentKind) -> AcpCommand {
-    match agent {
-        AgentKind::Agy | AgentKind::Codex | AgentKind::Claude => AcpCommand::agy(),
+pub fn default_command(_agent: AgentKind) -> AcpCommand {
+    AcpCommand::agy()
+}
+
+struct ActiveGuard<'a>(&'a SessionManager, String);
+impl Drop for ActiveGuard<'_> {
+    fn drop(&mut self) {
+        self.0.turns.lock().unwrap().remove(&self.1);
+        if self.0.active.fetch_sub(1, SeqCst) == 1 {
+            self.0.idle.notify_waiters();
+        }
     }
 }
 
 impl SessionManager {
-    pub fn new(command_for: fn(AgentKind) -> AcpCommand) -> Self {
-        Self { command_for, sessions: Mutex::new(HashMap::new()), starting: Mutex::new(HashMap::new()), reaped: Mutex::new(HashSet::new()), closing: std::sync::atomic::AtomicBool::new(false), start_timeout: Duration::from_secs(30), cancel_grace: Duration::from_secs(5) }
+    pub fn new(command_for: impl Fn(AgentKind) -> AcpCommand + Send + Sync + 'static) -> Self {
+        Self {
+            command_for: Arc::new(command_for),
+            opts: SpawnOpts::default(),
+            sessions: Mutex::new(HashMap::new()),
+            turns: std::sync::Mutex::new(HashMap::new()),
+            reset: std::sync::Mutex::new(HashSet::new()),
+            closing: AtomicBool::new(false),
+            active: AtomicUsize::new(0),
+            idle: Notify::new(),
+        }
     }
 
     pub fn with_cancel_grace(mut self, d: Duration) -> Self {
-        self.cancel_grace = d;
+        self.opts.cancel_grace = d;
         self
     }
 
     pub fn with_start_timeout(mut self, d: Duration) -> Self {
-        self.start_timeout = d;
+        self.opts.start_timeout = d;
         self
     }
 
-    /// Send a prompt in a conversation, starting its agent if needed. Never blocks other conversations.
-    pub async fn send(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, text: String, tx: mpsc::UnboundedSender<AgentEvent>) {
-        // Add sign-in hints to auth errors raised during the turn.
-        let (inner_tx, mut inner_rx) = mpsc::unbounded_channel::<AgentEvent>();
+    /// Reserve the conversation's turn slot (sync, before the command returns).
+    pub fn reserve(&self, conv_id: &str) -> Result<(), Busy> {
+        let mut t = self.turns.lock().unwrap();
+        if t.contains_key(conv_id) {
+            return Err(Busy);
+        }
+        t.insert(conv_id.to_string(), Turn::default());
+        Ok(())
+    }
+
+    /// Reserve and run a turn (used by tests and simple callers).
+    pub async fn send(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, text: String, tx: EventTx) {
+        if self.reserve(conv_id).is_err() {
+            let _ = tx.send(error_event(conv_id, agent, ErrorCode::Busy));
+            return;
+        }
+        self.run_reserved(conv_id, agent, cwd, text, tx).await;
+    }
+
+    fn cancelled(&self, conv_id: &str) -> bool {
+        self.turns.lock().unwrap().get(conv_id).is_some_and(|t| t.cancelled.load(SeqCst))
+    }
+
+    fn end_cancelled(conv_id: &str, tx: &EventTx) {
+        let _ = tx.send(AgentEvent::TurnEnd { conv_id: conv_id.into(), stop_reason: "cancelled".into() });
+    }
+
+    /// Run a turn whose slot was reserved with `reserve`.
+    pub async fn run_reserved(&self, conv_id: &str, agent: AgentKind, cwd: PathBuf, text: String, tx: EventTx) {
+        self.active.fetch_add(1, SeqCst);
+        let _guard = ActiveGuard(self, conv_id.to_string());
+        if self.closing.load(SeqCst) || self.cancelled(conv_id) {
+            return Self::end_cancelled(conv_id, &tx);
+        }
+
+        // Reuse a live backend; a dead one is dropped and counts as a lost session.
+        let existing = self.sessions.lock().await.get(conv_id).map(|e| e.backend.clone());
+        let existing = match existing {
+            Some(b) if b.is_alive() => Some(b),
+            Some(b) => {
+                self.sessions.lock().await.remove(conv_id);
+                b.shutdown().await;
+                self.reset.lock().unwrap().insert(conv_id.to_string());
+                None
+            }
+            None => None,
+        };
+        let backend = match existing {
+            Some(b) => b,
+            None => {
+                if self.reset.lock().unwrap().remove(conv_id) {
+                    let _ = tx.send(AgentEvent::Notice { conv_id: conv_id.into(), code: "context_lost".into() });
+                }
+                let (cancel_tx, cancel_rx) = oneshot::channel();
+                if let Some(t) = self.turns.lock().unwrap().get_mut(conv_id) {
+                    t.start_cancel = Some(cancel_tx);
+                }
+                if self.cancelled(conv_id) || self.closing.load(SeqCst) {
+                    return Self::end_cancelled(conv_id, &tx);
+                }
+                match AcpBackend::spawn((self.command_for)(agent), conv_id.to_string(), cwd, self.opts, cancel_rx).await {
+                    Ok(b) => {
+                        let b: Arc<dyn AgentBackend> = Arc::new(b);
+                        if self.closing.load(SeqCst) || self.cancelled(conv_id) {
+                            b.shutdown().await;
+                            return Self::end_cancelled(conv_id, &tx);
+                        }
+                        self.sessions.lock().await.insert(conv_id.to_string(), Entry { backend: b.clone(), last_used: Instant::now() });
+                        b
+                    }
+                    Err(StartError::Cancelled) => return Self::end_cancelled(conv_id, &tx),
+                    Err(StartError::NotFound) => {
+                        let _ = tx.send(error_event(conv_id, agent, ErrorCode::NotFound));
+                        return;
+                    }
+                    Err(StartError::TimedOut) => {
+                        let _ = tx.send(error_event(conv_id, agent, ErrorCode::StartTimeout));
+                        return;
+                    }
+                    Err(StartError::Failed(code)) => {
+                        let _ = tx.send(error_event(conv_id, agent, code));
+                        return;
+                    }
+                }
+            }
+        };
+
+        let turn_flag = match self.turns.lock().unwrap().get(conv_id) {
+            Some(t) => t.cancelled.clone(),
+            None => return Self::end_cancelled(conv_id, &tx),
+        };
+        // Fixed hints for error codes raised during the turn.
+        let (inner_tx, mut inner_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
         let out = tx.clone();
         let fwd = tokio::spawn(async move {
             while let Some(ev) = inner_rx.recv().await {
                 let ev = match ev {
-                    AgentEvent::Error { conv_id, message, hint: None } => {
-                        let hint = hint_for_error(agent, &message).map(String::from);
-                        AgentEvent::Error { conv_id, message, hint }
-                    }
+                    AgentEvent::Error { conv_id, code, hint: None } => error_event(&conv_id, agent, code),
                     other => other,
                 };
                 let _ = out.send(ev);
             }
         });
-
-        if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
-            let _ = tx.send(AgentEvent::TurnEnd { conv_id: conv_id.into(), stop_reason: "cancelled".into() });
-            return;
-        }
-        // Look up and mark running in one critical section so the reaper cannot take it in between.
-        let existing = {
-            let mut s = self.sessions.lock().await;
-            s.get_mut(conv_id).map(|e| {
-                e.running = true;
-                e.last_used = Instant::now();
-                e.backend.clone()
-            })
-        };
-        let backend = match existing {
-            Some(b) => b,
-            None => {
-                if self.reaped.lock().await.remove(conv_id) {
-                    let _ = tx.send(AgentEvent::Notice { conv_id: conv_id.into(), code: "context_lost".into() });
-                }
-                let (cancel_tx, cancel_rx) = oneshot::channel();
-                self.starting.lock().await.insert(conv_id.to_string(), cancel_tx);
-                let started = tokio::select! {
-                    r = tokio::time::timeout(self.start_timeout, AcpBackend::spawn_with_grace((self.command_for)(agent), conv_id.to_string(), cwd, self.cancel_grace)) => Some(r),
-                    _ = cancel_rx => None,
-                };
-                self.starting.lock().await.remove(conv_id);
-                match started {
-                    None => {
-                        let _ = tx.send(AgentEvent::TurnEnd { conv_id: conv_id.into(), stop_reason: "cancelled".into() });
-                        return;
-                    }
-                    Some(Err(_)) => {
-                        let err = anyhow::anyhow!("agent start timed out after {}s", self.start_timeout.as_secs_f32());
-                        let _ = tx.send(spawn_error_event(conv_id, agent, &err));
-                        return;
-                    }
-                    Some(Ok(Err(e))) => {
-                        let _ = tx.send(spawn_error_event(conv_id, agent, &e));
-                        return;
-                    }
-                    Some(Ok(Ok(b))) => {
-                        let b: Arc<dyn AgentBackend> = Arc::new(b);
-                        self.sessions.lock().await.insert(conv_id.to_string(), Entry { backend: b.clone(), last_used: Instant::now(), running: true });
-                        b
-                    }
-                }
-            }
-        };
-        let _ = backend.prompt(text, inner_tx).await;
+        backend.prompt(text, inner_tx, turn_flag).await;
         let _ = fwd.await;
-        self.mark(conv_id, false).await;
-        // A dead agent (crashed CLI) is dropped so the next message starts a fresh one.
-        if !backend.is_alive() {
-            self.sessions.lock().await.remove(conv_id);
-        }
-    }
-
-    async fn mark(&self, conv_id: &str, running: bool) {
         if let Some(e) = self.sessions.lock().await.get_mut(conv_id) {
-            e.running = running;
             e.last_used = Instant::now();
         }
+        if !backend.is_alive() {
+            self.sessions.lock().await.remove(conv_id);
+            backend.shutdown().await;
+            self.reset.lock().unwrap().insert(conv_id.to_string());
+        }
     }
 
+    /// Stop the conversation's current turn (starting or running).
     pub async fn cancel(&self, conv_id: &str) {
-        if let Some(c) = self.starting.lock().await.remove(conv_id) {
+        let start_cancel = {
+            let mut t = self.turns.lock().unwrap();
+            match t.get_mut(conv_id) {
+                Some(turn) => {
+                    turn.cancelled.store(true, SeqCst);
+                    turn.start_cancel.take()
+                }
+                None => return,
+            }
+        };
+        if let Some(c) = start_cancel {
             let _ = c.send(());
-            return;
         }
         let b = self.sessions.lock().await.get(conv_id).map(|e| e.backend.clone());
         if let Some(b) = b {
-            let _ = b.cancel().await;
+            b.cancel().await;
         }
     }
 
-    /// Stop agents that finished their last turn more than `idle` ago.
+    /// Stop agents with no turn whose last turn ended more than `idle` ago.
     pub async fn reap_idle(&self, idle: Duration) {
+        let busy: HashSet<String> = self.turns.lock().unwrap().keys().cloned().collect();
         let stale: Vec<Arc<dyn AgentBackend>> = {
             let mut s = self.sessions.lock().await;
-            let ids: Vec<String> = s.iter().filter(|(_, e)| !e.running && e.last_used.elapsed() >= idle).map(|(k, _)| k.clone()).collect();
-            let mut reaped = self.reaped.lock().await;
-            ids.into_iter().filter_map(|k| s.remove(&k).map(|e| { reaped.insert(k); e.backend })).collect()
+            let ids: Vec<String> = s.iter().filter(|(k, e)| !busy.contains(*k) && e.last_used.elapsed() >= idle).map(|(k, _)| k.clone()).collect();
+            let mut reset = self.reset.lock().unwrap();
+            ids.into_iter().filter_map(|k| s.remove(&k).map(|e| { reset.insert(k); e.backend })).collect()
         };
         for b in stale {
             b.shutdown().await;
         }
     }
 
+    /// Refuse new turns, stop every turn and agent, and return only when all agent processes are gone.
     pub async fn shutdown_all(&self) {
-        self.closing.store(true, std::sync::atomic::Ordering::SeqCst);
-        for (_, c) in self.starting.lock().await.drain() {
-            let _ = c.send(());
+        self.closing.store(true, SeqCst);
+        let ids: Vec<String> = self.turns.lock().unwrap().keys().cloned().collect();
+        for id in ids {
+            self.cancel(&id).await;
+        }
+        let deadline = tokio::time::Instant::now() + self.opts.cancel_grace + Duration::from_secs(2);
+        while self.active.load(SeqCst) > 0 {
+            let notified = self.idle.notified();
+            if self.active.load(SeqCst) == 0 {
+                break;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                break;
+            }
         }
         let all: Vec<_> = self.sessions.lock().await.drain().map(|(_, e)| e.backend).collect();
-        for b in all {
-            b.shutdown().await;
-        }
+        futures_join(all.iter().map(|b| b.shutdown())).await;
     }
 
     pub async fn live(&self) -> usize {
         self.sessions.lock().await.len()
+    }
+}
+
+async fn futures_join<F: std::future::Future<Output = ()>>(fs: impl Iterator<Item = F>) {
+    let handles: Vec<_> = fs.collect();
+    for f in handles {
+        f.await;
     }
 }
 
@@ -179,24 +281,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn send_with_missing_cli_says_not_found_without_login_hint() {
+    async fn send_with_missing_cli_says_not_found() {
         let m = SessionManager::new(missing);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         m.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await;
         match rx.recv().await {
-            Some(AgentEvent::Error { hint, message, .. }) => {
-                assert!(message.contains("not found"), "{message}");
-                assert_eq!(hint, None);
+            Some(AgentEvent::Error { code, hint, .. }) => {
+                assert_eq!(code, ErrorCode::NotFound);
+                assert_eq!(hint.as_deref(), Some("which agy"));
             }
             other => panic!("{other:?}"),
         }
         assert_eq!(m.live().await, 0);
     }
 
+    #[test]
+    fn a_second_turn_on_the_same_conversation_is_busy() {
+        let m = SessionManager::new(missing);
+        assert_eq!(m.reserve("c1"), Ok(()));
+        assert_eq!(m.reserve("c1"), Err(Busy));
+        assert_eq!(m.reserve("c2"), Ok(()));
+    }
+
     #[tokio::test]
     async fn reap_idle_on_empty_manager_is_noop() {
         let m = SessionManager::new(missing);
-        m.reap_idle(std::time::Duration::from_secs(0)).await;
+        m.reap_idle(Duration::from_secs(0)).await;
         assert_eq!(m.live().await, 0);
     }
 }

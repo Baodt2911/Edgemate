@@ -1,33 +1,62 @@
 // Minimal ACP agent for tests: newline-delimited JSON-RPC 2.0 over stdio.
-import { appendFileSync } from "node:fs";
+// Modes via env: FAKE_CRASH, FAKE_CRASH_ONCE=<marker file>, FAKE_HANG_INIT, FAKE_HANG_PROMPT,
+// FAKE_IGNORE_EOF, FAKE_PERM_AFTER_CANCEL, FAKE_AUTH_ERR. FAKE_LOG=<file> records pid/answers.
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-const log = (s) => process.env.FAKE_LOG && appendFileSync(process.env.FAKE_LOG, s + "\n");
+const env = process.env;
+const log = (s) => env.FAKE_LOG && appendFileSync(env.FAKE_LOG, s + "\n");
 const send = (o) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\n");
 const update = (u) => send({ method: "session/update", params: { sessionId: "s1", update: u } });
 let pendingPrompt = null;
+log("pid:" + process.pid);
 
-createInterface({ input: process.stdin }).on("line", (line) => {
+if (env.FAKE_IGNORE_EOF === "1") setInterval(() => {}, 1000);
+
+const rl = createInterface({ input: process.stdin });
+rl.on("line", (line) => {
   if (!line.trim()) return;
   const m = JSON.parse(line);
-  if (m.method === "initialize" && process.env.FAKE_HANG_INIT === "1") { log("pid:" + process.pid); return; }
-  if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } });
+  if (m.method === "initialize") {
+    if (env.FAKE_HANG_INIT === "1") return;
+    return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } });
+  }
   if (m.method === "session/new") return send({ id: m.id, result: { sessionId: "s1" } });
-  if (m.method === "session/prompt" && process.env.FAKE_HANG_PROMPT === "1") { log("pid:" + process.pid); return; }
+  if (m.method === "session/cancel") {
+    log("cancel");
+    if (env.FAKE_PERM_AFTER_CANCEL === "1") {
+      send({ id: 901, method: "session/request_permission", params: { sessionId: "s1", toolCall: { toolCallId: "t2" },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] } });
+    }
+    return;
+  }
   if (m.method === "session/prompt") {
     pendingPrompt = m.id;
-    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello " } });
-    if (process.env.FAKE_CRASH === "1") setTimeout(() => process.exit(1), 50);
-    else {
-      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "world" } });
-      update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "ls", kind: "execute", status: "pending" });
-      send({ id: 900, method: "session/request_permission", params: { sessionId: "s1", toolCall: { toolCallId: "t1" },
-        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "No", kind: "reject_once" }] } });
+    if (env.FAKE_HANG_PROMPT === "1" || env.FAKE_PERM_AFTER_CANCEL === "1") return;
+    if (env.FAKE_AUTH_ERR === "1") {
+      process.stderr.write("token=SECRET-STDERR-123\n");
+      return send({ id: m.id, error: { code: -32000, message: "Session expired", data: { token: "SECRET-DATA-456" } } });
     }
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello " } });
+    const crashOnce = env.FAKE_CRASH_ONCE && !existsSync(env.FAKE_CRASH_ONCE);
+    if (env.FAKE_CRASH === "1" || crashOnce) {
+      if (crashOnce) writeFileSync(env.FAKE_CRASH_ONCE, "x");
+      setTimeout(() => process.exit(1), 50);
+      return;
+    }
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "world" } });
+    update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "ls", kind: "execute", status: "pending" });
+    send({ id: 900, method: "session/request_permission", params: { sessionId: "s1", toolCall: { toolCallId: "t1" },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "No", kind: "reject_once" }] } });
     return;
   }
   if (m.id === 900 && m.result) {
     log("permission:" + (m.result.outcome?.optionId ?? m.result.outcome?.outcome));
     return send({ id: pendingPrompt, result: { stopReason: "end_turn" } });
   }
+  if (m.id === 901 && m.result) {
+    log("late-permission:" + (m.result.outcome?.optionId ?? m.result.outcome?.outcome));
+    return send({ id: pendingPrompt, result: { stopReason: "cancelled" } });
+  }
 });
+if (env.FAKE_IGNORE_EOF !== "1") rl.on("close", () => process.exit(0));

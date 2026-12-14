@@ -12,6 +12,11 @@ pub struct Agents(pub Arc<SessionManager>);
 pub fn send_prompt(app: AppHandle, agents: State<Agents>, state: State<AppState>, conv_id: String, agent: AgentKind, text: String, cwd: Option<String>) {
     let cwd = cwd.map(PathBuf::from).unwrap_or_else(|| state.config.lock().unwrap().default_cwd.clone());
     let mgr = agents.0.clone();
+    // Reserve the turn before returning so Stop can always reach it.
+    if mgr.reserve(&conv_id).is_err() {
+        let _ = app.emit("agent-event", crate::agent::error_event(&conv_id, agent, crate::agent::ErrorCode::Busy));
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let forward = {
@@ -22,7 +27,7 @@ pub fn send_prompt(app: AppHandle, agents: State<Agents>, state: State<AppState>
                 }
             })
         };
-        mgr.send(&conv_id, agent, cwd, text, tx).await;
+        mgr.run_reserved(&conv_id, agent, cwd, text, tx).await;
         let _ = forward.await;
     });
 }
@@ -39,8 +44,14 @@ pub async fn pick_folder(app: AppHandle) -> Option<String> {
     app.dialog().file().blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.display().to_string())
 }
 
-/// Stop every agent, then exit (used by the in-app menu and the tray).
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Stop every agent and wait until their processes are gone, then exit.
+/// Used by the in-app menu and the tray; repeated calls are ignored.
 pub fn quit(app: &AppHandle) {
+    if QUITTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let mgr = app.state::<Agents>().0.clone();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
