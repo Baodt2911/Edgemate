@@ -18,8 +18,11 @@ export const hotkeyError = () => invoke<string | null>("hotkey_error");
 export const glassBackground = () => invoke<string | null>("glass_background");
 
 export const sendPrompt = (convId: string, agent: AgentKind, text: string, cwd: string | null) =>
-  invoke<void>("send_prompt", { convId, agent, text, cwd });
-export const cancelPrompt = (convId: string) => invoke<void>("cancel_prompt", { convId });
+  invoke<number>("send_prompt", { convId, agent, text, cwd });
+/** Stop the turn `turnId` (from sendPrompt); null stops whatever turn the chat is running. */
+export const cancelPrompt = (convId: string, turnId: number | null) => invoke<void>("cancel_prompt", { convId, turnId });
+export const closeConversation = (convId: string) => invoke<void>("close_conversation", { convId });
+export const dockVisible = () => invoke<boolean>("dock_visible");
 export const pickFolder = () => invoke<string | null>("pick_folder");
 export const quitApp = () => invoke<void>("quit_app");
 export const onAgentEvent = (f: (ev: import("./chatStore").AgentEvent) => void): Promise<UnlistenFn> =>

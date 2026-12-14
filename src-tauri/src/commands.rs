@@ -9,14 +9,14 @@ use tauri::{AppHandle, Emitter, Manager, State};
 pub struct Agents(pub Arc<SessionManager>);
 
 #[tauri::command]
-pub fn send_prompt(app: AppHandle, agents: State<Agents>, state: State<AppState>, conv_id: String, agent: AgentKind, text: String, cwd: Option<String>) -> Result<(), String> {
+pub fn send_prompt(app: AppHandle, agents: State<Agents>, state: State<AppState>, conv_id: String, agent: AgentKind, text: String, cwd: Option<String>) -> Result<u64, String> {
     let cwd = cwd.map(PathBuf::from).unwrap_or_else(|| state.config.lock().unwrap().default_cwd.clone());
     let mgr = agents.0.clone();
     // Reserve the turn before returning so Stop can always reach it.
     // A rejected send is answered to its caller only; the running turn is untouched.
-    if mgr.reserve(&conv_id).is_err() {
+    let Ok(turn) = mgr.reserve(&conv_id) else {
         return Err("busy".into());
-    }
+    };
     tauri::async_runtime::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let forward = {
@@ -30,12 +30,24 @@ pub fn send_prompt(app: AppHandle, agents: State<Agents>, state: State<AppState>
         mgr.run_reserved(&conv_id, agent, cwd, text, tx).await;
         let _ = forward.await;
     });
-    Ok(())
+    Ok(turn)
 }
 
 #[tauri::command]
-pub async fn cancel_prompt(agents: State<'_, Agents>, conv_id: String) -> Result<(), String> {
-    agents.0.cancel(&conv_id).await;
+pub async fn cancel_prompt(agents: State<'_, Agents>, conv_id: String, turn_id: Option<u64>) -> Result<(), String> {
+    match turn_id {
+        Some(t) => {
+            agents.0.cancel_turn(&conv_id, t).await;
+        }
+        None => agents.0.cancel(&conv_id).await,
+    }
+    Ok(())
+}
+
+/// The user started a new chat: the old one can never be reached again, so stop its agent.
+#[tauri::command]
+pub async fn close_conversation(agents: State<'_, Agents>, conv_id: String) -> Result<(), String> {
+    agents.0.forget(&conv_id).await;
     Ok(())
 }
 
@@ -59,6 +71,29 @@ pub fn quit(app: &AppHandle) {
         mgr.shutdown_all().await;
         app.exit(0);
     });
+}
+
+/// SIGTERM, SIGINT (Ctrl+C in the terminal) and SIGHUP take the same clean path as Quit.
+/// (Agents also carry a kernel death signal, so even SIGKILL leaves none behind.)
+pub fn quit_on_signal(app: &AppHandle) {
+    #[cfg(unix)]
+    {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            use tokio::signal::unix::{signal, SignalKind};
+            let (Ok(mut term), Ok(mut int), Ok(mut hup)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt()), signal(SignalKind::hangup())) else {
+                return;
+            };
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = int.recv() => {}
+                _ = hup.recv() => {}
+            }
+            quit(&app);
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = app;
 }
 
 #[tauri::command]

@@ -6,7 +6,7 @@ use super::{error_event, AgentEvent, ErrorCode, EventTx};
 use crate::config::AgentKind;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Mutex, Notify};
@@ -16,7 +16,8 @@ pub trait AgentBackend: Send + Sync {
     /// Run one turn; every outcome is reported as events on `tx`.
     /// `cancelled` is the turn's Stop flag; a Stop before dispatch ends the turn without running it.
     async fn prompt(&self, text: String, tx: EventTx, cancelled: Arc<AtomicBool>);
-    async fn cancel(&self);
+    /// Stop the turn whose Stop flag is `turn` (ignored if that turn is no longer running).
+    async fn cancel(&self, turn: Arc<AtomicBool>);
     /// Returns once the agent process is gone.
     async fn shutdown(&self);
     fn is_alive(&self) -> bool;
@@ -31,6 +32,7 @@ struct Entry {
 
 #[derive(Default)]
 struct Turn {
+    id: u64,
     cancelled: Arc<AtomicBool>,
     start_cancel: Option<oneshot::Sender<()>>,
 }
@@ -46,6 +48,7 @@ pub struct SessionManager {
     /// Conversations whose agent session was lost; the next message gets a context_lost notice.
     reset: std::sync::Mutex<HashSet<String>>,
     closing: AtomicBool,
+    next_turn: AtomicU64,
     /// Turns in flight plus backends being shut down; Quit waits for both to reach zero.
     active: AtomicUsize,
     idle: Notify,
@@ -75,6 +78,7 @@ impl SessionManager {
             turns: std::sync::Mutex::new(HashMap::new()),
             reset: std::sync::Mutex::new(HashSet::new()),
             closing: AtomicBool::new(false),
+            next_turn: AtomicU64::new(1),
             active: AtomicUsize::new(0),
             idle: Notify::new(),
         }
@@ -110,13 +114,15 @@ impl SessionManager {
     }
 
     /// Reserve the conversation's turn slot (sync, before the command returns).
-    pub fn reserve(&self, conv_id: &str) -> Result<(), Busy> {
+    /// Returns the turn's id, which a Stop must quote to reach this turn and no other.
+    pub fn reserve(&self, conv_id: &str) -> Result<u64, Busy> {
         let mut t = self.turns.lock().unwrap();
         if t.contains_key(conv_id) {
             return Err(Busy);
         }
-        t.insert(conv_id.to_string(), Turn::default());
-        Ok(())
+        let id = self.next_turn.fetch_add(1, SeqCst);
+        t.insert(conv_id.to_string(), Turn { id, ..Turn::default() });
+        Ok(id)
     }
 
     /// Reserve and run a turn (used by tests and simple callers).
@@ -254,16 +260,25 @@ impl SessionManager {
         }
     }
 
-    /// Stop the conversation's current turn (starting or running).
+    /// Stop the conversation's current turn (starting or running), whichever it is.
     pub async fn cancel(&self, conv_id: &str) {
-        let start_cancel = {
+        self.stop(conv_id, None).await;
+    }
+
+    /// Stop turn `turn` of the conversation; false (nothing touched) if another turn is running.
+    pub async fn cancel_turn(&self, conv_id: &str, turn: u64) -> bool {
+        self.stop(conv_id, Some(turn)).await
+    }
+
+    async fn stop(&self, conv_id: &str, only: Option<u64>) -> bool {
+        let (start_cancel, flag) = {
             let mut t = self.turns.lock().unwrap();
             match t.get_mut(conv_id) {
-                Some(turn) => {
+                Some(turn) if only.is_none_or(|id| id == turn.id) => {
                     turn.cancelled.store(true, SeqCst);
-                    turn.start_cancel.take()
+                    (turn.start_cancel.take(), turn.cancelled.clone())
                 }
-                None => return,
+                _ => return false,
             }
         };
         if let Some(c) = start_cancel {
@@ -271,8 +286,31 @@ impl SessionManager {
         }
         let b = self.sessions.lock().await.get(conv_id).map(|e| e.backend.clone());
         if let Some(b) = b {
-            b.cancel().await;
+            // The backend compares the flag, so this Stop can only ever end this turn.
+            b.cancel(flag).await;
         }
+        true
+    }
+
+    /// The user discarded this chat: stop its agent now instead of waiting for the reaper.
+    /// Refused (false) while the chat has a turn.
+    pub async fn forget(&self, conv_id: &str) -> bool {
+        let b = {
+            let mut s = self.sessions.lock().await;
+            if self.closing.load(SeqCst) || self.turns.lock().unwrap().contains_key(conv_id) {
+                return false;
+            }
+            self.reset.lock().unwrap().remove(conv_id);
+            let b = s.remove(conv_id).map(|e| e.backend);
+            if b.is_some() {
+                self.active.fetch_add(1, SeqCst); // counted before the lock is released, so Quit waits
+            }
+            b
+        };
+        if let Some(b) = b {
+            self.retire_counted(vec![b]).await;
+        }
+        true
     }
 
     /// Stop agents with no turn whose last turn ended more than `idle` ago.
@@ -362,9 +400,9 @@ mod tests {
     #[test]
     fn a_second_turn_on_the_same_conversation_is_busy() {
         let m = SessionManager::new(missing);
-        assert_eq!(m.reserve("c1"), Ok(()));
+        assert!(m.reserve("c1").is_ok());
         assert_eq!(m.reserve("c1"), Err(Busy));
-        assert_eq!(m.reserve("c2"), Ok(()));
+        assert!(m.reserve("c2").is_ok());
     }
 
     #[tokio::test]

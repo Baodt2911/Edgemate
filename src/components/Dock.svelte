@@ -7,6 +7,8 @@
   import { applyEvent, canChangeFolder, canStartNewChat, createChat, revertLastTurn, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
   import { createFrameBatcher } from "$lib/markdown";
   import * as api from "$lib/api";
+  import { createGlass } from "$lib/glass";
+  import { whenSubscribed } from "$lib/ready";
 
   let lang = $state<Lang>(detectLanguage(navigator.language));
   let cfg = $state<api.AppConfig | null>(null);
@@ -17,6 +19,10 @@
   let folder = $state<string | null>(null);
   let chat = $state<ChatState>(createChat(crypto.randomUUID()));
   let composer: Composer;
+  // Id of the running turn (from send); Stop quotes it so a late Stop never ends the next turn.
+  let turnId: number | null = null;
+  // Until every listener is registered a reply could be missed, so sending waits for it.
+  let ready = $state(false);
   let chatEl: HTMLDivElement;
 
   // Plan 1 runs only agy; other agents arrive with plan 2.
@@ -32,25 +38,20 @@
   });
 
   function showToast(msg: string, ms = 6000) { toast = msg; setTimeout(() => (toast = null), ms); }
-  // Refresh the glass on show and whenever the desktop wallpaper changes; ignore stale results.
-  // A wallpaper change while hidden keeps the old glass (the next show rebuilds it).
-  let glassReq = 0;
-  async function refreshGlass(keepOnFail = false) {
-    const id = ++glassReq;
-    const v = await api.glassBackground().catch(() => null);
-    if (id === glassReq && (v || !keepOnFail)) bg = v;
-  }
+  const glass = createGlass(api.glassBackground, (v) => (bg = v), api.dockVisible);
+  const onShown = () => { glass.refresh(); composer?.focus(); };
 
   onMount(() => {
     const un: Promise<() => void>[] = [];
     api.getConfig().then((c) => { cfg = c; if (c.language !== "system") lang = c.language; }).catch(() => {});
     // Kept until dismissed: the dock may first be opened from the tray long after startup.
     api.hotkeyError().then((m) => { if (m) hotkeyWarn = m; }).catch(() => {});
-    un.push(api.onDockShown(() => { refreshGlass(); composer?.focus(); }));
-    un.push(api.onWallpaperChanged(() => refreshGlass(true)));
+    un.push(api.onDockShown(onShown));
+    un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(enqueue));
     un.push(api.onOpenSettings(() => openSettings()));
     un.push(api.onHotkeyError((m) => (hotkeyWarn = m)));
+    whenSubscribed(un, api.dockVisible, onShown).finally(() => (ready = true));
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (menuOpen) { menuOpen = false; return; }
@@ -65,14 +66,19 @@
 
   function newChat() {
     if (!canStartNewChat(chat)) { showToast(t("newChatBlocked", lang), 3000); return; }
+    // The old chat can never be reached again: stop its agent now.
+    api.closeConversation(chat.convId).catch(() => {});
     chat = createChat(crypto.randomUUID());
+    turnId = null;
     folder = null;
     composer?.focus();
   }
   function send(text: string) {
+    if (!ready) { composer?.setText(text); return; }
     chat = userMessage(chat, text);
     const convId = chat.convId;
-    api.sendPrompt(convId, "agy", text, folder).catch((err) => {
+    turnId = null;
+    api.sendPrompt(convId, "agy", text, folder).then((id) => { if (chat.convId === convId) turnId = id; }).catch((err) => {
       if (chat.convId !== convId) return;
       if (String(err).includes("busy")) {
         chat = revertLastTurn(chat);
@@ -83,7 +89,7 @@
       }
     });
   }
-  function stop() { api.cancelPrompt(chat.convId); }
+  function stop() { api.cancelPrompt(chat.convId, turnId); }
   async function chooseFolder() {
     if (!canChangeFolder(chat)) return;
     const f = await api.pickFolder().catch(() => null);

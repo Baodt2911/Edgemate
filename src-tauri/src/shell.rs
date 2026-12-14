@@ -95,6 +95,12 @@ pub fn focus_dock(app: AppHandle) {
     });
 }
 
+/// Whether the dock is on screen (the page asks after subscribing, in case a show came first).
+#[tauri::command]
+pub fn dock_visible(app: AppHandle) -> bool {
+    app.get_webview_window(DOCK).and_then(|w| w.is_visible().ok()).unwrap_or(false)
+}
+
 #[tauri::command]
 pub fn hide_dock(app: AppHandle) {
     hide(&app);
@@ -205,5 +211,14 @@ mod tests {
         assert!(parse_hotkey("").is_err());
         assert!(parse_hotkey("Super+").is_err());
         assert!(parse_hotkey("Foo+A").is_err());
+    }
+
+    #[test]
+    fn packaged_csp_does_not_reach_the_dev_server() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let sec = &conf["app"]["security"];
+        let csp = sec["csp"].as_str().unwrap();
+        assert!(!csp.contains("1420"), "release CSP allows the dev server: {csp}");
+        assert!(sec["devCsp"].as_str().unwrap().contains("ws://localhost:1420"));
     }
 }

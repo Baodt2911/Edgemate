@@ -51,7 +51,8 @@ pub enum StartError {
 
 enum Cmd {
     Prompt(String, EventTx, oneshot::Sender<()>, Arc<AtomicBool>),
-    Cancel,
+    /// Stop the turn whose flag this is; a Stop for any other (earlier) turn is ignored.
+    Cancel(Arc<AtomicBool>),
     Shutdown,
 }
 
@@ -95,6 +96,31 @@ pub fn find_program(p: &str) -> Option<PathBuf> {
     dirs.into_iter().map(|d| d.join(p)).find(|f| f.is_file())
 }
 
+/// Program and arguments to launch. On Linux the agent is started through `setpriv --pdeathsig KILL`
+/// so it is killed by the kernel whenever Edgemate exits, however it exits (signal, crash, a
+/// cleanup that ran out of time).
+fn launch_parts(cmd: &AcpCommand, program: PathBuf, guard: Option<PathBuf>) -> (PathBuf, Vec<String>) {
+    match guard {
+        Some(g) => {
+            let mut args: Vec<String> = vec!["--pdeathsig".into(), "KILL".into(), "--".into(), program.display().to_string()];
+            args.extend(cmd.args.iter().cloned());
+            (g, args)
+        }
+        None => (program, cmd.args.clone()),
+    }
+}
+
+fn death_guard() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        find_program("setpriv")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 fn map_tool(k: &AcpToolKind) -> ToolKind {
     match k {
         AcpToolKind::Execute => ToolKind::Command,
@@ -132,7 +158,8 @@ impl AcpBackend {
     /// start timeout aborts the start and waits until the agent process is gone.
     pub async fn spawn(cmd: AcpCommand, conv_id: String, cwd: PathBuf, opts: SpawnOpts, cancel: oneshot::Receiver<()>) -> Result<AcpBackend, StartError> {
         let program = find_program(&cmd.program).ok_or(StartError::NotFound)?;
-        let agent = AcpAgent::new(AcpAgentConfig::new(program).args(cmd.args.clone()).envs(cmd.envs.clone()));
+        let (program, args) = launch_parts(&cmd, program, death_guard());
+        let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args).envs(cmd.envs.clone()));
 
         let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
         let (ready_tx, ready_rx) = oneshot::channel::<Result<(), ErrorCode>>();
@@ -206,7 +233,7 @@ impl AcpBackend {
                             while let Some(cmd) = rx.recv().await {
                                 let (text, events, done, turn_cancelled) = match cmd {
                                     Cmd::Prompt(t, e, d, c) => (t, e, d, c),
-                                    Cmd::Cancel => continue,
+                                    Cmd::Cancel(_) => continue,
                                     Cmd::Shutdown => break,
                                 };
                                 // A Stop that arrived before this turn reached the agent ends it here.
@@ -246,11 +273,13 @@ impl AcpBackend {
                                             return Ok(());
                                         }
                                         c = rx.recv() => match c {
-                                            Some(Cmd::Cancel) => {
+                                            Some(Cmd::Cancel(f)) if Arc::ptr_eq(&f, &turn_cancelled) => {
                                                 shared.cancelling.store(true, SeqCst);
                                                 let _ = conn.send_notification(CancelNotification::new(sid.clone()));
                                                 deadline.get_or_insert(tokio::time::Instant::now() + grace);
                                             }
+                                            // A late Stop for an earlier turn.
+                                            Some(Cmd::Cancel(_)) => {}
                                             Some(Cmd::Shutdown) | None => break None,
                                             Some(Cmd::Prompt(_, ev2, d2, _)) => {
                                                 let _ = ev2.send(AgentEvent::Error { conv_id: cid.clone(), code: ErrorCode::Busy, hint: None });
@@ -345,9 +374,9 @@ impl super::manager::AgentBackend for AcpBackend {
         *self.shared.sink.lock().unwrap() = None;
     }
 
-    async fn cancel(&self) {
-        self.shared.cancelling.store(true, SeqCst);
-        let _ = self.tx.send(Cmd::Cancel);
+    async fn cancel(&self, turn: Arc<AtomicBool>) {
+        // Only the turn's own flag marks it stopping; a stale Stop must not touch the next turn.
+        let _ = self.tx.send(Cmd::Cancel(turn));
     }
 
     /// Ends the session and returns only once the connection task (and its process) is gone.
@@ -365,5 +394,27 @@ impl super::manager::AgentBackend for AcpBackend {
 
     fn is_alive(&self) -> bool {
         !self.shared.dead.load(SeqCst) && self.task.lock().unwrap().as_ref().is_some_and(|t| !t.is_finished())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn agents_die_with_edgemate_on_linux() {
+        let cmd = AcpCommand { program: "agy".into(), args: vec!["acp".into()], envs: vec![] };
+        let (prog, args) = launch_parts(&cmd, PathBuf::from("/usr/bin/agy"), Some(PathBuf::from("/usr/bin/setpriv")));
+        assert_eq!(prog, PathBuf::from("/usr/bin/setpriv"));
+        assert_eq!(args, ["--pdeathsig", "KILL", "--", "/usr/bin/agy", "acp"]);
+    }
+
+    #[test]
+    fn without_a_guard_the_agent_runs_directly() {
+        let cmd = AcpCommand { program: "agy".into(), args: vec!["acp".into()], envs: vec![] };
+        let (prog, args) = launch_parts(&cmd, PathBuf::from("/usr/bin/agy"), None);
+        assert_eq!(prog, PathBuf::from("/usr/bin/agy"));
+        assert_eq!(args, ["acp"]);
     }
 }

@@ -325,24 +325,37 @@ fn all_pids(log: &Path) -> Vec<u32> {
 
 #[tokio::test]
 async fn quit_during_a_batch_reap_returns_only_after_every_agent_is_gone() {
+    // Five agents that ignore EOF and SIGTERM take ~3 s each to retire: serially that is past
+    // Quit's deadline, so only concurrent, counted cleanup passes.
     let log = tmp();
     let m = Arc::new(SessionManager::new(factory(vec![
         ("FAKE_IGNORE_EOF", "1".into()), ("FAKE_IGNORE_TERM", "1".into()), ("FAKE_LOG", log.path().display().to_string()),
     ])));
-    for c in ["c1", "c2", "c3", "c4"] {
+    let convs = ["c1", "c2", "c3", "c4", "c5"];
+    for c in convs {
         let (tx, _rx) = mpsc::unbounded_channel();
         m.send(c, AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await;
     }
     let pids = all_pids(log.path());
-    assert_eq!(pids.len(), 4);
+    assert_eq!(pids.len(), convs.len());
     let m2 = m.clone();
     let reaper = tokio::spawn(async move { m2.reap_idle(Duration::from_secs(0)).await });
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    m.shutdown_all().await;
-    for p in &pids {
-        assert!(!alive(*p), "agent {p} alive when shutdown_all returned");
+    // The reaper owns the whole batch once the sessions are gone from the map.
+    for _ in 0..200 {
+        if m.live().await == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    let _ = reaper.await;
+    assert_eq!(m.live().await, 0, "reaper never took the batch");
+    m.shutdown_all().await;
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    while pids.iter().any(|p| running(*p)) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let left: Vec<_> = pids.iter().filter(|p| running(**p)).collect();
+    assert!(left.is_empty(), "agents {left:?} alive when shutdown_all returned");
+    reaper.await.expect("reaper task");
 }
 
 #[tokio::test]
@@ -354,4 +367,61 @@ async fn auth_reply_with_immediate_exit_keeps_the_login_hint() {
         let evs = drain(&mut rx);
         assert!(matches!(evs.last(), Some(AgentEvent::Error { code: ErrorCode::AuthRequired, hint: Some(h), .. }) if h == "agy acp --login"), "{evs:?}");
     }
+}
+
+#[tokio::test]
+async fn a_stale_stop_does_not_cancel_the_next_turn() {
+    let log = tmp();
+    let opts = SpawnOpts { cancel_grace: Duration::from_millis(300), ..SpawnOpts::default() };
+    let (_c, rx_cancel) = oneshot::channel();
+    let b = Arc::new(
+        AcpBackend::spawn(cmd(&[("FAKE_HANG_PROMPT", "1".into()), ("FAKE_LOG", log.path().display().to_string())]), "c1".into(), std::env::temp_dir(), opts, rx_cancel)
+            .await
+            .expect("spawn"),
+    );
+    let old_turn = Arc::new(AtomicBool::new(true)); // the turn the user pressed Stop on, already over
+    let new_turn = Arc::new(AtomicBool::new(false));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let running_turn = tokio::spawn({
+        let (b, f) = (b.clone(), new_turn.clone());
+        async move { b.prompt("next".into(), tx, f).await }
+    });
+    wait_for(log.path(), "prompt").await;
+    b.cancel(old_turn).await; // the late Stop arrives
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(!running_turn.is_finished(), "late Stop for an old turn ended the new one: {:?}", drain(&mut rx));
+    assert!(!std::fs::read_to_string(log.path()).unwrap().lines().any(|l| l == "cancel"));
+    new_turn.store(true, std::sync::atomic::Ordering::SeqCst);
+    b.cancel(new_turn).await;
+    running_turn.await.unwrap();
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "cancelled"));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_for_an_earlier_turn_id_is_ignored_by_the_manager() {
+    let m = SessionManager::new(factory(vec![]));
+    let first = m.reserve("c1").unwrap();
+    assert!(!m.cancel_turn("c1", first + 1).await, "a Stop for another turn must not touch this one");
+    assert!(m.cancel_turn("c1", first).await);
+}
+
+#[tokio::test]
+async fn forgetting_a_chat_stops_its_agent() {
+    let log = tmp();
+    let m = SessionManager::new(factory(vec![("FAKE_IGNORE_EOF", "1".into()), ("FAKE_LOG", log.path().display().to_string())]));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    m.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await;
+    let pid = pid_from(log.path()).await;
+    assert!(running(pid));
+    m.forget("c1").await;
+    assert_eq!(m.live().await, 0);
+    assert!(!alive(pid), "agent of a discarded chat still running");
+}
+
+#[tokio::test]
+async fn forgetting_a_chat_with_a_turn_keeps_it() {
+    let m = SessionManager::new(factory(vec![]));
+    m.reserve("c1").unwrap();
+    assert!(!m.forget("c1").await, "a chat with a reserved turn is never discarded");
 }

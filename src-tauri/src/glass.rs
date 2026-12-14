@@ -147,13 +147,34 @@ pub fn watch_wallpaper(app: &tauri::AppHandle) {
         }
         std::mem::forget(settings);
     }
+    // GNOME shows picture-uri-dark when the dark style is on: switching style changes the wallpaper.
+    if let Some(schema) = src.lookup("org.gnome.desktop.interface", true).filter(|s| s.has_key("color-scheme")) {
+        let settings = gio::Settings::new("org.gnome.desktop.interface");
+        let app = app.clone();
+        settings.connect_changed(Some("color-scheme"), move |_, _| {
+            let _ = app.emit("wallpaper-changed", ());
+        });
+        let _ = settings.value("color-scheme");
+        drop(schema);
+        std::mem::forget(settings);
+    }
+}
+
+/// The wallpaper shown: the dark variant when the desktop prefers a dark style and one is set.
+pub fn pick_uri<'a>(light: &'a str, dark: Option<&'a str>, prefer_dark: bool) -> &'a str {
+    match dark {
+        Some(d) if prefer_dark && !d.is_empty() => d,
+        _ => light,
+    }
 }
 
 /// Current wallpaper URI and fit mode (Cinnamon, then GNOME).
 pub fn current_wallpaper() -> Option<(String, FitMode)> {
     for schema in BACKGROUND_SCHEMAS {
         if let (Some(uri), Some(opt)) = (gsettings(schema, "picture-uri"), gsettings(schema, "picture-options")) {
-            let uri = uri.trim_matches('\'').to_string();
+            let dark = gsettings(schema, "picture-uri-dark").map(|d| d.trim_matches('\'').to_string());
+            let prefer_dark = gsettings("org.gnome.desktop.interface", "color-scheme").is_some_and(|v| v.contains("prefer-dark"));
+            let uri = pick_uri(uri.trim_matches('\''), dark.as_deref(), prefer_dark).to_string();
             if !uri.is_empty() {
                 return Some((uri, parse_options(&opt)?));
             }
@@ -179,7 +200,15 @@ pub fn build_from(uri: &str, mode: FitMode, dock: Rect, screen: (u32, u32), out_
     let small = part.resize_exact((dock.w / 2).max(1), (dock.h / 2).max(1), image::imageops::FilterType::Triangle);
     let blurred = image::imageops::blur(&small.to_rgb8(), 12.0);
     std::fs::create_dir_all(out_dir).ok()?;
-    blurred.save(&out).ok()?;
+    // Write under a unique name and rename: a reader never sees a half-written file, and an
+    // interrupted write never becomes a cache hit.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = out_dir.join(format!(".glass-{:016x}-{}-{n}.tmp", h.finish(), std::process::id()));
+    if blurred.save_with_format(&tmp, image::ImageFormat::Jpeg).is_err() || std::fs::rename(&tmp, &out).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    }
     Some(out)
 }
 
@@ -296,5 +325,35 @@ mod tests {
         assert!(is_wallpaper_key("picture-options"));
         assert!(!is_wallpaper_key("primary-color"));
         assert!(!is_wallpaper_key("slideshow-delay"));
+    }
+
+    #[test]
+    fn dark_wallpaper_only_when_dark_style_is_preferred() {
+        assert_eq!(pick_uri("file:///l.jpg", Some("file:///d.jpg"), true), "file:///d.jpg");
+        assert_eq!(pick_uri("file:///l.jpg", Some("file:///d.jpg"), false), "file:///l.jpg");
+        assert_eq!(pick_uri("file:///l.jpg", Some(""), true), "file:///l.jpg");
+        assert_eq!(pick_uri("file:///l.jpg", None, true), "file:///l.jpg");
+    }
+
+    #[test]
+    fn concurrent_builds_never_publish_a_partial_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("wall.png");
+        image::RgbImage::from_fn(1600, 1000, |x, y| image::Rgb([(x % 255) as u8, (y % 255) as u8, 90])).save(&src).unwrap();
+        let uri = format!("file://{}", src.display());
+        let out = dir.path().join("cache");
+        let dock = Rect { x: 1180, y: 0, w: 420, h: 1000 };
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let (uri, out) = (uri.clone(), out.clone());
+                std::thread::spawn(move || build_from(&uri, FitMode::Zoom, dock, (1600, 1000), &out))
+            })
+            .collect();
+        for h in handles {
+            let f = h.join().unwrap().expect("built");
+            assert!(image::open(&f).is_ok(), "a caller got an unreadable image");
+        }
+        let names: Vec<String> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names.len(), 1, "temporary files left behind: {names:?}");
     }
 }
