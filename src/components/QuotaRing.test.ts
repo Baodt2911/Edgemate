@@ -62,4 +62,31 @@ describe("QuotaRing", () => {
     open(); // closing does not ask again
     expect(onrefresh).toHaveBeenCalledTimes(1);
   });
+  it("popover_shows_plan_bar_updated_time_and_status_without_a_number", () => {
+    const at = new Date(2027, 0, 14, 9, 5).getTime() / 1000;
+    render({ quotas: [q("agy"), q("codex", [win({ id: "a", used_percent: 40 }), win({ id: "b", kind: "seven_day", used_percent: null, status: "warning" })], { plan: "pro", fetched_at: at }), q("claude")] });
+    open();
+    const pop = document.body.querySelector(".rpop")!;
+    expect(pop.querySelector(".rplan")!.textContent).toBe("Pro");
+    const bars = pop.querySelectorAll<HTMLElement>(".rbar > i");
+    expect(bars.length).toBe(1);
+    expect(bars[0].style.width).toBe("40%");
+    const rows = pop.querySelectorAll(".rwin");
+    expect(rows[1].textContent).toContain("sắp hết");
+    expect(rows[1].textContent).not.toContain("–");
+    expect(pop.textContent).toContain("cập nhật lúc 09:05");
+  });
+  it("popover_says_all_expired_when_every_window_has_reset", () => {
+    render({ quotas: [q("agy"), q("codex", [win({ id: "a", resets_at: NOW - 10 }), win({ id: "b", kind: "seven_day", resets_at: NOW - 5 })]), q("claude")] });
+    open();
+    const pop = document.body.querySelector(".rpop")!;
+    expect(pop.querySelector(".rsub.allold")!.textContent).toContain("đã đặt lại, sẽ cập nhật ở lượt tới");
+  });
+  it("popover_has_no_plan_or_time_line_without_data", () => {
+    render({ quotas: [q("agy"), q("codex", [win()], { plan: null, fetched_at: 0 }), q("claude")] });
+    open();
+    const pop = document.body.querySelector(".rpop")!;
+    expect(pop.querySelector(".rplan")).toBeNull();
+    expect(pop.textContent).not.toContain("cập nhật lúc");
+  });
 });

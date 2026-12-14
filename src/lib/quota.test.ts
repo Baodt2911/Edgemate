@@ -45,7 +45,11 @@ describe("quota windows", () => {
     expect(windowLabel(win({ kind: "duration", window_mins: 180 }), "vi")).toBe("3 giờ");
     expect(windowLabel(win({ kind: "duration", window_mins: 2880 }), "vi")).toBe("2 ngày");
     expect(windowLabel(win({ kind: "duration", window_mins: 2880 }), "en")).toBe("2 days");
-    expect(windowLabel(win({ kind: "overage", window_mins: null }), "vi")).toBe("Khác");
+    expect(windowLabel(win({ kind: "overage", window_mins: null }), "vi")).toBe("Vượt mức");
+    expect(windowLabel(win({ kind: "overage", window_mins: null }), "en")).toBe("Overage");
+    expect(windowLabel(win({ kind: "duration", window_mins: 45 }), "vi")).toBe("45 phút");
+    expect(windowLabel(win({ kind: "duration", window_mins: 45 }), "en")).toBe("45 min");
+    expect(windowLabel(win({ kind: "duration", window_mins: 90 }), "en")).toBe("2 hours");
     expect(windowLabel(win({ kind: "duration", window_mins: null }), "en")).toBe("Other");
   });
   it("reset_text_relative_then_absolute", () => {

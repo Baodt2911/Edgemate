@@ -167,6 +167,8 @@ button{font:inherit;color:inherit}
 .rwn{flex:none}.rwp{flex:none;font-variant-numeric:tabular-nums}
 .rwr{flex:1;min-width:0;text-align:right;color:var(--mut);font-size:12px}
 .rwin.old .rwn{color:var(--mut)}
+.rbar{height:3px;border-radius:2px;background:rgba(255,255,255,.1);margin:1px 0 4px;overflow:hidden}
+.rbar>i{display:block;height:100%;border-radius:2px;background:#7bd88f}.rbar>i.warn{background:#e5b339}.rbar>i.bad{background:#ff7b72}
 .rhead{margin-top:8px;padding-top:7px;border-top:1px solid rgba(255,255,255,.09);color:var(--mut);font-size:11.5px}
 @media (max-width:360px){.fname{display:none}}
 @media (prefers-reduced-motion: reduce){.rpop{animation:none}.ring .fill{transition:none}}

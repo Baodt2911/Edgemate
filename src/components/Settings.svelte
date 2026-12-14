@@ -3,6 +3,7 @@
   import { AGENTS, agentMeta } from "$lib/agents";
   import HotkeyField from "./HotkeyField.svelte";
   import * as api from "$lib/api";
+  import { planLabel } from "$lib/quota";
   import type { AgentKind, AppConfig, ProviderStatus } from "$lib/api";
 
   /** The settings panel (over the chat). Every change is saved at once; the page shows the config Rust returns. */
@@ -38,8 +39,6 @@
   }
   const clampGlass = (v: number) => (Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v))) : 100);
 
-  const PLANS: Record<string, string> = { api_key: "API key", bedrock: "Bedrock", gcp: "GCP" };
-  const planLabel = (p: string) => PLANS[p] ?? p.charAt(0).toUpperCase() + p.slice(1);
   const statusOf = (a: AgentKind) => providers.find((p) => p.agent === a);
   function statusText(p: ProviderStatus | undefined): string {
     switch (p?.auth_status) {

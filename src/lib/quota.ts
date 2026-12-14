@@ -55,10 +55,12 @@ export function windowLabel(w: QuotaWindow, lang: Lang): string {
       case "seven_day": return vi ? "Tuần" : "Weekly";
       case "seven_day_opus": return vi ? "Tuần (Opus)" : "Weekly (Opus)";
       case "seven_day_sonnet": return vi ? "Tuần (Sonnet)" : "Weekly (Sonnet)";
+      case "overage": return t("quotaOverage", lang);
       default: {
         const m = w.window_mins;
         if (!m) return t("quotaOther", lang);
         if (m % 1440 === 0) { const d = m / 1440; return vi ? `${d} ngày` : `${d} ${d === 1 ? "day" : "days"}`; }
+        if (m < 60) return vi ? `${m} phút` : `${m} min`;
         const h = Math.max(1, Math.round(m / 60));
         return vi ? `${h} giờ` : `${h} ${h === 1 ? "hour" : "hours"}`;
       }
@@ -89,6 +91,16 @@ export function resetText(w: QuotaWindow, nowSec: number, lang: Lang): string {
   if (lang === "vi") { if (h) parts.push(`${h} giờ`); if (m) parts.push(`${m} phút`); }
   else { if (h) parts.push(`${h} h`); if (m) parts.push(`${m} min`); }
   return t("quotaResetIn", lang, { t: parts.join(" ") });
+}
+
+const PLANS: Record<string, string> = { api_key: "API key", bedrock: "Bedrock", gcp: "GCP" };
+
+/** A plan code (`team`, `api_key`, ...) or a tier name as the dock shows it. */
+export const planLabel = (p: string): string => PLANS[p] ?? p.charAt(0).toUpperCase() + p.slice(1);
+
+/** The state of a window that has no percentage (Claude may omit it): only its status is known. */
+export function statusText(w: QuotaWindow, lang: Lang): string {
+  return t(w.status === "rejected" ? "quotaStatusRejected" : w.status === "warning" ? "quotaStatusWarning" : "quotaStatusOk", lang);
 }
 
 /** One line about an agent for the quota popover. */
