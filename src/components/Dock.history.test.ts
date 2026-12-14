@@ -40,7 +40,7 @@ const fake = {
 };
 /** A saved chat as Rust returns it. */
 function stored(id: string, running: boolean, answer: string) {
-  return { id, folder: fake.convFolder, running, unsaved: fake.unsaved, choice: { agent: "codex", model: null, effort: null }, messages: [
+  return { id, folder: fake.convFolder, running, turn: running ? 41 : null, unsaved: fake.unsaved, choice: { agent: "codex", model: null, effort: null }, messages: [
     { seq: 1, role: "user", text: "old question", agent: null, model: null, status: "done", images: fake.userImages, tools: [] },
     { seq: 2, role: "assistant", text: answer, agent: "codex", model: "gpt-6.2-sol", status: running ? "running" : "done", images: [], tools: [] },
   ] };
@@ -753,5 +753,14 @@ describe("fourth review", () => {
     await settle();
     btn("Quit anyway").click();
     expect(fake.quitApp).toHaveBeenLastCalledWith(true);
+  });
+
+  it("Stop in a followed chat names the turn it saw running", async () => {
+    fake.oldRunning = true;
+    await launch();
+    await openRow();
+    btn("Stop").click();
+    await settle();
+    expect(fake.cancelPrompt).toHaveBeenLastCalledWith("c-old", 41);
   });
 });

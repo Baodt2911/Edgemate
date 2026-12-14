@@ -115,7 +115,9 @@
   let chat = $state<ChatState>(createChat(crypto.randomUUID()));
   let composer: Composer;
   // The running turn's id (from send); Stop quotes it so a late Stop never ends the next turn.
-  const turns = createTurnTracker();
+  const turns = createTurnTracker((id, conv) => { if (conv) api.cancelPrompt(conv, id).catch(() => {}); });
+  /** The turn a followed chat's last snapshot showed running (its Stop quotes it). */
+  let followedTurn: number | null = null;
   // Until every listener is registered a reply could be missed, so sending waits for it.
   let ready = $state(false);
   // Content waits off to the side while hidden and slides in on show.
@@ -321,6 +323,7 @@
   }
   function show(c: api.Conversation) {
     markUnsaved(c.id, !!c.unsaved);
+    followedTurn = c.running ? (c.turn ?? null) : null;
     view++;
     chat = { ...chatFromStored(c), running: c.running };
     loadImages(c.id);
@@ -383,6 +386,7 @@
     if (!c || my !== openSeq) return; // a later open (or New chat) won
     saved.add(id);
     markUnsaved(id, !!c.unsaved);
+    followedTurn = c.running ? (c.turn ?? null) : null;
     keepDraft(); // what was typed until now, in the chat being left
     stopFollowing(false);
     finalizing = null;
@@ -525,7 +529,7 @@
     api.openConversation(convId).catch(() => {});
     const req = nextRequestId();
     const sent = api.sendPrompt(convId, agent, text, folder, { req, fresh: !saved.has(convId), raw, images: imagesInOrder(atts), skills, model: choice?.model ?? null, effort: choice?.effort ?? null });
-    turns.begin(sent, req);
+    turns.begin(sent, req, convId);
     sent.then(() => saved.add(convId), () => {});
     sent.catch((err) => {
       // Refused before the agent got it: the draft comes back, unless something newer was typed
@@ -619,10 +623,12 @@
     const convId = chat.convId;
     const t = turns.target();
     // Not acknowledged yet: stop the request itself (Rust never starts it, or stops its turn).
-    if (!t.settled && t.req !== null) { api.cancelPrompt(convId, null, t.req); return; }
+    // Not acknowledged yet: Rust stops the request (also if it has not arrived); once the turn id
+    // is known it is stopped again by that id.
+    if (!t.settled && t.req !== null) { api.cancelPrompt(convId, null, t.req); turns.stopRequested(); return; }
     if (t.id !== null) { api.cancelPrompt(convId, t.id); return; }
-    // A reopened chat that is still replying (followed from the history) has no turn id here.
-    if (following === convId || finalizing === convId) api.cancelPrompt(convId, null);
+    // A reopened chat still replying: the turn its snapshot showed (never a later one).
+    if ((following === convId || finalizing === convId) && followedTurn !== null) api.cancelPrompt(convId, followedTurn);
   }
   async function chooseFolder() {
     if (!canChangeFolder(chat)) return;

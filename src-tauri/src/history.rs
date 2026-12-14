@@ -73,6 +73,8 @@ pub struct Conversation {
     pub running: bool,
     pub choice: ConvChoice,
     pub messages: Vec<StoredMessage>,
+    /// The turn writing into it now (filled in by the command; None when none runs).
+    pub turn: Option<u64>,
     /// Some of it is not written to the history file yet (shown from memory; lost at a crash).
     pub unsaved: bool,
 }
@@ -857,7 +859,7 @@ impl History {
                 messages[i].tools.push(ToolSummary { kind: kind_of(&kind) });
             }
         }
-        Ok(Some(Conversation { id: conv.to_string(), folder, running, choice, messages, unsaved: false }))
+        Ok(Some(Conversation { id: conv.to_string(), folder, running, choice, messages, turn: None, unsaved: false }))
     }
 
     /// Everything a handoff may use, in order: each answer's tool calls come before its text.

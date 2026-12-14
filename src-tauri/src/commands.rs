@@ -14,34 +14,78 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 pub struct Agents(pub Arc<SessionManager>);
 
-/// The conversation history and the recorder that writes agent events into it.
-/// Sends not acknowledged yet, by the dock's request id: a Stop pressed meanwhile reaches them.
+/// Sends by the dock's request id, from before they are registered until their turn ends: a Stop
+/// quoting the id always reaches that send (also before the dock learns its turn id).
 #[derive(Default)]
-pub struct Requests(std::sync::Mutex<std::collections::HashMap<u64, (String, Option<u64>, bool)>>);
+pub struct Requests(std::sync::Mutex<std::collections::HashMap<u64, Req>>);
+
+struct Req {
+    conv: String,
+    turn: Option<u64>,
+    stopped: bool,
+    /// A Stop that came before its send (forgotten after a while if the send never comes).
+    early: Option<std::time::Instant>,
+}
 
 impl Requests {
-    pub fn open(&self, req: u64, conv: &str) {
-        self.0.lock().unwrap().insert(req, (conv.to_string(), None, false));
-    }
-    /// Stop request `req`: its turn id when known (to stop it), else it is marked stopped.
-    pub fn stop(&self, req: u64) -> Option<u64> {
+    fn open(&self, req: u64, conv: &str) {
         let mut g = self.0.lock().unwrap();
-        let e = g.get_mut(&req)?;
-        e.2 = true;
-        e.1
+        g.retain(|_, r| r.early.is_none_or(|t| t.elapsed() < std::time::Duration::from_secs(60)));
+        let stopped = g.get(&req).is_some_and(|r| r.conv == conv && r.stopped);
+        g.insert(req, Req { conv: conv.to_string(), turn: None, stopped, early: None });
+    }
+    /// Stop request `req` of chat `conv`: its turn id when known (to stop it); else it is marked
+    /// stopped (also when the send has not arrived yet).
+    pub fn stop(&self, req: u64, conv: &str) -> Option<u64> {
+        let mut g = self.0.lock().unwrap();
+        match g.get_mut(&req) {
+            Some(r) if r.conv == conv => {
+                r.stopped = true;
+                r.turn
+            }
+            Some(_) => None,
+            None => {
+                g.insert(req, Req { conv: conv.to_string(), turn: None, stopped: true, early: Some(std::time::Instant::now()) });
+                None
+            }
+        }
     }
     pub fn stopped(&self, req: u64) -> bool {
-        self.0.lock().unwrap().get(&req).is_some_and(|e| e.2)
+        self.0.lock().unwrap().get(&req).is_some_and(|e| e.stopped)
     }
     /// The send reserved turn `turn`; true when it was stopped meanwhile.
     pub fn attach(&self, req: u64, turn: u64) -> bool {
         self.0.lock().unwrap().get_mut(&req).is_some_and(|e| {
-            e.1 = Some(turn);
-            e.2
+            e.turn = Some(turn);
+            e.stopped
         })
     }
-    pub fn close(&self, req: u64) {
+    fn close(&self, req: u64) {
         self.0.lock().unwrap().remove(&req);
+    }
+}
+
+/// A send's registration: closed when the send fails, or (handed over) when its turn ends.
+pub struct RequestGuard(Arc<Requests>, Option<u64>);
+
+impl RequestGuard {
+    pub fn open(r: Arc<Requests>, req: Option<u64>, conv: &str) -> Self {
+        if let Some(q) = req {
+            r.open(q, conv);
+        }
+        Self(r, req)
+    }
+    /// The turn runs on: the registration lasts as long as the returned guard.
+    pub fn hand_over(mut self) -> RequestGuard {
+        RequestGuard(self.0.clone(), self.1.take())
+    }
+}
+
+impl Drop for RequestGuard {
+    fn drop(&mut self) {
+        if let Some(r) = self.1 {
+            self.0.close(r);
+        }
     }
 }
 
@@ -326,19 +370,8 @@ pub async fn send_prompt(
     // The dock says whether this is a new chat or a continuation of a saved one.
     let fresh = fresh.unwrap_or(false);
     let requests = app.state::<Hist>().requests.clone();
-    // Known until this returns: a Stop pressed meanwhile quotes it.
-    struct Open(Arc<Requests>, Option<u64>);
-    impl Drop for Open {
-        fn drop(&mut self) {
-            if let Some(r) = self.1 {
-                self.0.close(r);
-            }
-        }
-    }
-    if let Some(r) = req {
-        requests.open(r, &conv_id);
-    }
-    let _open = Open(requests.clone(), req);
+    // Known until the turn ends: a Stop quoting the request id reaches it.
+    let open = RequestGuard::open(requests.clone(), req, &conv_id);
     let stopped = || req.is_some_and(|r| requests.stopped(r));
     if !valid_id(&conv_id) {
         return Err("bad_request".into());
@@ -431,7 +464,9 @@ pub async fn send_prompt(
         resume: planned.start.resume,
         fallback: planned.start.fallback.map(|f| Fallback(Arc::new(move || (f.0)().map(|p| Prompt { text: p.text, ..base.clone() })))),
     };
+    let running = open.hand_over();
     tauri::async_runtime::spawn(async move {
+        let _running = running;
         // The manager's observer records every event (in order, the end before the slot frees);
         // here they only go to the webview.
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -489,8 +524,10 @@ pub fn list_conversations(hist: State<Hist>, query: String, offset: u32, limit: 
 
 /// A saved chat with what is buffered for it so far (a running reply continues from there).
 #[tauri::command]
-pub fn load_conversation(hist: State<Hist>, id: String) -> Option<Conversation> {
-    hist.recorder.load(&id)
+pub fn load_conversation(agents: State<Agents>, hist: State<Hist>, id: String) -> Option<Conversation> {
+    // The turn is read first: a snapshot that shows it running names it (or one already ended).
+    let turn = agents.0.turn_of(&id);
+    hist.recorder.load(&id).map(|c| Conversation { turn: if c.running { turn } else { None }, ..c })
 }
 
 /// The dock shows conversation `id` (None: a new, unsaved one): its replies are seen.
@@ -657,7 +694,7 @@ pub async fn cancel_prompt(agents: State<'_, Agents>, hist: State<'_, Hist>, con
         }
         // A send not acknowledged yet: stopped by its request (its turn, if reserved already).
         (None, Some(r)) => {
-            if let Some(t) = hist.requests.stop(r) {
+            if let Some(t) = hist.requests.stop(r, &conv_id) {
                 agents.0.cancel_turn(&conv_id, t).await;
             }
         }
@@ -837,15 +874,14 @@ mod tests {
     fn a_stop_before_the_turn_is_known_still_reaches_it() {
         let r = Requests::default();
         r.open(7, "c");
-        assert_eq!(r.stop(7), None, "no turn yet: the send is marked stopped");
+        assert_eq!(r.stop(7, "c"), None, "no turn yet: the send is marked stopped");
         assert!(r.stopped(7));
         assert!(r.attach(7, 41), "the turn reserved afterwards is stopped at once");
         r.open(8, "c");
         assert!(!r.attach(8, 42));
-        assert_eq!(r.stop(8), Some(42), "a known turn is stopped by its id");
+        assert_eq!(r.stop(8, "c"), Some(42), "a known turn is stopped by its id");
         r.close(8);
-        assert_eq!(r.stop(8), None);
-        assert!(!r.stopped(8), "a finished send is forgotten");
+        assert_eq!(r.stop(8, "c"), None, "a finished send has nothing to stop");
     }
 
     #[tokio::test]
@@ -1085,6 +1121,27 @@ mod tests {
         assert_eq!(cleanup_leftovers(&h, dir.path()), Ok(()));
         assert!(img.exists(), "B still uses it");
         assert!(h.leftovers().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stop_reaches_its_send_before_registration_and_after_the_reply() {
+        let r = Arc::new(Requests::default());
+        // Stop arrives before the send registered: it is remembered.
+        assert_eq!(r.stop(1, "c"), None);
+        let g = RequestGuard::open(r.clone(), Some(1), "c");
+        assert!(r.stopped(1), "the send sees it was stopped");
+        drop(g);
+        // The command returned (the webview may not know the turn yet): Stop still finds it.
+        let g = RequestGuard::open(r.clone(), Some(2), "c");
+        assert!(!r.attach(2, 9));
+        let running = g.hand_over();
+        assert_eq!(r.stop(2, "c"), Some(9));
+        drop(running); // the turn ended
+        assert_eq!(r.stop(2, "c"), None);
+        // Another chat's request id is never matched.
+        let _g = RequestGuard::open(r.clone(), Some(3), "c");
+        assert!(!r.attach(3, 4));
+        assert_eq!(r.stop(3, "other"), None);
     }
 
     #[test]

@@ -87,8 +87,8 @@ export interface StoredMessage {
   images: string[];
   tools: { kind: import("./activity").ToolKind }[];
 }
-/** `unsaved`: some of it is not written to the history file yet (shown from memory). */
-export interface Conversation { id: string; folder: string; running: boolean; unsaved?: boolean; choice: ConvChoice; messages: StoredMessage[] }
+/** `turn`: the turn writing into it now (Stop quotes it). `unsaved`: some of it is not written to the history file yet (shown from memory). */
+export interface Conversation { id: string; folder: string; running: boolean; turn?: number | null; unsaved?: boolean; choice: ConvChoice; messages: StoredMessage[] }
 export const listConversations = (query: string, offset: number, limit: number) => invoke<ConvSummary[]>("list_conversations", { query, offset, limit });
 export const loadConversation = (id: string) => invoke<Conversation | null>("load_conversation", { id });
 /** The dock now shows `id` (null: a new chat); its finished replies count as seen. */

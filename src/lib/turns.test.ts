@@ -41,4 +41,14 @@ describe("turn tracker", () => {
     t.reset();
     expect(t.target()).toEqual({ req: null, id: null, settled: true });
   });
+  it("a Stop pressed before the acknowledgment is sent again to the turn it names", async () => {
+    const stops: number[] = [];
+    const t = createTurnTracker((id) => stops.push(id));
+    const d = deferred();
+    t.begin(d.p, 5);
+    t.stopRequested();
+    d.resolve(7);
+    await tick();
+    expect(stops).toEqual([7]);
+  });
 });

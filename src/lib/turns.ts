@@ -15,16 +15,25 @@ export function nextRequestId(): number {
   return lastReq;
 }
 
-export function createTurnTracker() {
+/** `lateStop`: a Stop pressed before the acknowledgment is sent again to the turn it got. */
+export function createTurnTracker(lateStop: (id: number, conv: string | null) => void = () => {}) {
   let cur: TurnTarget = { req: null, id: null, settled: true };
+  let stopAsked: TurnTarget | null = null;
   return {
-    begin(p: Promise<number>, req: number) {
+    begin(p: Promise<number>, req: number, conv: string | null = null) {
       const mine: TurnTarget = { req, id: null, settled: false };
       cur = mine;
       p.then(
-        (id) => { if (cur === mine) cur = { req, id, settled: true }; },
-        () => { if (cur === mine) cur = { req, id: null, settled: true }; },
+        (id) => {
+          if (stopAsked === mine) { stopAsked = null; lateStop(id, conv); }
+          if (cur === mine) cur = { req, id, settled: true };
+        },
+        () => { if (stopAsked === mine) stopAsked = null; if (cur === mine) cur = { req, id: null, settled: true }; },
       );
+    },
+    /** Stop was pressed while the current send is not acknowledged yet. */
+    stopRequested() {
+      if (!cur.settled) stopAsked = cur;
     },
     target(): TurnTarget {
       return cur;

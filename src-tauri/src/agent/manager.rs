@@ -503,6 +503,11 @@ impl SessionManager {
     }
 
     /// Whether the conversation has a turn (reserved, starting or running).
+    /// The id of the turn the conversation is running (a Stop quoting it reaches only that turn).
+    pub fn turn_of(&self, conv_id: &str) -> Option<u64> {
+        self.lock().turns.get(conv_id).map(|t| t.id)
+    }
+
     pub fn running(&self, conv_id: &str) -> bool {
         self.lock().turns.contains_key(conv_id)
     }
