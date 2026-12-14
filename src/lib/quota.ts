@@ -35,7 +35,8 @@ export function bestWindow(q: QuotaState): QuotaWindow | null {
  *  given each window's `expired` flag. */
 function recompute(q: QuotaState): QuotaState {
   const live = q.windows.filter((w) => !w.expired);
-  const exhausted = live.some((w) => w.status === "rejected") || (q.exhausted && (live.length > 0 || q.windows.length === 0));
+  const full = live.some((w) => w.status === "rejected" || (w.used_percent ?? 0) >= 100);
+  const exhausted = full || (q.exhausted && !q.windows.some((w) => w.expired));
   const warning = live.some((w) => w.status === "warning" || (w.used_percent ?? 0) >= 90);
   return { ...q, exhausted, warning };
 }

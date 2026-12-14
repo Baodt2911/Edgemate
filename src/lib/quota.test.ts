@@ -78,6 +78,18 @@ describe("settleQuota (the dock's clock applies the reset time)", () => {
     expect(later.warning).toBe(false);
     expect(settleQuota(q, 999).exhausted).toBe(true);
   });
+  it("claude_five_hour_reset_clears_exhausted_while_seven_day_is_live", () => {
+    const q = quota([win({ id: "five_hour", used_percent: 100, status: "rejected", resets_at: 1000 }), win({ id: "seven_day", kind: "seven_day", used_percent: 30, resets_at: 90000 })], { agent: "claude", exhausted: true });
+    expect(settleQuota(q, 999).exhausted).toBe(true);
+    expect(settleQuota(q, 1001).exhausted).toBe(false);
+  });
+  it("codex_flag_goes_stale_after_a_reset_but_a_full_live_window_stands", () => {
+    const flagged = quota([win({ id: "p", resets_at: 1000 }), win({ id: "s", kind: "seven_day", used_percent: 40, resets_at: 90000 })], { exhausted: true });
+    expect(settleQuota(flagged, 999).exhausted).toBe(true);
+    expect(settleQuota(flagged, 1001).exhausted).toBe(false);
+    const full = quota([win({ id: "p", resets_at: 1000 }), win({ id: "s", kind: "seven_day", used_percent: 100, resets_at: 90000 })]);
+    expect(settleQuota(full, 1001).exhausted).toBe(true);
+  });
 });
 
 describe("warning band", () => {

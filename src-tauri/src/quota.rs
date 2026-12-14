@@ -78,8 +78,9 @@ impl QuotaState {
     }
 
     /// The state as of `now`: windows whose reset time has come are `expired` and count for
-    /// nothing. `exhausted` stands when a live window is rejected, or when the stored flag is set
-    /// and some window is still live (or there are none). `warning`: a live warning window or one
+    /// nothing. `exhausted` stands when a live window is rejected or full, or when the stored flag is
+    /// set and no window has reset since the read (a reset makes the flag stale; the next read
+    /// brings a fresh one) or there are no windows. `warning`: a live warning window or one
     /// at 90% or more.
     pub fn effective(&self, now: i64) -> QuotaState {
         let mut s = self.clone();
@@ -87,8 +88,9 @@ impl QuotaState {
             w.expired = w.resets_at.is_some_and(|r| r <= now);
         }
         let live = || s.windows.iter().filter(|w| !w.expired);
-        let any_live = live().next().is_some();
-        let exhausted = live().any(|w| w.status == WindowStatus::Rejected) || (self.exhausted && (any_live || s.windows.is_empty()));
+        let any_expired = s.windows.iter().any(|w| w.expired);
+        let full = |w: &&QuotaWindow| w.status == WindowStatus::Rejected || w.used_percent.is_some_and(|p| p >= 100);
+        let exhausted = live().any(|w| full(&w)) || (self.exhausted && !any_expired);
         let warning = live().any(|w| w.status == WindowStatus::Warning || w.used_percent.is_some_and(|p| p >= WARN_PERCENT));
         s.exhausted = exhausted;
         s.warning = warning;
@@ -520,6 +522,32 @@ mod tests {
         let mut n = QuotaState::empty(AgentKind::Codex);
         n.exhausted = true;
         assert!(n.effective(1).exhausted);
+    }
+
+    #[test]
+    fn claude_exhausted_clears_when_five_hour_resets_but_seven_day_is_live() {
+        let s = apply_claude(None, &ev(Some("five_hour"), "rejected", Some(1.0), 1000), 10);
+        let s = apply_claude(Some(s), &ev(Some("seven_day"), "allowed", Some(0.3), 90_000), 11);
+        assert!(s.exhausted);
+        assert!(s.effective(999).exhausted);
+        let e = s.effective(1001);
+        assert!(!e.exhausted, "the 5 h window is over; the live 7 day window is fine");
+        assert!(e.windows[0].expired && !e.windows[1].expired);
+    }
+
+    #[test]
+    fn codex_flag_does_not_outlive_an_expired_window_but_a_full_live_window_stands() {
+        // Account flag set, the 5 h window resets while the weekly one is live at 40%: stale flag.
+        let mut c = codex_state();
+        c.exhausted = true;
+        assert!(c.effective(4000).exhausted);
+        assert!(!c.effective(5500).exhausted, "a window reset since the read: the flag is stale");
+        // A live window at 100% is exhausted whatever the flag says.
+        let mut full = codex_state();
+        full.exhausted = false;
+        full.windows[1].used_percent = Some(100);
+        assert!(full.effective(5500).exhausted);
+        assert!(!full.effective(95_000).exhausted);
     }
 
     #[test]
