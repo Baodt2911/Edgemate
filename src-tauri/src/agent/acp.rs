@@ -62,6 +62,8 @@ struct Shared {
     native: Mutex<Option<String>>,
     /// Tool calls of the running turn, merged across their updates.
     tools: Mutex<std::collections::HashMap<String, ToolState>>,
+    /// The agent answered something for the running turn (it has the prompt).
+    accepted: AtomicBool,
 }
 
 impl Shared {
@@ -245,6 +247,9 @@ impl AcpBackend {
                             }
                             // Only while a turn listens (a session/load replay never becomes events).
                             if let Some(s) = s_notif.sink.lock().unwrap().as_ref() {
+                                if !s_notif.accepted.swap(true, SeqCst) {
+                                    let _ = s.send(AgentEvent::Accepted { conv_id: notif_cid.clone() });
+                                }
                                 for ev in s_notif.map_update(&notif_cid, &n.update) {
                                     let _ = s.send(ev);
                                 }
@@ -391,8 +396,8 @@ impl AcpBackend {
                                     continue;
                                 }
                                 shared.tools.lock().unwrap().clear();
+                                shared.accepted.store(false, SeqCst);
                                 *shared.sink.lock().unwrap() = Some(events.clone());
-                                let _ = events.send(AgentEvent::Accepted { conv_id: cid.clone() });
                                 let fut = conn.send_request(PromptRequest::new(sid.clone(), blocks)).block_task();
                                 tokio::pin!(fut);
                                 let mut deadline: Option<tokio::time::Instant> = None;
@@ -445,7 +450,12 @@ impl AcpBackend {
                                         let _ = done.send(());
                                         return Ok(());
                                     }
-                                    Some(Ok(resp)) => AgentEvent::TurnEnd { conv_id: cid.clone(), stop_reason: snake(resp.stop_reason) },
+                                    Some(Ok(resp)) => {
+                                        if !shared.accepted.swap(true, SeqCst) {
+                                            let _ = events.send(AgentEvent::Accepted { conv_id: cid.clone() });
+                                        }
+                                        AgentEvent::TurnEnd { conv_id: cid.clone(), stop_reason: snake(resp.stop_reason) }
+                                    }
                                     Some(Err(e)) => {
                                         if agent_client_protocol::is_connection_terminated(&e) || agent_client_protocol::is_incoming_transport_closed(&e) {
                                             // Transport loss: the agent is gone.

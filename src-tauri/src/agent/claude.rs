@@ -95,6 +95,8 @@ struct Turn {
     /// Model / effort changes asked for this turn: (request id, value), applied only on success.
     pending_model: Option<(String, Option<String>)>,
     pending_effort: Option<(String, Option<String>)>,
+    /// The CLI showed it read the message.
+    accepted: bool,
 }
 
 impl Turn {
@@ -158,17 +160,20 @@ impl Conn {
             return true;
         }
         let Some(msg) = self.turn.as_mut().and_then(|t| t.queued.take()) else { return true };
-        let sent = self.child.send(&msg).await.is_ok();
-        if sent {
-            if let Some(t) = self.turn.as_ref() {
-                let _ = t.events.send(AgentEvent::Accepted { conv_id: self.conv_id.clone() });
-            }
-        }
-        sent
+        self.child.send(&msg).await.is_ok()
     }
 
     async fn handle(&mut self, v: Value) {
-        match v.get("type").and_then(Value::as_str).unwrap_or("") {
+        let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+        // The CLI answering for this turn (after the message left) proves it read the message.
+        if matches!(kind, "system" | "stream_event" | "assistant" | "user" | "result") {
+            let conv_id = self.conv_id.clone();
+            if let Some(t) = self.turn.as_mut().filter(|t| t.queued.is_none() && !t.accepted) {
+                t.accepted = true;
+                let _ = t.events.send(AgentEvent::Accepted { conv_id });
+            }
+        }
+        match kind {
             "stream_event" => {
                 let Some(t) = self.turn.as_ref() else { return };
                 let ev = v.get("event").cloned().unwrap_or(Value::Null);
@@ -307,7 +312,7 @@ impl Conn {
             pending_effort = Some((id, p.effort.clone()));
         }
         let direct = waiting.is_empty();
-        self.turn = Some(Turn { events, done, flag, deadline: None, auth_failed: false, waiting, queued: Some(msg), pending_model, pending_effort });
+        self.turn = Some(Turn { events, done, flag, deadline: None, auth_failed: false, waiting, queued: Some(msg), pending_model, pending_effort, accepted: false });
         for s in sends {
             if self.child.send(&s).await.is_err() {
                 return false;

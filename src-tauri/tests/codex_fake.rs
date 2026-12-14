@@ -350,3 +350,13 @@ async fn unknown_thread_is_resume_failed() {
     let r = resume(&[("FAKE_RESUME_FAIL", "1".into())], "th-gone").await;
     assert_eq!(r.err(), Some(StartError::ResumeFailed));
 }
+
+#[tokio::test]
+async fn a_refused_turn_start_is_not_accepted() {
+    let b = start(&[("FAKE_TURN_START_ERR", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
+    let evs = drain(&mut rx);
+    assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Accepted { .. })), "{evs:?}");
+    b.shutdown().await;
+}

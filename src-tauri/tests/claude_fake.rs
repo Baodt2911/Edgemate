@@ -434,3 +434,22 @@ async fn session_id_is_reported_before_the_answer_ends() {
     let _ = run.await;
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_message_the_cli_never_read_is_not_accepted() {
+    let b = start(&[("FAKE_STOP_READING", "1".into())], quick()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let flag = no_stop();
+    let b = Arc::new(b);
+    let run = tokio::spawn({
+        let (b, flag) = (b.clone(), flag.clone());
+        async move { b.prompt(Prompt::text("hi"), tx, flag).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    flag.store(true, SeqCst);
+    b.cancel(flag).await;
+    let _ = run.await;
+    let evs = drain(&mut rx);
+    assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Accepted { .. })), "{evs:?}");
+    b.shutdown().await;
+}

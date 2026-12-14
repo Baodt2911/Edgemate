@@ -79,6 +79,7 @@ rl.on("line", (line) => {
       thread = m.params.threadId;
       return out({ id: m.id, result: { thread: { id: thread, model: "gpt-fake", reasoningEffort: "medium" } } });
     case "turn/start": {
+      if (env.FAKE_TURN_START_ERR === "1") return out({ id: m.id, error: { code: -32600, message: "refused" } });
       log("prompt");
       log("turn:" + JSON.stringify({ input: m.params.input, model: m.params.model ?? null, effort: m.params.effort ?? null }));
       const id = "tu-" + ++turnNo;

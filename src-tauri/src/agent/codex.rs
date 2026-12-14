@@ -213,6 +213,8 @@ impl Conn {
                 }
                 if let Some(id) = v.pointer("/result/turn/id").and_then(Value::as_str) {
                     t.id = Some(id.to_string());
+                    // The turn exists on the server: the agent has the question.
+                    let _ = t.events.send(AgentEvent::Accepted { conv_id: self.conv_id.clone() });
                 }
                 if t.want_interrupt {
                     self.interrupt().await;
@@ -311,7 +313,6 @@ impl Conn {
                                 let _ = done.send(());
                                 return;
                             }
-                            let _ = events.send(AgentEvent::Accepted { conv_id: self.conv_id.clone() });
                             self.turn = Some(Turn { events, done, flag, req, id: None, want_interrupt: false, deadline: None });
                         }
                     }

@@ -922,3 +922,22 @@ async fn quit_waits_for_a_turn_still_being_planned() {
     tokio::time::timeout(Duration::from_secs(5), quit).await.expect("quit returns once the turn ended").unwrap();
     let _ = t;
 }
+
+#[tokio::test]
+async fn a_prompt_the_agent_never_answered_is_not_accepted() {
+    let (_c, rx_cancel) = oneshot::channel();
+    let b = Arc::new(AcpBackend::spawn(cmd(&[("FAKE_HANG_PROMPT", "1".into())]), "c1".into(), std::env::temp_dir(), SpawnOpts { cancel_grace: Duration::from_millis(300), ..SpawnOpts::default() }, rx_cancel).await.expect("spawn"));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let flag = Arc::new(AtomicBool::new(false));
+    let run = tokio::spawn({
+        let (b, flag) = (b.clone(), flag.clone());
+        async move { b.prompt(Prompt::text("hi"), tx, flag).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    b.cancel(flag).await;
+    let _ = run.await;
+    let evs = drain(&mut rx);
+    assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Accepted { .. })), "{evs:?}");
+    b.shutdown().await;
+}
