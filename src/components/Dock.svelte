@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { canDismiss } from "$lib/focusReturn";
   import { installFocusPolicy, clearCollapsedCaret } from "$lib/focus";
-  import { onMount } from "svelte";
+  import { available, returnFocus } from "$lib/focusReturn";
+  import { tick, onMount } from "svelte";
   import Message from "./Message.svelte";
   import Composer from "./Composer.svelte";
   import Lightbox from "./Lightbox.svelte";
@@ -345,13 +347,13 @@
     whenSubscribed(un, api.dockVisible, onShown).finally(() => (ready = true));
     // Esc closes one thing, from the top: see escLayers.
     const esc = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (!canDismiss(e)) return;
       if (!handleEscape(escLayers)) api.hideDock().catch((err) => showToast(String(err)));
     };
     window.addEventListener("keydown", esc);
     // The dock's own shortcuts (only while it has the keyboard); never while recording one, in the panel or over the viewer.
     const hot = (e: KeyboardEvent) => {
-      if (e.key === "Escape" || recording || settingsOpen || lightbox || !cfg) return;
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.key === "Escape" || recording || settingsOpen || lightbox || !cfg) return;
       if (matchesEvent(cfg.hotkey_new_chat, e)) { e.preventDefault(); newChat(); }
       else if (matchesEvent(cfg.hotkey_model, e)) { e.preventDefault(); openPicker(); }
     };
@@ -366,6 +368,22 @@
     return () => { removePolicy(); ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); window.removeEventListener("edgemate:close-menus", otherMenuOpened); un.forEach((p) => p.then((f) => f())); };
   });
 
+  let layerGeneration = 0;
+  let trigger: HTMLElement | null = null;
+  const editor = () => dockEl.querySelector<HTMLTextAreaElement>("textarea");
+  function rememberTrigger() {
+    layerGeneration++;
+    const active = document.activeElement;
+    trigger = active instanceof HTMLElement && active.matches("button") &&
+      !active.closest(".menu,.hist,.picker,.rpop,.settings,.lb") ? active : null;
+  }
+  function restore(selector: string) {
+    const layer = dockEl.querySelector<HTMLElement>(selector);
+    if (layer) returnFocus(layer, available(trigger) ? trigger : editor(), "dismiss");
+  }
+  function closePicker() { restore(".picker"); pickerOpen = false; }
+  function closeRing() { restore(".rpop"); ringOpen = null; }
+
   /** What Esc closes, in order: the first open one only; none open hides the dock.
    *  (Autocomplete and the image viewer take Esc themselves before it gets here.) */
   const escLayers: { open: () => boolean; close: () => void }[] = [
@@ -373,11 +391,11 @@
     { open: () => recording, close: () => (recording = false) },
     { open: () => logoutAsk !== null, close: () => (logoutAsk = null) },
     { open: () => quitBlocked !== null, close: () => (quitBlocked = null) },
-    { open: () => ringOpen !== null, close: () => (ringOpen = null) },
+    { open: () => ringOpen !== null, close: closeRing },
     { open: () => !!dockEl?.querySelector(".qmenu"), close: () => window.dispatchEvent(new Event("edgemate:close-menus")) },
-    { open: () => pickerOpen, close: () => (pickerOpen = false) },
+    { open: () => pickerOpen, close: closePicker },
     { open: () => historyOpen, close: closeHistory },
-    { open: () => menuOpen, close: () => (menuOpen = false) },
+    { open: () => menuOpen, close: () => { restore(".menu"); menuOpen = false; } },
     { open: () => settingsOpen, close: closeSettings },
   ];
 
@@ -530,10 +548,11 @@
   }
   /** One popover at a time: every one but `keep` closes (`tell`: also the switch-agent menus, which hear it by event). */
   function closePopovers(keep: "ring" | "picker" | "history" | "menu" | null, tell = true) {
+    rememberTrigger();
     if (keep !== "menu") menuOpen = false;
     if (keep !== "ring") ringOpen = null;
     if (keep !== "picker") pickerOpen = false;
-    if (keep !== "history") closeHistory();
+    if (keep !== "history") closeHistory(true);
     if (tell) window.dispatchEvent(new Event("edgemate:close-menus"));
   }
   function toggleHistory() {
@@ -542,10 +561,10 @@
     closePopovers("history");
     refreshList();
   }
-  function closeHistory() {
+  function closeHistory(replacing = false) {
     if (!historyOpen) return;
     // Move focus before WebKit loses the focused search field on unmount.
-    if (document.activeElement?.closest(".hist")) composer?.focus();
+    if (!replacing) restore(".hist");
     historyOpen = false;
   }
   /** Show a saved conversation (a running one keeps streaming into it). */
@@ -845,8 +864,9 @@
   }
   async function chooseFolder() {
     if (!canChangeFolder(chat)) return;
+    const seq = openSeq, id = chat.convId;
     const f = await api.pickFolder().catch(() => null);
-    if (f && canChangeFolder(chat)) {
+    if (f && seq === openSeq && id === chat.convId && canChangeFolder(chat)) {
       folder = f;
       loadCatalog(agent); // project commands and skills come from the chosen folder
     }
@@ -855,10 +875,20 @@
   function openSettings() {
     closePopovers(null);
     settingsOpen = true;
+    const generation = layerGeneration, hidden = hideTick;
+    tick().then(() => {
+      if (settingsOpen && generation === layerGeneration && hidden === hideTick)
+        dockEl?.querySelector<HTMLElement>(".settings button")?.focus();
+    });
   }
   function closeSettings() {
     glassPreview = null;
     settingsOpen = false;
+    const generation = ++layerGeneration, hidden = hideTick;
+    tick().then(() => {
+      if (generation === layerGeneration && hidden === hideTick && document.activeElement === document.body)
+        (available(trigger) ? trigger : editor())?.focus();
+    });
   }
   async function copyHint(h: string) {
     try { await navigator.clipboard.writeText(h); showToast(t("copied", lang), 1200); } catch { showToast(t("copyFailed", lang), 2000); }
@@ -954,11 +984,11 @@
       <ContextRing {lang} {agentName} model={catalog?.models.find((m) => m.id === choice?.model)?.name ?? choice?.model} state={ctxState} open={ringOpen === "ctx"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "ctx" : null; }} onnew={newChat} />
       <QuotaRing {lang} {agent} {quotas} {providers} now={nowSec} show={cfg?.show_quota ?? true} open={ringOpen === "quota"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "quota" : null; }} onrefresh={askQuota} />
     {/snippet}
-    <Composer bind:this={composer} {rings} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? (pickerOpen = false) : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onorphan={orphan} onneed={() => { if (catalog?.status !== "ready") loadCatalog(agent); }} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={openLightbox} />
+    <Composer bind:this={composer} {rings} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? closePicker() : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onorphan={orphan} onneed={() => { if (catalog?.status !== "ready") loadCatalog(agent); }} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={openLightbox} />
     {#if pickerOpen || ringOpen}
       <!-- Keep the backdrop and popovers in the same stacking context during slide-in. -->
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-      <div class="pickback" data-focus="keep" onclick={() => { pickerOpen = false; ringOpen = null; }}></div>
+      <div class="pickback" data-focus="keep" onclick={() => { closePicker(); closeRing(); }}></div>
     {/if}
     {#if pickerOpen}
       <Picker {lang} {agent} catalogs={folderCatalogs} {choice} onagent={pickAgent} onmodel={pickModel} oneffort={pickEffort} {providers} tried={loginTried} onlogin={startLogin} oncancel={stopLogin} oncopy={copyHint} />
@@ -966,7 +996,7 @@
   </div>
   {#if historyOpen}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="pickback" data-focus="keep" onclick={closeHistory}></div>
+    <div class="pickback" data-focus="keep" onclick={() => closeHistory()}></div>
     <History {lang} items={convs} current={chat.convId} query={histQuery} onquery={searchList} onopen={openConv} ondelete={removeConv} ondeleteall={removeAll} onmore={moreList} />
   {/if}
   {#if settingsOpen && cfg}

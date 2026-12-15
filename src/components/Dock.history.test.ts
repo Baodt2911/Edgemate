@@ -1060,3 +1060,12 @@ it("handles late controls without a selector list", async () => {
   btn.dataset.focus = "native"
   expect(btn.dispatchEvent(new MouseEvent("mousedown",{bubbles:true,cancelable:true}))).toBe(true)
 })
+
+it("ime_escape_keeps_search", async () => {
+  await launch()
+  await openHistory()
+  const search = document.querySelector(".hist input")!
+  search.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",isComposing:true,bubbles:true}))
+  await settle()
+  expect(document.activeElement).toBe(search)
+})

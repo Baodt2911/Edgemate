@@ -294,7 +294,7 @@
   }
   function key(e: KeyboardEvent) {
     // Enter while an IME (e.g. Vietnamese Telex) is composing confirms the word, not the message.
-    if (e.isComposing || e.keyCode === 229) return;
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
     if (trig) {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeAc(); return; }
       if (acItems.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {

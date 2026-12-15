@@ -45,6 +45,7 @@
   $effect(() => {
     if (!rec) return;
     const key = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       if (e.key === "Escape") { setRec(false); return; }

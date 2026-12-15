@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { canDismiss } from "$lib/focusReturn";
   import { t, type Lang } from "$lib/i18n";
   let { url, label = "", lang, onclose }: { url: string | null; label?: string; lang: Lang; onclose: () => void } = $props();
 
@@ -8,12 +9,13 @@
     // Mouse previews retain the editor caret. Do not type into the covered
     // draft or submit it with Enter while the image is open.
     const key = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       if (e.target instanceof HTMLTextAreaElement && e.key !== "Tab" && e.key !== "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
         return;
       }
-      if (e.key !== "Escape") return;
+      if (!canDismiss(e)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       onclose();
