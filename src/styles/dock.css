@@ -258,7 +258,7 @@ button{font:inherit;color:inherit}
 .signcard .signin{justify-content:center;margin-top:8px}
 
 /* Settings panel (plan 4): hides chat chrome underneath so nothing ghosts through the glass */
-.dock.in-settings>.head,.dock.in-settings>.chat,.dock.in-settings>.dock-bottom,.dock.in-settings>.toast.unsaved{visibility:hidden;pointer-events:none}
+.dock.in-settings>.head,.dock.in-settings>.recent,.dock.in-settings>.chat,.dock.in-settings>.dock-bottom,.dock.in-settings>.toast.unsaved{visibility:hidden;pointer-events:none}
 .dock>.settings{position:absolute;inset:0;z-index:20;display:flex;flex-direction:column;background:rgba(14,17,22,.42)}
 .shead{display:flex;align-items:center;gap:4px;padding:10px 14px 6px 8px}
 .stitle{font-weight:600;font-size:14px;letter-spacing:-.01em}

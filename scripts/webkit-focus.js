@@ -85,6 +85,13 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     key("Escape");
     await until("closed", () => !q(".hist") && document.activeElement === box);
     await press("recent", all(".recent .chip")[1], () => q(".ai") && document.activeElement === box);
+    // Settings covers the whole dock: nothing of the chat chrome may show through its tab bar.
+    emit("open-settings");
+    await until("settings", () => q(".settings"));
+    for (const sel of [".recent", ".head", ".chat", ".dock-bottom"]) {
+      if (getComputedStyle(q(sel)).visibility !== "hidden") throw Error(sel + " shows through Settings");
+    }
+    await press("back", q(".sback"), () => !q(".settings") && document.activeElement === box);
     // /resume is the keyboard route into the same panel.
     box.focus();
     type(box, "/res");
