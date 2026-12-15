@@ -19,6 +19,7 @@ use windows::core::{w, PCWSTR};
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Shell::{
@@ -29,6 +30,37 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetWindowLongPtrW, RegisterWindowMessageW, SetWindowLongPtrW, SetWindowPos,
     GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, STYLESTRUCT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
+
+/// Blur-behind for Windows 10 1809 up to Windows 11 21H2, through the undocumented
+/// `SetWindowCompositionAttribute`. `window_vibrancy::apply_blur` makes the same call but ignores
+/// its result, so a refused request would still be reported as glass; here it is `false`, and the
+/// caller falls back to a solid background.
+fn enable_blur_behind(hwnd: HWND) -> bool {
+    #[repr(C)]
+    struct AccentPolicy {
+        accent_state: u32,
+        accent_flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+    #[repr(C)]
+    struct CompositionAttribData {
+        attrib: u32,
+        data: *mut AccentPolicy,
+        size: usize,
+    }
+    type SetWca = unsafe extern "system" fn(HWND, *mut CompositionAttribData) -> i32;
+    const WCA_ACCENT_POLICY: u32 = 0x13;
+    const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
+    unsafe {
+        let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else { return false };
+        let Some(f) = GetProcAddress(user32, windows::core::s!("SetWindowCompositionAttribute")) else { return false };
+        let set: SetWca = std::mem::transmute(f);
+        let mut policy = AccentPolicy { accent_state: ACCENT_ENABLE_BLURBEHIND, accent_flags: 2, gradient_color: 0, animation_id: 0 };
+        let mut data = CompositionAttribData { attrib: WCA_ACCENT_POLICY, data: &mut policy, size: std::mem::size_of::<AccentPolicy>() };
+        set(hwnd, &mut data) != 0
+    }
+}
 
 pub struct WindowsDock;
 
@@ -394,9 +426,9 @@ impl DockPlatform for WindowsDock {
         match glass_for_build(windows_build_number()) {
             WinGlass::Solid => return GlassMode::Solid,
             WinGlass::Blur => {
-                return match window_vibrancy::apply_blur(win, None) {
-                    Ok(()) => GlassMode::Native,
-                    Err(_) => GlassMode::Solid,
+                return match hwnd_of(win) {
+                    Some(hwnd) if enable_blur_behind(hwnd) => GlassMode::Native,
+                    _ => GlassMode::Solid,
                 };
             }
             WinGlass::Acrylic => {}
