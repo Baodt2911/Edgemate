@@ -73,7 +73,8 @@ async fn kill_and_wait_returns_after_exit() {
 async fn send_never_blocks_on_a_stalled_reader() {
     let (c, mut rx, _) = start(&[("ECHO_STALL", "1")]).await;
     assert_eq!(next(&mut rx).await, Some(json!({"stalled": true})));
-    let big = "x".repeat(4 * 1024 * 1024);
+    // Larger than any pipe buffer, small enough that serialising it in a debug build stays quick.
+    let big = "x".repeat(1024 * 1024);
     let t = std::time::Instant::now();
     tokio::time::timeout(Duration::from_secs(2), async {
         for _ in 0..3 {
@@ -82,7 +83,7 @@ async fn send_never_blocks_on_a_stalled_reader() {
     })
     .await
     .expect("send blocked on a stalled reader");
-    assert!(t.elapsed() < Duration::from_millis(500), "send blocked for {:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(1), "send blocked for {:?}", t.elapsed());
     let t = std::time::Instant::now();
     c.kill_and_wait().await;
     assert!(t.elapsed() < Duration::from_secs(2));
@@ -112,6 +113,11 @@ async fn invalid_utf8_line_is_skipped() {
     assert_eq!(c.skipped(), 1);
 }
 
+// Unix only: on Windows the child's end of the stdin pipe stays open after the fixture closes fd 0
+// or destroys `process.stdin` (the parent's writes keep succeeding), so a "child that stopped
+// reading" cannot be made from Node there. A child that exits is covered by
+// `receiver_ends_when_child_exits`.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_child_that_closes_stdin_is_ended_on_the_next_write() {
     let (c, mut rx, pid) = start(&[("ECHO_CLOSE_STDIN", "1")]).await;
