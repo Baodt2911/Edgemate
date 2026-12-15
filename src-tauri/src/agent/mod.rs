@@ -8,6 +8,8 @@ pub mod launch;
 pub mod manager;
 pub mod probe;
 pub mod process;
+#[cfg(windows)]
+pub mod process_windows;
 pub mod telemetry;
 
 use crate::config::AgentKind;

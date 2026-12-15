@@ -42,6 +42,10 @@ pub struct Reservation {
 }
 
 impl Reservation {
+    pub const fn new() -> Self {
+        Self { registered: None, busy: false }
+    }
+
     pub fn should_apply(&self, new: Rect) -> bool {
         self.registered != Some(new)
     }

@@ -43,6 +43,11 @@ pub fn launch(bin: &Path, args: &[String]) -> bool {
         let Some(path) = crate::agent::launch::find_program(&program) else { continue };
         let mut cmd = std::process::Command::new(path);
         cmd.args(argv).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0100_0000); // CREATE_BREAKAWAY_FROM_JOB
+        }
         if let Ok(mut child) = cmd.spawn() {
             // Reap it when it ends, without holding anything up.
             std::thread::spawn(move || {

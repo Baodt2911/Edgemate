@@ -80,6 +80,7 @@ fn set_agent_choice(app: tauri::AppHandle, agent: config::AgentKind, model: Stri
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    agent::process::init();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| shell::on_second_instance(app, &args)))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())

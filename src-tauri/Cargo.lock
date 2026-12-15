@@ -1005,6 +1005,8 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+ "window-vibrancy",
+ "windows",
  "x11rb",
 ]
 

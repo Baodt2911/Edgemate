@@ -6,6 +6,14 @@ Items for a tester with real hardware. Each phase 5 task appends `- [ ]` items b
 
 - [ ] `cargo test` (lib + the fake-CLI suites, not `live_cli`) passes on Windows; list any test that needed to be skipped.
 - [ ] `edgemate --toggle` with Edgemate not running starts it and shows the dock.
+- [ ] `Ctrl+Alt+A` while another (non-Administrator) app has focus shows the dock and typing works at once.
+- [ ] The dock reserves the right edge (maximize a window: it stops at the dock); hiding releases the strip.
+- [ ] After 20 show/hide cycles the dock is still absent from the taskbar and Alt+Tab (`GetWindowLong(GWL_EXSTYLE)` has `TOOLWINDOW`, not `APPWINDOW`).
+- [ ] Restart `explorer.exe` while the dock is shown: the strip comes back. Change resolution/scale/taskbar side: the dock follows. Sign out while shown: the strip is gone after login.
+- [ ] Kill Edgemate in Task Manager during an answer: no `claude`/`codex`/`agy`/`node` process remains. Quit does the same.
+- [ ] Windows 11 22H2+: Acrylic stays blurred when the dock has no focus; Windows 10: solid dark.
+- [ ] Sign-in opens Windows Terminal (or `cmd`), including a CLI path with spaces; the terminal survives Edgemate quitting.
+- [ ] No console window flashes for any CLI; every CLI answers one prompt including `agy`.
 
 ## macOS
 

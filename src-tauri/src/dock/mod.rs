@@ -5,6 +5,8 @@ pub mod linux;
 pub mod platform;
 pub mod stub;
 pub mod win_logic;
+#[cfg(windows)]
+pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
@@ -22,7 +24,11 @@ pub fn platform() -> &'static dyn DockPlatform {
     {
         &linux::LINUX
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        &windows::WINDOWS
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         &stub::STUB
     }

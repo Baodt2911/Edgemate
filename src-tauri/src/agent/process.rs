@@ -44,6 +44,8 @@ pub struct GuardedChild {
 #[derive(Clone, Debug)]
 pub struct TreeHandle {
     pid: Option<u32>,
+    #[cfg(windows)]
+    job: Option<std::sync::Arc<super::process_windows::JobHandle>>,
 }
 
 impl TreeHandle {
@@ -55,7 +57,15 @@ impl TreeHandle {
                 libc::kill(-(p as i32), libc::SIGKILL);
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            if let Some(j) = &self.job {
+                super::process_windows::kill_job(j);
+            } else if let Some(p) = self.pid {
+                super::process_windows::kill_tree_by_snapshot(p);
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
         let _ = self.pid;
     }
 }
@@ -86,6 +96,12 @@ impl GuardedChild {
     }
 }
 
+/// Initialize per-OS process-tree protection at application startup.
+pub fn init() {
+    #[cfg(windows)]
+    super::process_windows::init_app_job();
+}
+
 /// Start `spec`. The child dies with its handle (`kill_on_drop`).
 pub fn spawn(spec: SpawnSpec) -> io::Result<GuardedChild> {
     let mut cmd = Command::new(&spec.program);
@@ -98,7 +114,14 @@ pub fn spawn(spec: SpawnSpec) -> io::Result<GuardedChild> {
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = cmd.spawn()?;
-    let tree = TreeHandle { pid: child.id() };
+    let pid = child.id();
+    #[cfg(windows)]
+    let job = pid.and_then(super::process_windows::assign_child_job).map(std::sync::Arc::new);
+    let tree = TreeHandle {
+        pid,
+        #[cfg(windows)]
+        job,
+    };
     Ok(GuardedChild { stdin: child.stdin.take(), stdout: child.stdout.take(), stderr: child.stderr.take(), child, tree })
 }
 
@@ -123,9 +146,7 @@ pub fn process_running(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        // Filled in with the Windows module (OpenProcess + GetExitCodeProcess).
-        let _ = pid;
-        false
+        super::process_windows::process_running(pid)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
