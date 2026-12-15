@@ -119,3 +119,39 @@ fn docs_follow_the_documented_structure() {
         assert!(ok, "docs name must be kebab-case: {}", path.display());
     }
 }
+
+#[test]
+fn product_spec_is_tracked_and_follows_its_format() {
+    // The project's own spec is a tracked document in docs/spec/, separate from the local superpowers specs.
+    let index = repo_file("docs/spec/README.md");
+    for part in ["PHẢI", "KHÔNG ĐƯỢC", "Xác minh", "Trạng thái", "AREA-N"] {
+        assert!(index.contains(part), "docs/spec/README.md must define {part}");
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut ids = std::collections::HashSet::new();
+    let mut files = 0;
+    for entry in std::fs::read_dir(root.join("docs/spec")).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if name == "README.md" || !name.ends_with(".vi.md") {
+            continue;
+        }
+        files += 1;
+        let text = std::fs::read_to_string(&path).unwrap();
+        let area = name.trim_end_matches(".vi.md").to_uppercase();
+        let mut count = 0;
+        for line in text.lines().filter(|l| l.starts_with("| ") && !l.starts_with("| ID") && !l.starts_with("|--")) {
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            let id = cells[1];
+            assert!(id.starts_with(&format!("{area}-")), "{name}: id {id} must start with {area}-");
+            assert!(id[area.len() + 1..].chars().all(|c| c.is_ascii_digit()), "{name}: bad id {id}");
+            assert!(ids.insert(id.to_string()), "duplicate requirement id {id}");
+            assert!(cells.len() >= 6, "{name}: {id} needs ID | requirement | status | verification");
+            assert!(["Đạt", "Chưa chạy", "Chưa làm"].contains(&cells[3]), "{name}: {id} has unknown status {}", cells[3]);
+            assert!(!cells[4].is_empty(), "{name}: {id} has no verification");
+            count += 1;
+        }
+        assert!(count > 0, "{name} has no requirements");
+    }
+    assert!(files >= 5, "expected one spec file per area");
+}

@@ -52,6 +52,10 @@ Linux WebKitGTK aborts when focus or a document caret moves at the wrong time (c
 - The harness (`scripts/webkit-smoke.js` + `webkit-focus.js`, driven by `webkit-smoke.py`) mocks IPC per command; commands it does not mock fail the strict cases (`actions`, `stream`) by name.
 - Tracked documents are in `docs/` (structure and naming rules: `docs/README.md`): `docs/testing/linux-test-runner.vi.md` is the source for case names and what each script covers, in Vietnamese.
 
+## Product spec
+
+`docs/spec/` is the tracked product specification (Vietnamese, one file per area, one requirement per row with ID, status and verification; format in `docs/spec/README.md`). Change behaviour → change its row in the same commit. `src-tauri/tests/docs.rs` checks the format.
+
 ## Plans and specs
 
 Superpowers plans and specs are local working files, never committed: write them to `.superpowers/plans/` and `.superpowers/specs/` (git-ignored, with the `sdd/` ledgers), not to `docs/superpowers/` (the default of the skills; this repository overrides it). Names: `YYYY-MM-DD-<topic>-plan.md` and `YYYY-MM-DD-<topic>-design.md`.
