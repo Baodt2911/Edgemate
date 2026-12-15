@@ -101,7 +101,7 @@ async fn streams_text_and_tools() {
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "world".into() },
             AgentEvent::Tool { conv_id: "c1".into(), call_id: "t1".into(), kind: ToolKind::Command, title: "ls".into() },
             AgentEvent::Tool { conv_id: "c1".into(), call_id: "t2".into(), kind: ToolKind::FileEdit, title: "/tmp/notes.md".into() },
-            AgentEvent::Tool { conv_id: "c1".into(), call_id: "t3".into(), kind: ToolKind::Other, title: "WebFetch".into() },
+            AgentEvent::Tool { conv_id: "c1".into(), call_id: "t3".into(), kind: ToolKind::Other, title: "WebFetch: https://example.com".into() },
             AgentEvent::ToolDone { conv_id: "c1".into(), call_id: "t1".into(), output: "a\nb".into(), exit_code: None, ok: false },
             AgentEvent::ToolDone { conv_id: "c1".into(), call_id: "t2".into(), output: String::new(), exit_code: None, ok: true },
             AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "end_turn".into() },
