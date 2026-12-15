@@ -32,7 +32,7 @@
 | CHAT-28 | A turn the agent starts by itself (a background task it ran finished after the answer) MUST be shown and recorded as a new answer marked "continued after a background task"; it MUST NOT be dropped. | Pass | `cargo test --test claude_fake`, `cargo test --lib recorder::`, `EDGE_CASE=details npm run test:focus` |
 | CHAT-29 | A command that ends after its turn (agy runs long ones async) MUST still update its tool call with its result. | Pass | `cargo test --test acp_fake` |
 | CHAT-30 | The agent's plan (todo list) MUST show as "done/total steps" next to the time and as a checklist in the details; compaction and retries MUST show as the live status. | Pass | `cargo test --test codex_fake`, `--test acp_fake`, `cargo test --lib agent::claude`, `src/components/Message.details.test.ts` |
-| CHAT-31 | Claude's compaction and retry messages are read as `system/status` `compacting` and `system/api_retry` (attempt, max_retries, retry_delay_ms); these names are from the docs and were not seen live. | Not run | `cargo test --lib agent::claude` (parsing only) |
+| CHAT-31 | Claude's compaction and retries MUST be read from `system/status` `compacting` and `system/api_retry` (attempt, max_retries, retry_delay_ms); these names come from the docs and were not seen live. | Not run | `cargo test --lib agent::claude` (parsing only) |
 | CHAT-32 | The tray MUST say how many chats are answering (a disabled first menu line on Linux, where trays have no tooltip; the tooltip on Windows and macOS). | Pass | `cargo test --lib shell::`, `cargo test --lib history::` |
 | CHAT-33 | A notification when an answer finishes while the dock is hidden SHOULD be offered as an opt-in setting. | Not built | Needs the notification plugin (a new dependency) |
 
