@@ -139,6 +139,7 @@
 
   async function run() {
     await until("dock ready", () => q("textarea") && events["open-settings"] && !q(".dock.away"));
+    if (window.auditLong) return window.auditLong({ q, all, until, click, emit });
     if (window.auditFocus) return window.auditFocus({ q, all, until, click, emit });
     await settings();
     await checkToolbar();

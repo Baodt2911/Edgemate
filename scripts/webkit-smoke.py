@@ -1,6 +1,8 @@
 """Run the built dock in a fresh WebKitGTK view on the runner's virtual display."""
 import base64
 import os
+import json
+import statistics
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,6 +22,19 @@ from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, WebKit2, Atspi, GdkX11
 class Assets(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+
+def rss_kib(pid):
+    proc = Path("/proc") / str(pid)
+    try:
+        status = (proc / "status").read_text().splitlines()
+        rss = next((int(l.split()[1]) for l in status if l.startswith("VmRSS:")), 0)
+        children = set()
+        for file in (proc / "task").glob("*/children"):
+            children.update(file.read_text().split())
+    except (FileNotFoundError, ProcessLookupError):
+        return 0
+    return rss + sum(rss_kib(child) for child in children)
 
 
 def main():
@@ -43,6 +58,9 @@ def main():
             png = base64.b64encode(icon.read_bytes()).decode("ascii")
             script = f"window.previewImage = 'data:image/png;base64,{png}';\n" + script
         script = f"window.focusCase = '{case}';\n" + (root / "scripts/webkit-focus.js").read_text(encoding="utf-8") + "\n" + script
+    if os.getenv("EDGE_LONG"):
+        png = base64.b64encode((root / "src-tauri/icons/128x128.png").read_bytes()).decode("ascii")
+        script = f"window.previewImage = 'data:image/png;base64,{png}';\n" + (root / "scripts/webkit-long.js").read_text() + "\n" + script
     os.chdir(root / "build")
     manager = WebKit2.UserContentManager()
     manager.add_script(WebKit2.UserScript.new(
@@ -75,9 +93,19 @@ def main():
         Gtk.main_quit()
 
     samples = {}
+    metrics = []
 
     def on_title(webview, _):
         title = webview.get_title() or ""
+        if title.startswith("BASE "):
+            samples["before"] = rss_kib(os.getpid())
+        if title.startswith("LONG "):
+            data = json.loads(title[5:])
+            data.update(beforeKiB=samples["before"], rssKiB=rss_kib(os.getpid()))
+            metrics.append(data)
+            print("LONG", json.dumps(data), flush=True)
+            if len(metrics) == 3:
+                print("MEDIAN", {key: statistics.median(m[key] for m in metrics) for key in data})
         if title.startswith("GLASS "):
             _, stage, name, *bounds = title.split()
             pixels = Gdk.pixbuf_get_from_window(window.get_window(), *map(int, bounds)).get_pixels()
@@ -123,7 +151,7 @@ def main():
 
     view.connect("notify::title", on_title)
     view.connect("web-process-terminated", lambda _, reason: finish(f"CRASH {reason}"))
-    GLib.timeout_add_seconds(45, lambda: finish("TIMEOUT waiting for the dock"))
+    GLib.timeout_add_seconds(180 if os.getenv("EDGE_LONG") else 45, lambda: finish("TIMEOUT waiting for the dock"))
     with ThreadingHTTPServer(("127.0.0.1", 0), Assets) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         port = 1420 if os.getenv("EDGE_VITE") else server.server_port
@@ -131,7 +159,7 @@ def main():
         Gtk.main()
         server.shutdown()
     window.destroy()
-    return 0 if passed else 1
+    return 0 if passed and (not os.getenv("EDGE_LONG") or len(metrics) == 3) else 1
 
 
 if __name__ == "__main__":

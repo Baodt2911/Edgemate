@@ -19,6 +19,7 @@
     "build:recovery": "cargo build --locked --manifest-path src-tauri/Cargo.toml -j 1",
     "test:plans": "bash scripts/test-plans.sh",
     "test:webkit": "xvfb-run -a dbus-run-session -- env EDGE_TEST_DISPLAY=Xvfb WEBKIT_DISABLE_COMPOSITING_MODE=1 /usr/bin/python3 scripts/webkit-smoke.py",
+    "test:long": "EDGE_LONG=1 npm run test:webkit",
     "test:focus": "EDGE_FOCUS_AUDIT=1 npm run test:webkit"
   },
   "license": "MIT",

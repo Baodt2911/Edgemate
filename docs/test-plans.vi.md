@@ -77,3 +77,7 @@ Trên Windows và macOS, thử lại các thao tác này với Narrator hoặc V
 Dùng `python3 scripts/renderer-report.py` với stdin chỉ gồm tín hiệu và tên module đã lọc, ví dụ `SIGSEGV libnvidia-eglcore.so`. Kết quả chỉ cho biết frame xuất hiện. Không gửi core, câu hỏi, đường dẫn hoặc ảnh. Log của dock cho biết lần reload, chờ map và khôi phục xong. Bản nháp chỉ phục hồi đến lần Rust xác nhận trong RAM, mất khi Quit. Kiểm tra lịch sử nếu gửi tin chưa có phản hồi.
 
 Trên cùng máy QA NVIDIA với cùng build, fixture và số vòng, chạy Edgemate mặc định rồi chạy một tiến trình riêng với `WEBKIT_DISABLE_COMPOSITING_MODE=1`. Ghi phiên bản driver, WebKitGTK, số vòng, tín hiệu, lần remap và số lần phục hồi của từng lượt. **NOT RUN** trên NVIDIA. Xvfb dùng compositing tắt chỉ kiểm tra chức năng.
+
+### Hội thoại dài
+
+Chạy `npm run build` rồi `npm run test:long`. Trên Linux Xvfb, WebKitGTK 2.52.6, build 2bc53aa, 3 lượt mở luân phiên hai chat 500 tin có 250 bảng, 250 nút Copy và 10 PNG cho trung vị 222 ms tới frame chứa 9 ảnh, P95 gõ 17 ms và P95 cuộn 17 ms (30 mẫu mỗi loại mỗi lượt). Tổng RSS cây fixture trước/sau mỗi lượt lấy trung vị 553868/583432 KiB, có thể đếm lặp trang chia sẻ. Lần đầu mở 608 ms. Chưa đặt ngưỡng hoặc kết luận rò bộ nhớ từ ba lượt.
