@@ -36,4 +36,7 @@ describe("liveActivity", () => {
     expect(liveActivity({ thinking: false, text: "", tools: [] })).toEqual({ mode: "working" });
     expect(liveActivity({ thinking: false, text: "Hi", tools: [tool("command", "ls", true)] })).toEqual({ mode: "working" });
   });
+  it("names a call that runs even after some text was shown", () => {
+    expect(liveActivity({ thinking: false, text: "Let me check", tools: [tool("command", "npm test")] })).toEqual({ mode: "tool", kind: "command", title: "npm test" });
+  });
 });

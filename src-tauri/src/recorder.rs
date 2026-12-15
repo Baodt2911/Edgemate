@@ -415,18 +415,29 @@ impl Recorder {
                 }
                 Op::Tool { seq, call_id, kind, title } => {
                     if let Some(i) = at(&c, *seq) {
-                        c.messages[i].tools.retain(|t| t.call_id != *call_id);
-                        c.messages[i].tools.push(crate::history::ToolSummary { call_id: call_id.clone(), kind: *kind, title: crate::history::bound_title(title), output: String::new(), cut: false, exit_code: None, ok: None });
+                        // Like the history's upsert: a relabel keeps the call's place and its result.
+                        let title = crate::history::bound_title(title);
+                        match c.messages[i].tools.iter_mut().find(|t| t.call_id == *call_id) {
+                            Some(t) => {
+                                t.kind = *kind;
+                                t.title = title;
+                            }
+                            None => c.messages[i].tools.push(crate::history::ToolSummary { call_id: call_id.clone(), kind: *kind, title, output: String::new(), cut: false, exit_code: None, ok: None }),
+                        }
                     }
                 }
                 Op::ToolDone { seq, call_id, output, exit_code, ok } => {
                     if let Some(i) = at(&c, *seq) {
-                        if let Some(t) = c.messages[i].tools.iter_mut().find(|t| t.call_id == *call_id) {
-                            let (o, cut) = crate::history::bound_output(output);
-                            t.output = o;
-                            t.cut = cut;
-                            t.exit_code = *exit_code;
-                            t.ok = Some(*ok);
+                        let (o, cut) = crate::history::bound_output(output);
+                        match c.messages[i].tools.iter_mut().find(|t| t.call_id == *call_id) {
+                            Some(t) => {
+                                t.output = o;
+                                t.cut = cut;
+                                t.exit_code = *exit_code;
+                                t.ok = Some(*ok);
+                            }
+                            // Kept, as the history keeps a result whose start it never saw.
+                            None => c.messages[i].tools.push(crate::history::ToolSummary { call_id: call_id.clone(), kind: crate::agent::ToolKind::Other, title: String::new(), output: o, cut, exit_code: *exit_code, ok: Some(*ok) }),
                         }
                     }
                 }
@@ -878,6 +889,27 @@ mod tests {
 
     fn notices(r: &Recorder) -> Vec<String> {
         r.take_live().into_iter().filter_map(|e| if let AgentEvent::Notice { code, .. } = e { Some(code) } else { None }).collect()
+    }
+
+    #[test]
+    fn unsaved_tool_calls_keep_their_place_and_result_when_read() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Codex, "q", &[session(AgentKind::Codex, "th-1"), ev("accepted")]);
+        h.fail_writes(true);
+        let tool = |id: &str, title: &str| AgentEvent::Tool { conv_id: "c".into(), call_id: id.into(), kind: ToolKind::Command, title: title.into() };
+        r.on_event(&tool("a", "first"), 3);
+        r.on_event(&tool("b", "second"), 3);
+        r.on_event(&AgentEvent::ToolDone { conv_id: "c".into(), call_id: "a".into(), output: "OUT-A".into(), exit_code: Some(0), ok: true }, 3);
+        r.on_event(&tool("a", "first, relabelled"), 3);
+        r.on_event(&AgentEvent::ToolDone { conv_id: "c".into(), call_id: "late".into(), output: "OUT-L".into(), exit_code: None, ok: false }, 3);
+        r.on_event(&ev("end"), 9);
+        let c = r.load("c").unwrap();
+        let t = &c.messages[1].tools;
+        assert_eq!(t.iter().map(|x| x.title.as_str()).collect::<Vec<_>>(), vec!["first, relabelled", "second", ""], "a relabel keeps the call's place");
+        assert_eq!((t[0].output.as_str(), t[0].ok), ("OUT-A", Some(true)), "and its result");
+        assert_eq!((t[1].ok, t[2].output.as_str()), (None, "OUT-L"), "a result with no start is kept");
+        assert!(c.messages[1].elapsed_ms.is_some(), "the duration of an answer still waiting to be saved");
     }
 
     #[test]

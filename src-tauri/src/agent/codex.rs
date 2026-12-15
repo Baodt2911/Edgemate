@@ -94,6 +94,11 @@ fn tool_done(item: &Value) -> Option<(String, Option<i32>, bool)> {
             // The paths are the item's title (sent again at the end): no output is kept.
             Some((String::new(), None, item.get("status").and_then(Value::as_str) == Some("completed")))
         }
+        // The other calls have no output of their own worth keeping: only how they ended.
+        "mcpToolCall" | "dynamicToolCall" | "webSearch" | "imageGeneration" | "collabAgentToolCall" => {
+            let status = item.get("status").and_then(Value::as_str);
+            Some((String::new(), None, !matches!(status, Some("failed" | "declined" | "interrupted"))))
+        }
         _ => None,
     }
 }
@@ -543,3 +548,24 @@ impl AgentBackend for CodexBackend {
         Some(self.thread_id.clone())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn every_call_that_starts_also_ends() {
+        // Each item type `tool_of` shows must give `tool_done` a result, or the dock keeps it "running".
+        for t in ["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "imageGeneration", "collabAgentToolCall"] {
+            let item = json!({"type": t, "id": "x", "status": "completed", "command": "ls", "tool": "t", "changes": []});
+            assert!(tool_of(&item).is_some(), "{t} starts");
+            assert!(tool_done(&item).is_some(), "{t} must end");
+        }
+        let failed = json!({"type": "mcpToolCall", "id": "x", "status": "failed", "tool": "t"});
+        assert_eq!(tool_done(&failed).map(|d| d.2), Some(false));
+        let done = json!({"type": "webSearch", "id": "x", "status": "completed"});
+        assert_eq!(tool_done(&done).map(|d| d.2), Some(true));
+    }
+}
+

@@ -76,6 +76,8 @@ export function chatFromStored(c: Conversation): ChatState {
       text: m.text,
       tools: m.tools.map((t) => ({ kind: t.kind, title: t.title, output: t.output, cut: t.cut, exitCode: t.exit_code, ok: t.ok })),
       elapsedMs: m.elapsed_ms ?? undefined,
+      // An answer still running when it was read counts from its real start.
+      startedAt: m.status === "running" && m.elapsed_ms == null ? m.started_at : undefined,
       images: [],
       imagePaths: m.images,
       agent: m.agent,
@@ -113,8 +115,8 @@ function patchLast(s: ChatState, f: (m: Msg) => Msg): Msg[] {
 }
 
 /** The answer ended now: its duration and no more thinking. */
-function ended(m: Msg, now: number): Msg {
-  return { ...m, thinking: false, elapsedMs: m.startedAt === undefined ? m.elapsedMs : Math.max(0, now - m.startedAt) };
+function ended(m: Msg, now: number, status: MsgStatus): Msg {
+  return { ...m, status, thinking: false, elapsedMs: m.startedAt === undefined ? m.elapsedMs : Math.max(0, now - m.startedAt) };
 }
 
 export function applyEvent(s: ChatState, ev: AgentEvent, now = Date.now()): ChatState {
@@ -135,11 +137,19 @@ export function applyEvent(s: ChatState, ev: AgentEvent, now = Date.now()): Chat
         }),
       };
     case "tool_done":
-      return { ...s, messages: patchLast(s, (m) => ({ ...m, tools: m.tools.map((t) => (t.id === ev.call_id ? { ...t, output: ev.output, exitCode: ev.exit_code, ok: ev.ok } : t)) })) };
+      return {
+        ...s,
+        messages: patchLast(s, (m) => {
+          const result = { output: ev.output, exitCode: ev.exit_code, ok: ev.ok };
+          // A result whose start was never seen is still a call (as the history keeps it).
+          const tools = m.tools.some((t) => t.id === ev.call_id) ? m.tools.map((t) => (t.id === ev.call_id ? { ...t, ...result } : t)) : [...m.tools, { id: ev.call_id, kind: "other" as const, title: "", ...result }];
+          return { ...m, tools };
+        }),
+      };
     case "turn_end":
-      return { ...s, running: false, messages: patchLast(s, (m) => ended(m, now)) };
+      return { ...s, running: false, messages: patchLast(s, (m) => ended(m, now, "done")) };
     case "error":
-      return { ...s, running: false, messages: patchLast(s, (m) => ended(m, now)), error: { code: ev.code, hint: ev.hint } };
+      return { ...s, running: false, messages: patchLast(s, (m) => ended(m, now, "error")), error: { code: ev.code, hint: ev.hint } };
     case "notice": {
       // Insert just before the in-progress assistant message of this turn.
       const msgs = s.messages.slice();

@@ -140,6 +140,21 @@ describe("how long a turn ran", () => {
     s = applyEvent(s, { type: "error", conv_id: "c1", code: "crashed" }, 3000);
     expect(s.messages.at(-1)?.elapsedMs).toBe(2000);
   });
+  it("is marked done or failed at once, not only after a reload", () => {
+    let s = userMessage(createChat("c1"), "hi", [], null, 0);
+    s = applyEvent(s, { type: "turn_end", conv_id: "c1", stop_reason: "end_turn" }, 10);
+    expect(s.messages.at(-1)?.status).toBe("done");
+    let e = userMessage(createChat("c1"), "hi", [], null, 0);
+    e = applyEvent(e, { type: "error", conv_id: "c1", code: "crashed" }, 10);
+    expect(e.messages.at(-1)?.status).toBe("error");
+  });
+  it("a reopened running answer counts from when it started", () => {
+    const c = chatFromStored({ id: "c1", folder: "/w", running: true, choice: { agent: "codex", model: null, effort: null }, messages: [
+      { seq: 2, role: "assistant", text: "part", agent: "codex", model: null, status: "running", images: [], tools: [], started_at: 5000 },
+      { seq: 3, role: "assistant", text: "old", agent: "codex", model: null, status: "done", images: [], tools: [], started_at: 1000, elapsed_ms: 10 },
+    ] });
+    expect(c.messages.map((m) => m.startedAt)).toEqual([5000, undefined]);
+  });
   it("is read from a saved answer", () => {
     const c = chatFromStored({ id: "c1", folder: "/w", running: false, choice: { agent: "codex", model: null, effort: null }, messages: [
       { seq: 1, role: "assistant", text: "x", agent: "codex", model: null, status: "done", images: [], tools: [], elapsed_ms: 4200 },
@@ -158,6 +173,11 @@ describe("tool details", () => {
     s = applyEvent(s, { type: "tool_done", conv_id: "c1", call_id: "a", output: "x\ny", exit_code: 0, ok: true });
     const t = s.messages.at(-1)!.tools;
     expect(t.map((x) => [x.title, x.output, x.exitCode, x.ok])).toEqual([["ls -la", "x\ny", 0, true], ["pwd", undefined, undefined, undefined]]);
+  });
+  it("a result for a call whose start was missed is kept as a call of its own", () => {
+    let s = userMessage(createChat("c1"), "hi");
+    s = applyEvent(s, { type: "tool_done", conv_id: "c1", call_id: "z", output: "late", exit_code: 0, ok: true });
+    expect(s.messages.at(-1)!.tools).toMatchObject([{ id: "z", kind: "other", title: "", output: "late", ok: true }]);
   });
   it("updates a relabelled call instead of adding another", () => {
     let s = userMessage(createChat("c1"), "hi");

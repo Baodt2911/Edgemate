@@ -92,8 +92,8 @@ pub struct StoredMessage {
     pub tools: Vec<ToolSummary>,
     /// How long an answer ran (None while it runs, or for an answer saved before this was kept).
     pub elapsed_ms: Option<i64>,
-    /// When the row was created (queued writes use it to work out the duration).
-    #[serde(skip)]
+    /// When the row was created in ms (the dock counts a running answer from it; queued writes use
+    /// it to work out the duration).
     pub started_at: i64,
 }
 

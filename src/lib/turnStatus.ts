@@ -24,12 +24,10 @@ export function turnTimeLabel(m: { running: boolean; startedAt?: number; elapsed
 
 export type LiveActivity = { mode: "thinking" } | { mode: "tool"; kind: ToolKind; title: string } | { mode: "working" };
 
-/** What the agent is doing right now, for the status under the time. */
+/** What the agent is doing right now: the call that has no result yet, else thinking, else nothing special. */
 export function liveActivity(m: { thinking?: boolean; text: string; tools: { kind: ToolKind; title: string; ok?: boolean | null }[] }): LiveActivity {
   if (m.thinking) return { mode: "thinking" };
-  if (!m.text) {
-    const open = [...m.tools].reverse().find((x) => x.ok === undefined || x.ok === null);
-    if (open) return { mode: "tool", kind: open.kind, title: open.title };
-  }
+  const open = [...m.tools].reverse().find((x) => x.ok === undefined || x.ok === null);
+  if (open) return { mode: "tool", kind: open.kind, title: open.title };
   return { mode: "working" };
 }
