@@ -16,8 +16,12 @@ const WM_DISPLAYCHANGE: u32 = 0x007E;
 const WM_DPICHANGED: u32 = 0x02E0;
 
 const GWL_EXSTYLE_WPARAM: usize = (-20isize) as usize;
+const GWL_STYLE_WPARAM: usize = (-16isize) as usize;
 const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 const WS_EX_APPWINDOW: u32 = 0x0004_0000;
+const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
+const WS_MINIMIZEBOX: u32 = 0x0002_0000;
+const WS_SYSMENU: u32 = 0x0008_0000;
 
 /// Compute the final right-edge AppBar rectangle from the primary monitor rect, the rect
 /// returned by `ABM_QUERYPOS`, and the desired physical dock width.
@@ -75,6 +79,14 @@ pub fn fix_exstyle(style: u32) -> u32 {
     (style | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW
 }
 
+/// The dock has no caption, so it must not own the system caption buttons either. Tao keeps
+/// `WS_CAPTION` on an undecorated window (for its shadow) and `WS_SYSMENU` with it, and DWM then
+/// draws the red close button in the top-right corner while the window is active (seen on
+/// Windows 10). Other style bits (the resize frame) are kept.
+pub fn fix_style(style: u32) -> u32 {
+    style & !(WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)
+}
+
 /// What the Windows subclass procedure should do for a received window message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -85,6 +97,7 @@ pub enum Action {
     WindowPosChanged,
     FullScreen(bool),
     FixExStyle,
+    FixStyle,
     RemoveSync,
     RemoveAndUnsubclass,
 }
@@ -103,6 +116,7 @@ pub fn decide(msg: u32, wparam: usize, lparam: isize, taskbar_created: u32) -> A
         WM_WINDOWPOSCHANGED => Action::WindowPosChanged,
         WM_DISPLAYCHANGE | WM_DPICHANGED => Action::Recompute,
         WM_STYLECHANGING if wparam == GWL_EXSTYLE_WPARAM => Action::FixExStyle,
+        WM_STYLECHANGING if wparam == GWL_STYLE_WPARAM => Action::FixStyle,
         WM_ENDSESSION if wparam != 0 => Action::RemoveSync,
         WM_DESTROY => Action::RemoveAndUnsubclass,
         _ => Action::Ignore,
@@ -224,6 +238,14 @@ mod tests {
     fn exstyle_is_idempotent() {
         let s = fix_exstyle(0x40000 | 0x8);
         assert_eq!(fix_exstyle(s), s);
+    }
+
+    #[test]
+    fn fix_style_drops_caption_buttons_and_keeps_the_rest() {
+        let thickframe = 0x0004_0000;
+        let s = fix_style(thickframe | 0x0008_0000 | 0x0002_0000 | 0x0001_0000 | 0x1000_0000);
+        assert_eq!(s, thickframe | 0x1000_0000);
+        assert_eq!(fix_style(s), s);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use super::geometry::{Rect, Step};
 use super::platform::{DockPlatform, GlassMode};
 use super::stub::monitor_work_area;
 use super::win_logic::{
-    appbar_rect, decide, fix_exstyle, glass_for_build, Action, Reservation, WinGlass, WM_APP_BAR,
+    appbar_rect, decide, fix_exstyle, fix_style, glass_for_build, Action, Reservation, WinGlass, WM_APP_BAR,
 };
 use super::{
     logical_screen_width, min_width_for, physical_width, plan_resize, work_area_dock_rect, Placement, CURRENT, LIVE, PENDING,
@@ -28,7 +28,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetWindowLongPtrW, RegisterWindowMessageW, SetWindowLongPtrW, SetWindowPos,
-    GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, STYLESTRUCT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, HWND_TOPMOST, STYLESTRUCT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
 
 /// Blur-behind for Windows 10 1809 up to Windows 11 21H2, through the undocumented
@@ -249,6 +249,12 @@ unsafe extern "system" fn subclass_proc(
                 s.styleNew = fix_exstyle(s.styleNew);
             }
         }
+        Action::FixStyle => {
+            if lparam.0 != 0 {
+                let s = unsafe { &mut *(lparam.0 as *mut STYLESTRUCT) };
+                s.styleNew = fix_style(s.styleNew);
+            }
+        }
         Action::Recompute => {
             recompute_from_subclass(hwnd);
         }
@@ -310,6 +316,8 @@ impl DockPlatform for WindowsDock {
         unsafe {
             let cur = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
             let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, fix_exstyle(cur) as isize);
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, fix_style(style) as isize);
             let tc = RegisterWindowMessageW(w!("TaskbarCreated"));
             TASKBAR_CREATED.store(tc, Ordering::SeqCst);
             if !SUBCLASSED.swap(true, Ordering::SeqCst) {
