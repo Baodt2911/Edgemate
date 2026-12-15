@@ -75,7 +75,7 @@ const WEEKDAY = {
 };
 const two = (n: number) => String(n).padStart(2, "0");
 
-/** "đặt lại sau 2 giờ 14 phút", or a clock time and weekday when more than a day away; "" when unknown. */
+/** "resets in 2 hours 14 min", or a clock time and weekday when more than a day away; "" when unknown. */
 export function resetText(w: QuotaWindow, nowSec: number, lang: Lang): string {
   if (w.resets_at === null) return "";
   const diff = w.resets_at - nowSec;

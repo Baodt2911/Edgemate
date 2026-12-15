@@ -4,7 +4,7 @@ async function verifyLongChat(q, all, readingTop) {
   if (all(".md pre").length !== 250 || all(".md .copy").length !== 250) throw Error("copy duplication")
   if (q(".md script,.md img,.md [onclick]")) throw Error("unsafe Markdown")
   if (!q(".md table") || !q(".me .imgbtn")) throw Error("missing fixture")
-  if (q("textarea").value !== "đang nhập") throw Error("lost input")
+  if (q("textarea").value !== "typing") throw Error("lost input")
 }
 
 window.auditLong = async ({q, all, until}) => {
@@ -53,7 +53,7 @@ window.auditLong = async ({q, all, until}) => {
     const input=[], scroll=[];
     for (let i=0;i<30;i++) {
       const t=performance.now();
-      type(i%2 ? "đang nhập" : "đang nhập.");
+      type(i%2 ? "typing" : "typing.");
       await frame(); input.push(performance.now()-t);
     }
     await verifyLongChat(q,all,readingTop);

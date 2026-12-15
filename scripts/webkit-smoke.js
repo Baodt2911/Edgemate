@@ -85,7 +85,7 @@
         case "send_prompt":
           setTimeout(async () => {
             if (strict) emit("agent-event",{conv_id:args.convId,type:"text_delta",text:"First\n\n```js\nexample\n```\n\n"});
-            emit("agent-event", { conv_id: args.convId, type: "text_delta", text: "Xin chào bạn!\n\nBạn cần hỗ trợ gì?" });
+            emit("agent-event", { conv_id: args.convId, type: "text_delta", text: "Hello there!\n\nHow can I help?" });
             await held;
             emit("agent-event", { conv_id: args.convId, type: "turn_end", stop_reason: "end_turn" });
           }, 50);
@@ -186,10 +186,10 @@
           if (log.scrollHeight < log.clientHeight + 200) throw Error("the transcript is too short to test sending from far up");
           log.scrollTop = 0;
         }
-        box.value = "Kiểm tra " + i;
+        box.value = "Test " + i;
         box.dispatchEvent(new Event("input", { bubbles: true }));
         box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-        await until("mock reply " + i, () => all(".ai")[i]?.textContent.includes("Xin chào") && !q(".chipbtn").disabled);
+        await until("mock reply " + i, () => all(".ai")[i]?.textContent.includes("Hello") && !q(".chipbtn").disabled);
         await new Promise(resolve => setTimeout(resolve, 150));
         if (log.scrollHeight - log.scrollTop - log.clientHeight > 4) throw Error("the new message and its reply are not in view after sending (" + i + ")");
       }
@@ -209,7 +209,7 @@
         await until("quota close", () => !q(".rpop"));
       }
       if (i === 2) {
-        box.value = "Một\nHai\nBa\nBốn";
+        box.value = "One\nTwo\nThree\nFour";
         box.dispatchEvent(new Event("input", { bubbles: true }));
         await until("multiline composer", () => box.clientHeight > 70);
       }
@@ -289,7 +289,7 @@
     await new Promise(resolve => setTimeout(resolve, 180));
     document.title = "SNAP floating";
     await new Promise(resolve => setTimeout(resolve, 180));
-    box.value = "Một\nHai\nBa\nBốn\nNăm";
+    box.value = "One\nTwo\nThree\nFour\nFive";
     box.dispatchEvent(new Event("input", { bubbles: true }));
     await until("editor grows above last notice", () => box.clientHeight > 95 && clear());
     chat.scrollTop -= 215;

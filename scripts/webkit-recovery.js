@@ -1,5 +1,5 @@
 function verifyRestored(q, counts) {
-  if (q(".ctitle").textContent !== "Hội thoại A" || !q("textarea").value.includes("nháp A")) throw Error("wrong draft")
+  if (q(".ctitle").textContent !== "Conversation A" || !q("textarea").value.includes("draft A")) throw Error("wrong draft")
   if (q(".att img")?.naturalWidth !== 128 || q(".lb,.hist,.picker")) throw Error("image or overlay")
   if (counts.send !== 0 || counts.cancel !== 0 || counts.ready !== 1) throw Error("replayed request")
   if (document.querySelectorAll(".ai").length !== 1) throw Error("duplicate reply")
@@ -24,10 +24,10 @@ function verifyRestored(q, counts) {
       case "recovery_ready": count("ready"); return null;
       case "send_prompt": count("send"); return 1;
       case "cancel_prompt": count("cancel"); return null;
-      case "list_conversations": return args.offset ? [] : [{ id: "a", title: "Hội thoại A", agent: "codex", updated_at: Date.now(), running: !ended, unread: false }];
+      case "list_conversations": return args.offset ? [] : [{ id: "a", title: "Conversation A", agent: "codex", updated_at: Date.now(), running: !ended, unread: false }];
       case "load_conversation": return { id: "a", folder: "/mock", running: !ended, turn: ended ? null : 1,
         choice: { agent: "codex", model: null, effort: null },
-        messages: [message(1, "user", "Hội thoại A"), message(2, "assistant", ended ? "Trả lời xong" : "Đang trả lời")] };
+        messages: [message(1, "user", "Conversation A"), message(2, "assistant", ended ? "Answer done" : "Answering")] };
       case "import_drop": return { files: [{ path: "/mock/file.png", url: image() }], overflow: 0 };
       case "image_data": await new Promise((resolve) => setTimeout(resolve, 400)); return image();
       case "open_conversation": return null;
@@ -36,20 +36,20 @@ function verifyRestored(q, counts) {
   };
 
   window.auditRecovery = async ({ q, until, click, emit }) => {
-    const restored = () => q(".ctitle")?.textContent === "Hội thoại A" && q("textarea").value.includes("nháp A") && q(".att img")?.naturalWidth > 0;
+    const restored = () => q(".ctitle")?.textContent === "Conversation A" && q("textarea").value.includes("draft A") && q(".att img")?.naturalWidth > 0;
     if (!second) {
       click(q(".history-toggle"));
       await until("history", () => q(".hist .open"));
       click(q(".hist .open"));
       await until("running chat", () => !q(".hist") && q(".ai") && q(".model-chip").disabled);
       const box = q("textarea");
-      box.value = "nháp A ";
+      box.value = "draft A ";
       box.dispatchEvent(new Event("input", { bubbles: true }));
       emit("files-dropping", { id: 1, count: 1 });
       await until("image", () => q(".att img")?.naturalWidth > 0);
       await until("snapshot confirmed", () => {
         const draft = confirmed?.drafts.find(([id]) => id === "a")?.[1];
-        return confirmed?.active === "a" && draft?.text.includes("nháp A") && draft.atts.length === 1;
+        return confirmed?.active === "a" && draft?.text.includes("draft A") && draft.atts.length === 1;
       });
       post({ type: "ready-to-crash" });
       return;

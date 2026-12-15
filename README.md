@@ -1,6 +1,5 @@
 # Edgemate
 
-*Read this in Vietnamese: [README.vi.md](README.vi.md).*
 
 ## What it is
 
@@ -105,7 +104,7 @@ npm ci
 npm run tauri build
 ```
 
-On Linux, run `npm run test:plans` for phases 4 and 5 or `npm run test:plans -- ui` for the dock and WebKitGTK recovery checks. These use simulated agents. See the [test guide in Vietnamese](docs/testing/linux-test-runner.vi.md) for prerequisites and [hardware checks](docs/testing/hardware-checklist.md) for native desktop behavior.
+On Linux, run `npm run test:plans` (the full local suite) or `npm run test:plans -- ui` for the dock and WebKitGTK recovery checks. These use simulated agents. See the [test guide](docs/testing/linux-test-runner.md) for prerequisites and [hardware checks](docs/testing/hardware-checklist.md) for native desktop behavior.
 
 ## License
 

@@ -99,14 +99,14 @@ export async function auditStress({ q, all, until, click, emit, calls }) {
 
   try {
     box.focus();
-    type("Kiểm tra");
+    type("Test");
     box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    await until("mock reply", () => q(".ai")?.textContent.includes("Xin chào") && !q(".chipbtn").disabled);
+    await until("mock reply", () => q(".ai")?.textContent.includes("Hello") && !q(".chipbtn").disabled);
     document.title = "MEM startup 0";
     await wait(100);
     await group("switches", 100, switchOnce);
     await group("popups", 100, popupOnce);
-    type("Bản nháp ");
+    type("Draft ");
     emit("files-dropping", { id: 1, count: 1 });
     await until("attachment", () => q(".att .peek img")?.naturalWidth > 0);
     box.focus();

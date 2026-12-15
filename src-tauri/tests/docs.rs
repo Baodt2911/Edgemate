@@ -36,14 +36,6 @@ fn readme_has_the_required_sections() {
 }
 
 #[test]
-fn vietnamese_readme_has_the_same_number_of_sections() {
-    let en = repo_file("README.md");
-    let vi = repo_file("README.vi.md");
-    assert_eq!(h2_count(&vi), h2_count(&en), "README.vi.md and README.md section counts differ");
-    assert!(h2_count(&en) >= 10);
-}
-
-#[test]
 fn readme_lists_the_six_packages_and_checksums() {
     let en = repo_file("README.md");
     for needle in [".deb", ".AppImage", ".msi", ".exe", ".dmg", "Apple Silicon", "Intel", "SHA256SUMS.txt"] {
@@ -103,10 +95,10 @@ fn docs_follow_the_documented_structure() {
     assert!(ignore.lines().any(|l| l.trim() == ".superpowers/"), ".gitignore must keep .superpowers/ out of git");
     // docs/README.md defines the structure.
     let index = repo_file("docs/README.md");
-    for part in ["docs/testing/", "docs/design/", ".superpowers/plans/", ".superpowers/specs/", "kebab-case", ".vi.md"] {
+    for part in ["docs/testing/", "docs/design/", ".superpowers/plans/", ".superpowers/specs/", "kebab-case", "docs/spec/"] {
         assert!(index.contains(part), "docs/README.md must define {part}");
     }
-    // Names: lower-case kebab-case, an optional `.vi` language mark, nothing else.
+    // Names: lower-case kebab-case, nothing else.
     let mut all = Vec::new();
     files_under(&root.join("docs"), &mut all);
     for path in all {
@@ -124,7 +116,7 @@ fn docs_follow_the_documented_structure() {
 fn product_spec_is_tracked_and_follows_its_format() {
     // The project's own spec is a tracked document in docs/spec/, separate from the local superpowers specs.
     let index = repo_file("docs/spec/README.md");
-    for part in ["PHẢI", "KHÔNG ĐƯỢC", "Xác minh", "Trạng thái", "AREA-N"] {
+    for part in ["MUST", "MUST NOT", "Verification", "Status", "AREA-N"] {
         assert!(index.contains(part), "docs/spec/README.md must define {part}");
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -133,12 +125,12 @@ fn product_spec_is_tracked_and_follows_its_format() {
     for entry in std::fs::read_dir(root.join("docs/spec")).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        if name == "README.md" || !name.ends_with(".vi.md") {
+        if name == "README.md" || !name.ends_with(".md") {
             continue;
         }
         files += 1;
         let text = std::fs::read_to_string(&path).unwrap();
-        let area = name.trim_end_matches(".vi.md").to_uppercase();
+        let area = name.trim_end_matches(".md").to_uppercase();
         let mut count = 0;
         for line in text.lines().filter(|l| l.starts_with("| ") && !l.starts_with("| ID") && !l.starts_with("|--")) {
             let cells: Vec<&str> = line.split('|').map(str::trim).collect();
@@ -147,7 +139,7 @@ fn product_spec_is_tracked_and_follows_its_format() {
             assert!(id[area.len() + 1..].chars().all(|c| c.is_ascii_digit()), "{name}: bad id {id}");
             assert!(ids.insert(id.to_string()), "duplicate requirement id {id}");
             assert!(cells.len() >= 6, "{name}: {id} needs ID | requirement | status | verification");
-            assert!(["Đạt", "Chưa chạy", "Chưa làm"].contains(&cells[3]), "{name}: {id} has unknown status {}", cells[3]);
+            assert!(["Pass", "Not run", "Not built"].contains(&cells[3]), "{name}: {id} has unknown status {}", cells[3]);
             assert!(!cells[4].is_empty(), "{name}: {id} has no verification");
             count += 1;
         }

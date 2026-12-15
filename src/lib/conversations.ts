@@ -34,7 +34,7 @@ export function createDrafts() {
   };
 }
 
-/** "5 phút", "hôm qua", "3 h"…: how long ago, short. */
+/** "5 min", "yesterday", "3 h"…: how long ago, short. */
 export function relativeTime(ts: number, now: number, lang: Lang): string {
   const s = Math.max(0, (now - ts) / 1000);
   const vi = lang === "vi";

@@ -14,14 +14,14 @@ npm run check              # svelte-check
 npm run test -- path/to/file.test.ts    # Vitest (jsdom); omit the path for all
 cargo test --locked --manifest-path src-tauri/Cargo.toml --lib dock::    # Rust, filter by module path
 cargo test --locked --manifest-path src-tauri/Cargo.toml --test claude_fake  # integration suites in src-tauri/tests (never live_cli: it needs real CLIs)
-npm run test:plans -- ui   # the Linux runner (also: 4, 5, all). See docs/testing/linux-test-runner.vi.md for prerequisites
+npm run test:plans -- ui   # the Linux runner (also: 4, 5, all). See docs/testing/linux-test-runner.md for prerequisites
 ```
 
 Real-WebKitGTK checks run on Xvfb with a mocked Tauri IPC and AT-SPI (each needs `npm run build` first):
 
 ```bash
 npm run test:webkit                              # smoke: Settings, 8 replies, popovers, agent/model switches, hide/show
-EDGE_CASE=rail npm run test:focus                # one focus/interaction case; cases are listed in docs/testing/linux-test-runner.vi.md
+EDGE_CASE=rail npm run test:focus                # one focus/interaction case; cases are listed in docs/testing/linux-test-runner.md
 EDGE_WIDTH=320 npm run test:webkit               # check narrow layouts
 npm run test:stress | test:restore | test:long   # 100-cycle stress, renderer-loss recovery, 500-message chat
 npm run test:resize | test:rail                  # drive the real debug binary under Xvfb (test:rail under metacity)
@@ -50,11 +50,15 @@ Linux WebKitGTK aborts when focus or a document caret moves at the wrong time (c
 - Every `src/components/Dock.*.test.ts` mocks `$lib/api` with `vi.mock`, and Vitest throws on any export missing from that mock. A new `api.ts` function must be added to each of those mocks.
 - jsdom has no layout or CSS: geometry, visibility and focus-ring behaviour are only verified by the WebKit scripts. Add the check there, and make it fail on the old code first.
 - The harness (`scripts/webkit-smoke.js` + `webkit-focus.js`, driven by `webkit-smoke.py`) mocks IPC per command; commands it does not mock fail the strict cases (`actions`, `stream`) by name.
-- Tracked documents are in `docs/` (structure and naming rules: `docs/README.md`): `docs/testing/linux-test-runner.vi.md` is the source for case names and what each script covers, in Vietnamese.
+- Tracked documents are in `docs/` (structure and naming rules: `docs/README.md`): `docs/testing/linux-test-runner.md` is the source for case names and what each script covers.
+
+## Language
+
+The project is open source and written in English: docs, code comments, test names, scripts, commit messages. Only the app's UI strings are bilingual (`vi` and `en` in `src/lib/i18n.ts`).
 
 ## Product spec
 
-`docs/spec/` is the tracked product specification (Vietnamese, one file per area, one requirement per row with ID, status and verification; format in `docs/spec/README.md`). Change behaviour → change its row in the same commit. `src-tauri/tests/docs.rs` checks the format.
+`docs/spec/` is the tracked product specification (English, one file per area, one requirement per row with ID, status and verification; format in `docs/spec/README.md`). Change behaviour → change its row in the same commit. `src-tauri/tests/docs.rs` checks the format.
 
 ## Plans and specs
 

@@ -1,0 +1,16 @@
+# Chat
+
+| ID | Requirement | Status | Verification |
+|---|---|---|---|
+| CHAT-1 | Sending MUST scroll to the end; if the send is refused, the previous reading position MUST be restored. | Pass | `src/components/Dock.history.test.ts`, `npm run test:webkit` |
+| CHAT-2 | The Stop button (a large centred square) MUST stop the turn within 5 seconds; a half-typed draft MUST NOT be lost. | Pass | `EDGE_CASE=stream npm run test:focus` |
+| CHAT-3 | A message MUST accept at most 10 images of at most 5 MB each; over the limit MUST give a clear error, never silently drop an image. | Pass | `src/lib/attachments.test.ts` |
+| CHAT-4 | Typing `/`, `$` or `@` MUST suggest the selected agent's commands, skills and files (including `/resume`). | Pass | `src/lib/autocomplete.test.ts` |
+| CHAT-5 | Every answer MUST carry a label with the agent icon and a dim model name. | Pass | `src/components/Message.test.ts` |
+| CHAT-6 | Switching agent mid-chat MUST show one thin line "Switched to ..."; consecutive switches MUST collapse into one line. | Pass | `src/lib/chatStore.test.ts`, `npm run test:webkit` (exactly 8 switch lines) |
+| CHAT-7 | The agent MUST NOT be switchable while a turn is running; the button is dimmed with a hint. | Pass | `src/components/SwitchAgent.test.ts` |
+| CHAT-8 | The context ring MUST show `used/window` for the open (chat, agent); grey when unknown; yellow from 70%, red from 85%. | Pass | `src/lib/quota.test.ts`, `src/components/ContextRing.test.ts` |
+| CHAT-9 | The quota ring MUST show the highest effective window of the agent; an expired window MUST NOT colour it; agy reports no quota, so the ring is hidden. | Pass | `src/lib/quota.test.ts`, `src/components/QuotaRing.test.ts` |
+| CHAT-10 | Exhausted quota MUST show a dismissible banner and a "Use another agent" button that opens the model picker (not a small menu); choosing MUST NOT send anything. | Pass | `EDGE_CASE=quota npm run test:focus` |
+| CHAT-11 | A turn error MUST be shown as a translated string chosen by error code, never the CLI's raw error text. | Pass | `src/lib/chatStore.test.ts` |
+| CHAT-12 | A chat of 500 messages MUST still scroll and accept typing smoothly, without losing messages. | Pass | `npm run test:long` |

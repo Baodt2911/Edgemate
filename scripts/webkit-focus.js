@@ -11,15 +11,15 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
       if (cmd === "save_attachment") return "/mock/test.png";
       if (cmd === "send_prompt") current = { id: args.convId, agent: args.agent, title: args.text, updated_at: Date.now(), running: false, unread: false };
       if (cmd === "list_conversations" && current && !args.offset) {
-        return withOldChat ? [current, { ...current, id: "old", title: "Câu hỏi trước" }] : [current];
+        return withOldChat ? [current, { ...current, id: "old", title: "Earlier question" }] : [current];
       }
       if (cmd === "load_conversation" && withOldChat) {
         const old = args.id === "old";
         return {
           id: args.id, folder: "/mock", running: false, choice: {agent: "codex", model: null, effort: null},
           messages: [
-            {seq: 1, role: "user", text: old ? "Câu hỏi trước" : current.title, agent: null, status: "done", images: [], tools: []},
-            {seq: 2, role: "assistant", text: old ? "**Trả lời trước**\n\n- Một\n- Hai" : "Xin chào bạn!", agent: "codex", status: "done", images: [], tools: []},
+            {seq: 1, role: "user", text: old ? "Earlier question" : current.title, agent: null, status: "done", images: [], tools: []},
+            {seq: 2, role: "assistant", text: old ? "**Earlier answer**\n\n- One\n- Two" : "Hello there!", agent: "codex", status: "done", images: [], tools: []},
           ],
         };
       }
@@ -30,8 +30,8 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     const ipc = window.__TAURI_INTERNALS__;
     const invoke = ipc.invoke.bind(ipc);
     const day = 86400000, agents = ["claude", "codex", "agy"];
-    const rows = ["Sửa lỗi crash khi đóng lịch sử", "Viết plan 6A focus", "So sánh Tauri và Electron", "Responsive thanh công cụ dưới ô chat",
-      "Kéo độ rộng dock chưa mượt", "Popover chọn model bị cắt", "Một tiêu đề rất dài để kiểm tra việc cắt chữ ở cuối dòng"].map((title, i) =>
+    const rows = ["Fix crash when closing history", "Write plan 6A focus", "Compare Tauri and Electron", "Responsive toolbar under the chat box",
+      "Dragging dock width is not smooth", "Model popover is clipped", "A very long title to check text truncation at the end of the line"].map((title, i) =>
       ({ id: "c" + i, title, agent: agents[i % 3], updated_at: Date.now() - [0.1, 0.3, 0.4, 1.2, 1.6, 4, 20][i] * day, running: false, unread: i === 0 }));
     ipc.invoke = async (cmd, args) => cmd === "list_conversations" ? (args.offset ? [] : rows) : invoke(cmd, args);
   }
@@ -50,11 +50,11 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
   }
   async function reply() {
     box.focus();
-    box.value = "Kiểm tra";
+    box.value = "Test";
     box.dispatchEvent(new Event("input", { bubbles: true }));
     const n = all(".ai").length;
     await wait(50);
-    await press("send", q(".send"), () => all(".ai")[n]?.textContent.includes("Xin chào") && !q(".chipbtn").disabled);
+    await press("send", q(".send"), () => all(".ai")[n]?.textContent.includes("Hello") && !q(".chipbtn").disabled);
   }
   const type = (el, value) => {
     el.value = value;
@@ -105,7 +105,7 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
   if (target === "rail") {
     const order = [...all(".head button")].map(b => b.getAttribute("aria-label"));
     if (order.length !== 4 || order[0] !== "Thu gọn dock") throw Error("header order: " + order);
-    type(box, "bản nháp giữ lại");
+    type(box, "kept draft");
     const base = innerWidth;
     // Watch every frame of the collapse: the content must fade (not jump), and never show in a 52px window.
     await wait(700); // the dock's own entrance fade must be over, or it would count as the collapse
@@ -159,7 +159,7 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     watchingGrow = false;
     const shown = new Set(grow.map(f => f.o.toFixed(2)));
     if (shown.size < 4) throw Error("the content did not slide in, it jumped: " + [...shown]);
-    if (box.value !== "bản nháp giữ lại") throw Error("draft lost: " + box.value);
+    if (box.value !== "kept draft") throw Error("draft lost: " + box.value);
     // Shown again (hotkey) while collapsed: Rust gives the window its full width and the page follows.
     await press("collapse for show", q(".collapse-toggle"), () => innerWidth === 52 && q(".rail.ready"));
     emit("dock-hidden");
@@ -191,7 +191,7 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     };
     await press("load", q(".history-toggle"), () => all(".hist .row").length === 7);
     // A warning must not sit on the search box, and the quit prompt must stay reachable.
-    emit("hotkey-error", { message: "Ctrl+Alt+A đang được ứng dụng khác dùng" });
+    emit("hotkey-error", { message: "Ctrl+Alt+A is in use by another application" });
     await until("warning", () => q(".toast"));
     const search = q(".hist input").getBoundingClientRect(), warn = q(".toast").getBoundingClientRect();
     await snap("history-warning");
@@ -230,7 +230,7 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
   if (target === "stream") {
     const release = deferReply();
     type(box,"prompt");
-    await press("stream", q(".send"), () => q(".ai")?.textContent.includes("hỗ trợ"));
+    await press("stream", q(".send"), () => q(".ai")?.textContent.includes("help"));
     click(q(".model-chip"));
     box.dispatchEvent(new KeyboardEvent("keydown",{key:"M",code:"KeyM",ctrlKey:true,shiftKey:true,bubbles:true}));
     await wait(150);
@@ -260,7 +260,7 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
   }
   await reply();
   if (target === "actions") {
-    type(box,"nháp B");
+    type(box,"draft B");
     await press("history", q(".history-toggle"), () => q(".hist input"));
     type(q(".hist input"),"A");
     await until("filter", () => q(".hist .title")?.textContent === "A" && !q(".hist .foot"));
@@ -298,8 +298,8 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
   }
   if (target === "preview") {
     await press("history", q(".history-toggle"), () => all(".hist .open").length === 2);
-    await press("saved chat", all(".hist .open")[1], () => q(".ai")?.textContent.includes("Trả lời trước") && document.activeElement === box);
-    box.value = "Bản nháp ";
+    await press("saved chat", all(".hist .open")[1], () => q(".ai")?.textContent.includes("Earlier answer") && document.activeElement === box);
+    box.value = "Draft ";
     box.dispatchEvent(new Event("input", { bubbles: true }));
     document.title = "PASTE IMAGE";
     await until("pasted image", () => q(".att .peek img")?.naturalWidth > 0);
@@ -322,14 +322,14 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     await press("remove attachment", q(".att .rm"), () => !q(".att") && document.activeElement === box);
   }
   if (target === "switch-chat") {
-    box.value = "Bản nháp";
+    box.value = "Draft";
     box.dispatchEvent(new Event("input", { bubbles: true }));
     for (let i = 0; i < 10; i++) {
       const old = i % 2 === 0;
       await press("history", q(".history-toggle"), () => q(".hist input") === document.activeElement && all(".hist .open").length === 2);
       await press("switch chat " + i, all(".hist .open")[old ? 1 : 0], () =>
-        !q(".hist") && q(".ai")?.textContent.includes(old ? "Trả lời trước" : "Xin chào") &&
-        document.activeElement === box && box.value === (old ? "" : "Bản nháp"));
+        !q(".hist") && q(".ai")?.textContent.includes(old ? "Earlier answer" : "Hello") &&
+        document.activeElement === box && box.value === (old ? "" : "Draft"));
     }
   }
   if (!target || target === "tab") {
@@ -414,5 +414,5 @@ async function assertStreaming(q, calls) {
 }
 function assertFiltered(q, calls) {
   if (calls("delete_conversation") !== 1 || calls("delete_all_conversations")) throw Error("wrong deletion")
-  if (q(".hist .row") || q("textarea").value !== "nháp B") throw Error("filter or draft changed")
+  if (q(".hist .row") || q("textarea").value !== "draft B") throw Error("filter or draft changed")
 }
