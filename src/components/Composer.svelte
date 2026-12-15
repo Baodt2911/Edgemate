@@ -352,7 +352,7 @@
       <div class="folder-slot">
         <button class="chipbtn folder-chip" type="button" aria-label={folderLabel}
           title={folderLabel + "\n" + t(folderLocked ? "folderLocked" : "chooseFolder", lang)} disabled={folderLocked} onclick={onfolder}>
-          <span aria-hidden="true">📁</span><span class="fname">{folderLabel}</span>
+          <svg class="fico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg><span class="fname">{folderLabel}</span>
         </button>
       </div>
     </div>

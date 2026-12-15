@@ -74,6 +74,7 @@ button{font:inherit;color:inherit}
 .folder-slot{flex:1 0 34px;min-width:34px;container:folder / inline-size}
 .folder-chip{max-width:100%}
 .fname{overflow:hidden;text-overflow:ellipsis}
+.fico{width:15px;height:15px;flex:none;opacity:.85}
 @container folder (width < 124px){
   .folder-chip{width:34px;justify-content:center;padding-inline:0}
   .fname{display:none}
