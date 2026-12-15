@@ -103,6 +103,7 @@ fn conv_of(ev: &AgentEvent) -> &str {
     match ev {
         AgentEvent::TextDelta { conv_id, .. }
         | AgentEvent::Thinking { conv_id }
+        | AgentEvent::Task { conv_id, .. }
         | AgentEvent::Tool { conv_id, .. }
         | AgentEvent::ToolDone { conv_id, .. }
         | AgentEvent::Session { conv_id, .. }
@@ -191,7 +192,7 @@ impl Recorder {
                 st.compacted = true;
                 Some(st)
             }
-            Telemetry::RateLimit(_) => None,
+            Telemetry::RateLimit(_) | Telemetry::Idle(_) => None,
         }
     }
 
@@ -555,7 +556,7 @@ impl Recorder {
                 None
             }
             // Reasoning is shown while it happens and not kept.
-            AgentEvent::Thinking { .. } => None,
+            AgentEvent::Thinking { .. } | AgentEvent::Task { .. } => None,
             AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. } => {
                 let r = turns.remove(&conv)?;
                 drop(turns);

@@ -60,6 +60,24 @@ async function turn() {
     return result({ subtype: "success", is_error: false, stop_reason: "end_turn", result: "" });
   }
   delta("Hello ");
+  if (env.FAKE_TASKS === "1") {
+    // Shaped like a recorded session: a subagent inside the turn, a foreground command (not shown),
+    // and a background command that ends after the result.
+    const sys = (o) => out({ type: "system", ...o, session_id: "s-1" });
+    sys({ subtype: "task_started", task_id: "a1", tool_use_id: "tu1", description: "Count files", subagent_type: "general-purpose", is_backgrounded: false, task_type: "local_agent", prompt: "run ls" });
+    sys({ subtype: "task_progress", task_id: "a1", tool_use_id: "tu1", description: "Running Count files", subagent_type: "general-purpose", last_tool_name: "Bash", usage: { total_tokens: 10, tool_uses: 1, duration_ms: 5 } });
+    sys({ subtype: "task_updated", task_id: "a1", patch: { status: "completed", end_time: 1 } });
+    sys({ subtype: "task_notification", task_id: "a1", tool_use_id: "tu1", status: "completed", output_file: "/tmp/x", summary: "There are 0 files" });
+    sys({ subtype: "task_started", task_id: "f1", tool_use_id: "tu2", description: "Sleep 8", is_backgrounded: false, task_type: "local_bash" });
+    sys({ subtype: "task_notification", task_id: "f1", tool_use_id: "tu2", status: "completed", summary: "Sleep 8" });
+    sys({ subtype: "task_started", task_id: "b1", tool_use_id: "tu3", description: "Sleep 25 then echo", is_backgrounded: true, task_type: "local_bash" });
+    result({ subtype: "success", is_error: false, stop_reason: "end_turn", result: "" });
+    setTimeout(() => {
+      sys({ subtype: "task_updated", task_id: "b1", patch: { status: "completed", end_time: 2 } });
+      sys({ subtype: "task_notification", task_id: "b1", tool_use_id: "tu3", status: "completed", summary: "Sleep 25 then echo" });
+    }, 100);
+    return;
+  }
   if (env.FAKE_STEER_WAIT === "1") {
     // A message written while the turn runs is read inside it (as the real CLI does).
     const text = await new Promise((r) => (steerWait = r));

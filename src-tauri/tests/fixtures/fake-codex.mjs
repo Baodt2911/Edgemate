@@ -41,6 +41,16 @@ async function runTurn(id) {
   out({ method: "item/started", params: { threadId: thread, turnId: id, item: { type: "userMessage", id: "u1" } } });
   out({ method: "item/started", params: { threadId: thread, turnId: id, item: { type: "agentMessage", id: "a1" } } });
   out({ method: "item/agentMessage/delta", params: { threadId: thread, turnId: id, itemId: "a1", delta: "Hello " } });
+  if (env.FAKE_SUBAGENT === "1") {
+    // As recorded: the activity items come on the main thread, the subagent works on its own one.
+    const act = (kind, itemId) => ({ type: "subAgentActivity", id: itemId, kind, model: kind === "started" ? "gpt-sub" : null, agentThreadId: "th-sub", agentPath: "/root/count" });
+    out({ method: "item/started", params: { threadId: thread, turnId: id, item: act("started", "call_s") } });
+    out({ method: "turn/started", params: { threadId: "th-sub", turn: { id: "tu-sub", status: "inProgress" } } });
+    out({ method: "item/started", params: { threadId: "th-sub", turnId: "tu-sub", item: { type: "commandExecution", id: "cs", command: "ls | wc -l", status: "inProgress" } } });
+    out({ method: "item/agentMessage/delta", params: { threadId: "th-sub", turnId: "tu-sub", itemId: "x", delta: "SUBAGENT TEXT" } });
+    out({ method: "turn/completed", params: { threadId: "th-sub", turn: { id: "tu-sub", items: [], status: "completed", error: null } } });
+    out({ method: "item/started", params: { threadId: thread, turnId: id, item: act("completed", "subagent-completed-tu-sub") } });
+  }
   if (env.FAKE_STEER_WAIT === "1") {
     const text = await new Promise((r) => (current.steer = r));
     out({ method: "item/agentMessage/delta", params: { threadId: thread, turnId: id, itemId: "a1", delta: "steered:" + text } });

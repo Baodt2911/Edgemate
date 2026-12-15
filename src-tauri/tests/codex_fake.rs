@@ -565,3 +565,27 @@ async fn steering_with_no_turn_running_is_refused() {
     assert_eq!(b.steer(Prompt::text("x")).await, Err(SteerError::NoTurn));
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_subagent_is_reported_with_what_it_runs_and_its_own_text_stays_out() {
+    use edgemate_lib::agent::{TaskKind, TaskState};
+    let b = start(&[("FAKE_SUBAGENT", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
+    let evs = drain(&mut rx);
+    let tasks: Vec<(String, TaskKind, String, TaskState, Option<String>)> = evs
+        .iter()
+        .filter_map(|e| if let AgentEvent::Task { id, kind, title, state, detail, .. } = e { Some((id.clone(), *kind, title.clone(), *state, detail.clone())) } else { None })
+        .collect();
+    assert_eq!(
+        tasks,
+        vec![
+            ("th-sub".into(), TaskKind::Subagent, "count (gpt-sub)".into(), TaskState::Running, None),
+            ("th-sub".into(), TaskKind::Subagent, "count (gpt-sub)".into(), TaskState::Running, Some("ls | wc -l".into())),
+            ("th-sub".into(), TaskKind::Subagent, "count (gpt-sub)".into(), TaskState::Done, None),
+        ]
+    );
+    assert!(!format!("{evs:?}").contains("SUBAGENT TEXT"), "the subagent's own text is not the answer");
+    assert!(matches!(evs.last(), Some(AgentEvent::TurnEnd { .. })), "its turn end is not ours: {evs:?}");
+    b.shutdown().await;
+}

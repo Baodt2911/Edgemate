@@ -110,6 +110,31 @@ fn tool_of(block: &Value) -> Option<(ToolKind, String)> {
     })
 }
 
+/// A task the dock shows (subagents and background commands; a foreground command is a tool call).
+struct ShownTask {
+    kind: super::TaskKind,
+    title: String,
+    background: bool,
+}
+
+fn task_kind(task_type: &str) -> super::TaskKind {
+    match task_type {
+        t if t.contains("agent") => super::TaskKind::Subagent,
+        "local_bash" => super::TaskKind::Shell,
+        _ => super::TaskKind::Other,
+    }
+}
+
+fn task_state(status: &str) -> Option<super::TaskState> {
+    Some(match status {
+        "completed" => super::TaskState::Done,
+        "failed" => super::TaskState::Failed,
+        "killed" | "stopped" | "cancelled" => super::TaskState::Stopped,
+        "running" => super::TaskState::Running,
+        _ => return None,
+    })
+}
+
 /// The stream shows the model is reasoning (a thinking block started or grew).
 fn is_thinking(ev: &Value) -> bool {
     ev.pointer("/content_block/type").and_then(Value::as_str) == Some("thinking") || ev.pointer("/delta/type").and_then(Value::as_str) == Some("thinking_delta")
@@ -157,6 +182,8 @@ impl PendingCtx {
 }
 
 struct Conn {
+    /// Subagents and background commands shown, by task id (until they end).
+    tasks: std::collections::HashMap<String, ShownTask>,
     telemetry: TelemetryTx,
     ctx_wait: Option<PendingCtx>,
     child: Arc<Child>,
@@ -173,6 +200,38 @@ struct Conn {
 }
 
 impl Conn {
+    /// A `system` task message as a Task event, for subagents and background commands only.
+    fn task_event(&mut self, v: &Value) -> Option<AgentEvent> {
+        let str_of = |k: &str| v.get(k).and_then(Value::as_str);
+        let id = str_of("task_id")?.to_string();
+        let (state, detail) = match str_of("subtype")? {
+            "task_started" => {
+                let kind = task_kind(str_of("task_type").unwrap_or(""));
+                let background = v.get("is_backgrounded").and_then(Value::as_bool) == Some(true);
+                if kind != super::TaskKind::Subagent && !background {
+                    return None; // a foreground command is already a tool call of the answer
+                }
+                let desc = str_of("description").unwrap_or("");
+                let title = match str_of("subagent_type") {
+                    Some(t) if !t.is_empty() => format!("{t}: {desc}"),
+                    _ => desc.to_string(),
+                };
+                self.tasks.insert(id.clone(), ShownTask { kind, title, background });
+                (super::TaskState::Running, None)
+            }
+            "task_progress" => (super::TaskState::Running, str_of("last_tool_name").map(String::from)),
+            "task_updated" => (task_state(v.pointer("/patch/status").and_then(Value::as_str)?)?, None),
+            "task_notification" => (task_state(str_of("status")?)?, str_of("summary").map(String::from)),
+            _ => return None,
+        };
+        let t = self.tasks.get(&id)?;
+        let ev = AgentEvent::Task { conv_id: self.conv_id.clone(), id: id.clone(), kind: t.kind, title: t.title.clone(), background: t.background, state, detail };
+        if str_of("subtype") == Some("task_notification") {
+            self.tasks.remove(&id);
+        }
+        Some(ev)
+    }
+
     fn end(&self, reason: &str) -> AgentEvent {
         AgentEvent::TurnEnd { conv_id: self.conv_id.clone(), stop_reason: reason.into() }
     }
@@ -280,6 +339,13 @@ impl Conn {
                 let _ = self.telemetry.send(Telemetry::RateLimit(RateSource::ClaudeEvent(info.clone())));
             }
             "system" => {
+                if let Some(ev) = self.task_event(&v) {
+                    // In the turn it belongs to the answer; after it, it still reaches the dock.
+                    match self.turn.as_ref() {
+                        Some(t) => { let _ = t.events.send(ev); }
+                        None => { let _ = self.telemetry.send(Telemetry::Idle(ev)); }
+                    }
+                }
                 if v.get("subtype").and_then(Value::as_str) == Some("compact_boundary") {
                     let _ = self.telemetry.send(Telemetry::Compacted);
                 }
@@ -560,7 +626,7 @@ impl ClaudeBackend {
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
         let native = Arc::new(Mutex::new(resume));
-        let conn = Conn { telemetry, ctx_wait: None, child: child.clone(), conv_id: conv_id.clone(), native: native.clone(), edits: Default::default(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
+        let conn = Conn { tasks: Default::default(), telemetry, ctx_wait: None, child: child.clone(), conv_id: conv_id.clone(), native: native.clone(), edits: Default::default(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {

@@ -119,7 +119,9 @@ fn tool_of(item: &Value) -> Option<(ToolKind, String)> {
         "commandExecution" => Some((ToolKind::Command, item.get("command").and_then(Value::as_str).unwrap_or("").to_string())),
         "fileChange" => Some((ToolKind::FileEdit, change_paths(item))),
         "mcpToolCall" => Some((ToolKind::Other, item.get("tool").and_then(Value::as_str).unwrap_or(t).to_string())),
-        "dynamicToolCall" | "webSearch" | "imageGeneration" | "collabAgentToolCall" => Some((ToolKind::Other, t.to_string())),
+        // A subagent call names what it does with the subagent (spawn, wait, send input...).
+        "collabAgentToolCall" => Some((ToolKind::Other, format!("subagent {}", item.get("tool").and_then(Value::as_str).unwrap_or("call")))),
+        "dynamicToolCall" | "webSearch" | "imageGeneration" => Some((ToolKind::Other, t.to_string())),
         _ => None,
     }
 }
@@ -195,6 +197,8 @@ struct Conn {
     reads: std::collections::HashMap<u64, oneshot::Sender<Option<Value>>>,
     /// `turn/steer` requests waiting for their answer, by request id.
     steers: std::collections::HashMap<u64, oneshot::Sender<Result<(), super::manager::SteerError>>>,
+    /// Subagents of the running turn, by their own thread id: their title.
+    subagents: std::collections::HashMap<String, String>,
 }
 
 impl Conn {
@@ -313,7 +317,35 @@ impl Conn {
                         _ => {}
                     }
                 }
+                // A subagent works on its own thread: only what it runs is shown, under its name.
+                if let (Some(th), "item/started") = (thread, m.as_str()) {
+                    if let Some(title) = self.subagents.get(th).cloned() {
+                        let item = p.get("item").cloned().unwrap_or(Value::Null);
+                        if let (Some((_, what)), Some(t)) = (tool_of(&item), self.turn.as_ref()) {
+                            let _ = t.events.send(AgentEvent::Task { conv_id: self.conv_id.clone(), id: th.to_string(), kind: super::TaskKind::Subagent, title, background: false, state: super::TaskState::Running, detail: Some(what) });
+                        }
+                        return;
+                    }
+                }
                 if !self.ours(thread, tid.as_deref()) {
+                    return;
+                }
+                if m == "item/started" && p.pointer("/item/type").and_then(Value::as_str) == Some("subAgentActivity") {
+                    let item = p.get("item").cloned().unwrap_or(Value::Null);
+                    let th = item.get("agentThreadId").and_then(Value::as_str).unwrap_or("").to_string();
+                    let started = item.get("kind").and_then(Value::as_str) == Some("started");
+                    if started {
+                        let name = item.get("agentPath").and_then(Value::as_str).unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+                        let title = match item.get("model").and_then(Value::as_str) {
+                            Some(m) => format!("{name} ({m})"),
+                            None => name,
+                        };
+                        self.subagents.insert(th.clone(), title);
+                    }
+                    if let (Some(title), Some(t)) = (self.subagents.get(&th).cloned(), self.turn.as_ref()) {
+                        let state = if started { super::TaskState::Running } else { super::TaskState::Done };
+                        let _ = t.events.send(AgentEvent::Task { conv_id: self.conv_id.clone(), id: th.clone(), kind: super::TaskKind::Subagent, title, background: false, state, detail: None });
+                    }
                     return;
                 }
                 let Some(t) = self.turn.as_ref() else { return };
@@ -405,6 +437,7 @@ impl Conn {
                                 let _ = done.send(());
                                 return;
                             }
+                            self.subagents.clear();
                             self.turn = Some(Turn { model, events, done, flag, req, id: None, want_interrupt: false, deadline: None });
                         }
                     }
@@ -529,7 +562,7 @@ impl CodexBackend {
         };
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
-        let conn = Conn { telemetry, current_model, child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default(), reads: Default::default(), steers: Default::default() };
+        let conn = Conn { telemetry, current_model, child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default(), reads: Default::default(), steers: Default::default(), subagents: Default::default() };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {

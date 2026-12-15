@@ -28,6 +28,24 @@ pub enum ToolKind {
     Other,
 }
 
+/// Work an agent runs beside its answer: a subagent, or a command left running in the background.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Subagent,
+    Shell,
+    Other,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    Running,
+    Done,
+    Failed,
+    Stopped,
+}
+
 /// Error codes shown to the user. Raw CLI diagnostics never leave the backend.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -51,6 +69,9 @@ pub enum AgentEvent {
     TextDelta { conv_id: String, text: String },
     /// The agent is reasoning (no text yet): the dock shows "Thinking". Never recorded.
     Thinking { conv_id: String },
+    /// A subagent or a background command started, moved on or ended (`id` pairs the updates;
+    /// `detail`: its last tool while it runs, its summary when it ends). Shown, not recorded.
+    Task { conv_id: String, id: String, kind: TaskKind, title: String, background: bool, state: TaskState, detail: Option<String> },
     /// A tool call started. `call_id` pairs it with its ToolDone; the dock shows the (bounded) title.
     Tool { conv_id: String, call_id: String, kind: ToolKind, title: String },
     /// A tool call ended: its output (history, handoff, and the dock's details, bounded).

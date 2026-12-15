@@ -718,3 +718,36 @@ async fn the_manager_steers_the_running_turn_of_a_conversation() {
     assert_eq!(m.steer("c1", Prompt::text("late")).await, Err(SteerError::NoTurn), "the turn is over");
     m.shutdown_all().await;
 }
+
+#[tokio::test]
+async fn subagents_and_background_commands_are_reported_and_foreground_commands_are_not() {
+    use edgemate_lib::agent::{TaskKind, TaskState};
+    let (b, mut t) = start_tel(&[("FAKE_TASKS", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, no_stop()).await;
+    let tasks: Vec<(String, TaskKind, String, bool, TaskState, Option<String>)> = drain(&mut rx)
+        .into_iter()
+        .filter_map(|e| if let AgentEvent::Task { id, kind, title, background, state, detail, .. } = e { Some((id, kind, title, background, state, detail)) } else { None })
+        .collect();
+    assert_eq!(
+        tasks,
+        vec![
+            ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Running, None),
+            ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Running, Some("Bash".into())),
+            ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Done, None),
+            ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Done, Some("There are 0 files".into())),
+            ("b1".into(), TaskKind::Shell, "Sleep 25 then echo".into(), true, TaskState::Running, None),
+        ]
+    );
+    // The background command ends after the turn: it comes outside the turn.
+    let mut idle = vec![];
+    while idle.len() < 2 {
+        match tokio::time::timeout(Duration::from_secs(5), t.recv()).await {
+            Ok(Some(Telemetry::Idle(AgentEvent::Task { id, state, .. }))) => idle.push((id, state)),
+            Ok(Some(_)) => {}
+            _ => break,
+        }
+    }
+    assert_eq!(idle, vec![("b1".to_string(), TaskState::Done), ("b1".to_string(), TaskState::Done)]);
+    b.shutdown().await;
+}

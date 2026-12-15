@@ -267,6 +267,7 @@ pub fn ui_event(ev: AgentEvent) -> Option<AgentEvent> {
     match ev {
         AgentEvent::Tool { conv_id, call_id, kind, title } => Some(AgentEvent::Tool { conv_id, call_id, kind, title: crate::history::bound_title(&title) }),
         AgentEvent::ToolDone { conv_id, call_id, output, exit_code, ok } => Some(AgentEvent::ToolDone { conv_id, call_id, output: crate::history::bound_output(&output).0, exit_code, ok }),
+        AgentEvent::Task { conv_id, id, kind, title, background, state, detail } => Some(AgentEvent::Task { conv_id, id, kind, title: crate::history::bound_title(&title), background, state, detail: detail.map(|d| crate::history::bound_title(&d)) }),
         AgentEvent::Session { .. } | AgentEvent::Accepted { .. } => None,
         // Notices reach the dock once, from the recorder (which decides what the user is told).
         AgentEvent::Notice { .. } => None,
@@ -575,6 +576,13 @@ fn emit_context(app: &AppHandle, recorder: &Recorder) {
 pub fn telemetry_sink(app: AppHandle, recorder: Arc<Recorder>, windows: Arc<crate::context::ContextWindows>, quotas: Arc<crate::quota::QuotaStore>) -> crate::agent::telemetry::TelemetrySink {
     use crate::agent::telemetry::Telemetry;
     Arc::new(move |mut m| {
+        // Work that goes on after the answer (a background command ending) reaches the dock as an event.
+        if let Telemetry::Idle(ev) = m.item {
+            if let Some(e) = ui_event(ev) {
+                let _ = app.emit("agent-event", e);
+            }
+            return;
+        }
         if let Telemetry::RateLimit(src) = &m.item {
             match route_rate(&quotas, m.agent, src, now_secs_i64()) {
                 RateRoute::Updated(q) => {
