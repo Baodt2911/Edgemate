@@ -2,6 +2,8 @@
 pub mod geometry;
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod platform;
 pub mod stub;
 pub mod win_logic;
@@ -28,7 +30,11 @@ pub fn platform() -> &'static dyn DockPlatform {
     {
         &windows::WINDOWS
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        &macos::MACOS
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     {
         &stub::STUB
     }

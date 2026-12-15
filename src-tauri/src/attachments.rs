@@ -185,7 +185,29 @@ async fn clipboard_file(app: &tauri::AppHandle) -> Clip {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+async fn clipboard_file(app: &tauri::AppHandle) -> Clip {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if app
+        .run_on_main_thread(move || {
+            let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
+            let png = unsafe { pb.dataForType(objc2_app_kit::NSPasteboardTypePNG) }
+                .map(|d| d.to_vec())
+                .filter(|b| !b.is_empty());
+            let _ = tx.send(png);
+        })
+        .is_err()
+    {
+        return Clip::Unavailable;
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(3), rx).await {
+        Ok(Ok(Some(bytes))) => Clip::Found(bytes, "image/png"),
+        Ok(Ok(None)) => Clip::NoImageFile,
+        _ => Clip::Unavailable,
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 async fn clipboard_file(_app: &tauri::AppHandle) -> Clip {
     Clip::NoImageFile
 }

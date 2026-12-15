@@ -219,6 +219,13 @@ pub fn setup_tray(app: &AppHandle, cfg: &AppConfig) -> tauri::Result<()> {
         "quit" => crate::commands::quit(app, false),
         _ => {}
     });
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template@2x.png")) {
+            builder = builder.icon(icon).icon_as_template(true);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }

@@ -21,3 +21,10 @@ Items for a tester with real hardware. Each phase 5 task appends `- [ ]` items b
 - [ ] `kill -9` Edgemate during an answer: no `claude`/`codex`/`agy`/`node` process remains (guard). `Cmd+Q` and logout still stop agents and save history.
 - [ ] Launched from Finder (not a terminal), the dock finds `claude`, `codex` and `agy`, including `node` from `nvm`/`fnm`/`volta`; the first catalog probe does not report "not installed".
 - [ ] Sign-in opens Terminal through the `.command` file with no Automation permission prompt; the file is gone afterwards.
+- [ ] `⌃⌥A` shows the dock and typing works at once; no Dock icon, not in `Cmd+Tab`, after 20 show/hide cycles.
+- [ ] The dock covers the right edge of the visible frame (below the menu bar, beside the Dock) of the primary screen.
+- [ ] Vibrancy stays blurred when the dock is not the active app; menu-bar icon is a monochrome template and follows light/dark.
+- [ ] Paste text and a PNG-only clipboard image (screenshot to clipboard) with `Cmd+V` in the input.
+- [ ] Folder picker appears in front of the dock and the dock returns to floating afterwards.
+- [ ] Record whether showing the dock pulls the user out of a full-screen Space; try the `tauri-nspanel` experiment of spec 6.1 and report.
+- [ ] Intel `.dmg`: ad-hoc signed app opens after download (Open Anyway flow).

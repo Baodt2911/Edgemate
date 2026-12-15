@@ -1,0 +1,182 @@
+//! macOS dock platform: floating Accessory window, vibrancy (HudWindow, Active), Edit submenu,
+//! and dialog level lowering.
+//!
+//! Window-class handling sits behind `make_panel` so a later change can swap in `tauri-nspanel`
+//! once validated on real macOS hardware (spec 6.1).
+#![cfg(target_os = "macos")]
+
+use super::geometry::{Rect, Step};
+use super::platform::{DockPlatform, GlassMode};
+use super::stub::monitor_work_area;
+use super::{
+    logical_screen_width, physical_width, plan_resize, work_area_dock_rect, Placement, CURRENT, LIVE, PENDING,
+};
+use crate::config::dock_bounds_for;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{
+    NSApplication, NSFloatingWindowLevel, NSNormalWindowLevel, NSWindow, NSWindowCollectionBehavior,
+};
+use std::sync::atomic::Ordering;
+use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
+use tauri::{AppHandle, Emitter, LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow};
+use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectState};
+
+pub struct MacDock;
+
+pub static MACOS: MacDock = MacDock;
+
+fn ns_window(win: &WebviewWindow) -> Option<&NSWindow> {
+    let ptr = win.ns_window().ok()?;
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: `win.ns_window()` returns a valid `NSWindow*` on the main thread for the window's lifetime.
+    Some(unsafe { &*(ptr as *const NSWindow) })
+}
+
+/// Configure the window's floating panel level and Spaces behavior.
+/// Isolated here so a future `tauri-nspanel` swap touches only this function.
+fn make_panel(win: &WebviewWindow) {
+    if let Some(ns) = ns_window(win) {
+        ns.setLevel(NSFloatingWindowLevel);
+        ns.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+    }
+}
+
+fn install_edit_menu(app: &AppHandle) {
+    let Ok(undo) = PredefinedMenuItem::undo(app, None) else { return };
+    let Ok(redo) = PredefinedMenuItem::redo(app, None) else { return };
+    let Ok(sep) = PredefinedMenuItem::separator(app) else { return };
+    let Ok(cut) = PredefinedMenuItem::cut(app, None) else { return };
+    let Ok(copy) = PredefinedMenuItem::copy(app, None) else { return };
+    let Ok(paste) = PredefinedMenuItem::paste(app, None) else { return };
+    let Ok(select_all) = PredefinedMenuItem::select_all(app, None) else { return };
+    let Ok(edit) = Submenu::with_items(app, "Edit", true, &[&undo, &redo, &sep, &cut, &copy, &paste, &select_all]) else {
+        return;
+    };
+    if let Ok(menu) = Menu::with_items(app, &[&edit]) {
+        let _ = app.set_menu(menu);
+    }
+}
+
+fn activate_app() {
+    if let Some(mtm) = MainThreadMarker::new() {
+        let ns_app = NSApplication::sharedApplication(mtm);
+        #[allow(deprecated)]
+        ns_app.activateIgnoringOtherApps(true);
+    }
+}
+
+impl DockPlatform for MacDock {
+    fn prepare(&self, app: &AppHandle, win: &WebviewWindow) {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        make_panel(win);
+        install_edit_menu(app);
+    }
+
+    fn show(&self, app: &AppHandle, win: &WebviewWindow, width_logical: u32) -> Option<Rect> {
+        let (work, monitor, scale) = self.work_area(app)?;
+        let w = physical_width(width_logical, scale, monitor.w);
+        let b = dock_bounds_for(logical_screen_width(monitor.w, scale));
+        let screen_h = (monitor.h as f64 / scale.max(0.1)).round();
+        let _ = win.set_min_size(Some(LogicalSize::new(b.min_width as f64, 200.0)));
+        let _ = win.set_max_size(Some(LogicalSize::new(b.max_width as f64, screen_h)));
+
+        let rect = work_area_dock_rect(work, monitor, w);
+        let _ = win.set_size(PhysicalSize::new(rect.w, rect.h));
+        let _ = win.set_position(PhysicalPosition::new(rect.x, rect.y));
+        *LIVE.lock().unwrap() = Some(rect);
+        let screen = (monitor.x.max(0) as u32 + monitor.w, monitor.y.max(0) as u32 + monitor.h);
+        *CURRENT.lock().unwrap() = Some(Placement { rect, monitor, screen, reserved: false });
+
+        let _ = win.show();
+        make_panel(win);
+        activate_app();
+        if let Some(ns) = ns_window(win) {
+            ns.makeKeyAndOrderFront(None);
+            if let Some(view) = ns.contentView() {
+                let _ = ns.makeFirstResponder(Some(&*view));
+            }
+        }
+        Some(rect)
+    }
+
+    fn hide(&self, _app: &AppHandle, win: &WebviewWindow) {
+        *CURRENT.lock().unwrap() = None;
+        *LIVE.lock().unwrap() = None;
+        PENDING.store(0, Ordering::SeqCst);
+        if let Some(ns) = ns_window(win) {
+            ns.orderOut(None);
+        } else {
+            let _ = win.hide();
+        }
+    }
+
+    fn focus(&self, win: &WebviewWindow) {
+        activate_app();
+        if let Some(ns) = ns_window(win) {
+            ns.makeKeyWindow();
+            if let Some(view) = ns.contentView() {
+                let _ = ns.makeFirstResponder(Some(&*view));
+            }
+        }
+    }
+
+    fn resize(&self, app: &AppHandle, win: &WebviewWindow, width_logical: u32, final_commit: bool) -> Option<Rect> {
+        let (_, monitor, scale) = self.work_area(app)?;
+        let phys_w = physical_width(width_logical, scale, monitor.w);
+        let old = (*LIVE.lock().unwrap())?;
+        let (steps, new) = plan_resize(old, phys_w);
+        if new != old {
+            for step in steps {
+                match step {
+                    Step::Move { x, y } => {
+                        let _ = win.set_position(PhysicalPosition::new(x, y));
+                    }
+                    Step::Resize { w, h } => {
+                        let _ = win.set_size(PhysicalSize::new(w, h));
+                    }
+                }
+            }
+            *LIVE.lock().unwrap() = Some(new);
+        }
+        if !final_commit {
+            return Some(new);
+        }
+        if let Some(p) = CURRENT.lock().unwrap().as_mut() {
+            p.rect = new;
+        }
+        let _ = app.emit("dock-resized", ());
+        Some(new)
+    }
+
+    fn quit(&self, _app: &AppHandle, _win: &WebviewWindow) {}
+
+    fn work_area(&self, app: &AppHandle) -> Option<(Rect, Rect, f64)> {
+        monitor_work_area(app)
+    }
+
+    fn glass(&self, win: &WebviewWindow) -> GlassMode {
+        match apply_vibrancy(win, NSVisualEffectMaterial::HudWindow, Some(NSVisualEffectState::Active), None) {
+            Ok(()) => GlassMode::Native,
+            Err(_) => GlassMode::Solid,
+        }
+    }
+
+    fn dialog_begin(&self, win: &WebviewWindow) {
+        if let Some(ns) = ns_window(win) {
+            ns.setLevel(NSNormalWindowLevel);
+        }
+        activate_app();
+    }
+
+    fn dialog_end(&self, win: &WebviewWindow) {
+        if let Some(ns) = ns_window(win) {
+            ns.setLevel(NSFloatingWindowLevel);
+        }
+    }
+}
