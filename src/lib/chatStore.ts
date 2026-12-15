@@ -6,11 +6,22 @@ export type ErrorCode = "not_found" | "auth_required" | "start_timeout" | "start
 export type AgentEvent =
   | { type: "text_delta"; conv_id: string; text: string }
   | { type: "thinking"; conv_id: string }
+  | { type: "auto_turn"; conv_id: string }
+  | { type: "task"; conv_id: string; id: string; kind: TaskKind; title: string; background: boolean; state: TaskState; detail: string | null }
+  | { type: "plan"; conv_id: string; steps: PlanStep[] }
+  | { type: "status"; conv_id: string; code: "compacting" | "retrying" | "clear"; attempt: number | null; max: number | null; delay_ms: number | null }
   | { type: "tool"; conv_id: string; kind: ToolKind; title: string; call_id?: string }
   | { type: "tool_done"; conv_id: string; call_id: string; output: string; exit_code: number | null; ok: boolean }
   | { type: "turn_end"; conv_id: string; stop_reason: string }
   | { type: "error"; conv_id: string; code: ErrorCode; hint?: string | null }
   | { type: "notice"; conv_id: string; code: string };
+
+export type TaskKind = "subagent" | "shell" | "other";
+export type TaskState = "running" | "done" | "failed" | "stopped";
+/** A subagent or a background command (`detail`: its last step while it runs, its summary after). */
+export interface TaskInfo { id: string; kind: TaskKind; title: string; background: boolean; state: TaskState; detail: string | null }
+export interface PlanStep { text: string; state: "pending" | "active" | "done" }
+export interface AgentStatus { code: "compacting" | "retrying"; attempt?: number; max?: number; delayMs?: number }
 
 /** A tool call of an answer; `output`, `exitCode` and `ok` arrive when it ends (`cut`: the output is only its end). */
 export interface ToolCall { id?: string; kind: ToolKind; title: string; output?: string; cut?: boolean; exitCode?: number | null; ok?: boolean | null }
@@ -24,6 +35,12 @@ export interface Msg {
   elapsedMs?: number;
   /** The model is reasoning and has shown nothing yet. */
   thinking?: boolean;
+  /** Subagents and background commands started during this answer. */
+  tasks?: TaskInfo[];
+  /** The agent's latest plan (todo list) in this answer. */
+  plan?: PlanStep[];
+  /** Compacting or retrying, while it lasts. */
+  agentStatus?: AgentStatus;
   /** Image URLs of a user message, in [Image #n] order. */
   images?: string[];
   /** Saved image files of a reopened message (their URLs are loaded when shown). */
@@ -39,11 +56,13 @@ export interface ChatState {
   convId: string;
   messages: Msg[];
   running: boolean;
+  /** Background commands and subagents of this chat still running (also after the answer). */
+  background: Record<string, TaskInfo>;
   error?: { code: ErrorCode; hint?: string | null };
 }
 
 export function createChat(convId: string): ChatState {
-  return { convId, messages: [], running: false };
+  return { convId, messages: [], running: false, background: {} };
 }
 
 /** The agent starts in the folder chosen before the first message; later changes would be ignored. */
@@ -71,6 +90,7 @@ export function chatFromStored(c: Conversation): ChatState {
   return {
     convId: c.id,
     running: false,
+    background: {},
     messages: c.messages.map((m) => ({
       role: m.role,
       text: m.text,
@@ -125,7 +145,7 @@ function patchLast(s: ChatState, f: (m: Msg) => Msg): Msg[] {
 
 /** The answer ended now: its duration and no more thinking. */
 function ended(m: Msg, now: number, status: MsgStatus): Msg {
-  return { ...m, status, thinking: false, elapsedMs: m.startedAt === undefined ? m.elapsedMs : Math.max(0, now - m.startedAt) };
+  return { ...m, status, thinking: false, agentStatus: undefined, elapsedMs: m.startedAt === undefined ? m.elapsedMs : Math.max(0, now - m.startedAt) };
 }
 
 export function applyEvent(s: ChatState, ev: AgentEvent, now = Date.now()): ChatState {
@@ -135,6 +155,31 @@ export function applyEvent(s: ChatState, ev: AgentEvent, now = Date.now()): Chat
       return { ...s, messages: patchLast(s, (m) => ({ ...m, text: m.text + ev.text, thinking: false })) };
     case "thinking":
       return { ...s, messages: patchLast(s, (m) => ({ ...m, thinking: true })) };
+    case "auto_turn": {
+      // The agent continues by itself (a background task it ran finished): a new answer, no question.
+      const last = s.messages.findLast((m) => m.role === "assistant");
+      return { ...s, running: true, error: undefined, messages: [...s.messages, { role: "assistant", text: "", tools: [], agent: last?.agent ?? null, model: last?.model ?? null, startedAt: now }] };
+    }
+    case "task": {
+      const t: TaskInfo = { id: ev.id, kind: ev.kind, title: ev.title, background: ev.background, state: ev.state, detail: ev.detail };
+      const background = { ...s.background };
+      if (t.background && t.state === "running") background[t.id] = t;
+      else delete background[t.id];
+      // Shown on the answer it started in (updates find it there also after that answer ended).
+      const at = s.messages.findLastIndex((m) => m.role === "assistant" && (m.tasks ?? []).some((x) => x.id === t.id));
+      const msgs = s.messages.slice();
+      const i = at >= 0 ? at : s.running && msgs.at(-1)?.role === "assistant" ? msgs.length - 1 : -1;
+      if (i >= 0) {
+        const m = msgs[i];
+        const tasks = (m.tasks ?? []).some((x) => x.id === t.id) ? m.tasks!.map((x) => (x.id === t.id ? { ...t, detail: t.detail ?? (t.state === "running" ? x.detail : null) } : x)) : [...(m.tasks ?? []), t];
+        msgs[i] = { ...m, tasks };
+      }
+      return { ...s, background, messages: msgs };
+    }
+    case "plan":
+      return { ...s, messages: patchLast(s, (m) => ({ ...m, plan: ev.steps })) };
+    case "status":
+      return { ...s, messages: patchLast(s, (m) => ({ ...m, agentStatus: ev.code === "clear" ? undefined : { code: ev.code, attempt: ev.attempt ?? undefined, max: ev.max ?? undefined, delayMs: ev.delay_ms ?? undefined } })) };
     case "tool":
       return {
         ...s,

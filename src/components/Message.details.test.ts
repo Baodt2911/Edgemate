@@ -91,3 +91,30 @@ describe("turn status", () => {
     expect(document.querySelector(".pulse")).toBeNull();
   });
 });
+
+describe("work beside the answer", () => {
+  const sub = (id: string, state: string, detail: string | null = null) => ({ id, kind: "subagent", title: "explore: Find files " + id, background: false, state, detail });
+  it("names the running subagents in the live status", () => {
+    render({ running: true, startedAt: 0, now: 3000, tools: [{ id: "x", kind: "other", title: "Agent: Find" }], tasks: [sub("a", "running", "Grep"), sub("b", "done")] });
+    expect(document.querySelector(".live")!.textContent).toContain("1 subagent(s) running · explore: Find files a");
+  });
+  it("says it compacts or retries", () => {
+    render({ running: true, startedAt: 0, now: 1000, tools: [], agentStatus: { code: "retrying", attempt: 2, max: 10 } });
+    expect(document.querySelector(".live")!.textContent).toContain("Retrying (2/10)");
+  });
+  it("lists the plan, the subagents and the background commands in the folded details", () => {
+    render({
+      text: "done", tools: [{ id: "c", kind: "command", title: "ls", ok: true, output: "" }], activity: { commands: 1, files: 0, others: 0 },
+      tasks: [sub("a", "done", "There are 0 files"), { id: "b", kind: "shell", title: "Sleep 25", background: true, state: "running", detail: null }],
+      plan: [{ text: "Read", state: "done" }, { text: "Fix", state: "active" }, { text: "Test", state: "pending" }],
+      running: false, elapsedMs: 5000, status: "done",
+    });
+    const btn = document.querySelector("button.act")!;
+    expect(btn.textContent).toContain("Ran 1 command · 1 subagent(s) · 1/3 steps");
+    expect(document.querySelector(".turn")!.textContent).toContain("1/3 steps");
+    click(btn);
+    expect([...document.querySelectorAll(".sect")].map((e) => e.textContent)).toEqual(["Plan", "Subagents", "Background tasks", "Commands and tools"]);
+    expect([...document.querySelectorAll(".plan li")].map((e) => e.className)).toEqual(["done", "active", "pending"]);
+    expect(document.querySelector(".call.task .td")!.textContent).toBe("There are 0 files");
+  });
+});

@@ -1282,7 +1282,7 @@
       </div>
     {/if}
     {#each collapseSwitchNotices(chat.messages) as { m, i } (chat.convId + ":" + i)}
-      <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} tools={m.tools} startedAt={m.startedAt} elapsedMs={m.elapsedMs} thinking={m.thinking ?? false} now={nowMs} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} />
+      <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} tools={m.tools} startedAt={m.startedAt} elapsedMs={m.elapsedMs} thinking={m.thinking ?? false} tasks={m.tasks ?? []} plan={m.plan} agentStatus={m.agentStatus} now={nowMs} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} />
     {/each}
     {#if chat.error}
       <div class="err">
@@ -1309,6 +1309,13 @@
       <ContextRing {lang} {agentName} model={catalog?.models.find((m) => m.id === choice?.model)?.name ?? choice?.model} state={ctxState} open={ringOpen === "ctx"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "ctx" : null; }} onnew={newChat} />
       <QuotaRing {lang} {agent} {quotas} {providers} now={nowSec} show={cfg?.show_quota ?? true} open={ringOpen === "quota"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "quota" : null; }} onrefresh={askQuota} />
     {/snippet}
+    {#if Object.keys(chat.background).length}
+      {@const bgList = Object.values(chat.background)}
+      <div class="bgtasks" role="status">
+        <div class="bgh"><span class="pulse" aria-hidden="true"></span>{t("backgroundRunning", lang, { n: bgList.length })}</div>
+        {#each bgList as b (b.id)}<div class="bgr"><span>{b.title}</span></div>{/each}
+      </div>
+    {/if}
     <QueueList queue={queueOf(chat.convId)} {lang} onsendnow={sendQueuedNow} onedit={editQueued} onremove={(id) => setQueue(chat.convId, queueRemove(queueOf(chat.convId), id))} onresume={() => { setQueue(chat.convId, resumeQueue(queueOf(chat.convId))); sendFromQueue(chat.convId); }} onclear={() => setQueue(chat.convId, emptyQueue())} onleave={() => composer?.focusEditor()} />
     <Composer onDraftChange={checkpoint} bind:this={composer} onqueue={queueMessage} onsendnow={sendNow} onsendfirst={sendFirstNow} {rings} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? closePicker() : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onorphan={orphan} onneed={() => { if (catalog?.status !== "ready") loadCatalog(agent); }} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={openLightbox} />
     {#if pickerOpen || ringOpen}

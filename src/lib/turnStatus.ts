@@ -2,6 +2,13 @@ import type { ToolKind } from "./activity";
 import type { Lang } from "./i18n";
 import { t } from "./i18n";
 import type { MsgStatus } from "./api";
+import type { AgentStatus, PlanStep, TaskInfo } from "./chatStore";
+
+/** How far the agent's plan is: steps done of all; null without a plan. */
+export function planProgress(plan: PlanStep[] | undefined): { done: number; total: number } | null {
+  if (!plan?.length) return null;
+  return { done: plan.filter((p) => p.state === "done").length, total: plan.length };
+}
 
 /** "7s", "1m 5s", "1h 2m": how long a turn ran or has been running. */
 export function formatElapsed(ms: number): string {
@@ -22,10 +29,21 @@ export function turnTimeLabel(m: { running: boolean; startedAt?: number; elapsed
   return t("workedFor", lang, { t: time });
 }
 
-export type LiveActivity = { mode: "thinking" } | { mode: "tool"; kind: ToolKind; title: string } | { mode: "working" };
+export type LiveActivity =
+  | { mode: "thinking" }
+  | { mode: "tool"; kind: ToolKind; title: string }
+  | { mode: "working" }
+  | { mode: "compacting" }
+  | { mode: "retrying"; attempt?: number; max?: number; delayMs?: number }
+  | { mode: "subagents"; count: number; title: string };
 
-/** What the agent is doing right now: the call that has no result yet, else thinking, else nothing special. */
-export function liveActivity(m: { thinking?: boolean; text: string; tools: { kind: ToolKind; title: string; ok?: boolean | null }[] }): LiveActivity {
+/** What the agent is doing right now: compacting or retrying first, then its running subagents,
+ *  then the call that has no result yet, else thinking, else nothing special. */
+export function liveActivity(m: { thinking?: boolean; text: string; tools: { kind: ToolKind; title: string; ok?: boolean | null }[]; tasks?: readonly TaskInfo[]; status?: AgentStatus }): LiveActivity {
+  if (m.status?.code === "compacting") return { mode: "compacting" };
+  if (m.status?.code === "retrying") return { mode: "retrying", attempt: m.status.attempt, max: m.status.max, delayMs: m.status.delayMs };
+  const subs = (m.tasks ?? []).filter((t) => t.kind === "subagent" && t.state === "running");
+  if (subs.length) return { mode: "subagents", count: subs.length, title: subs[subs.length - 1].title };
   if (m.thinking) return { mode: "thinking" };
   const open = [...m.tools].reverse().find((x) => x.ok === undefined || x.ok === null);
   if (open) return { mode: "tool", kind: open.kind, title: open.title };

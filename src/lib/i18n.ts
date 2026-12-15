@@ -84,6 +84,17 @@ const MESSAGES = {
   imageUnsupported: { vi: "Chỉ nhận ảnh PNG, JPEG, GIF hoặc WebP.", en: "Only PNG, JPEG, GIF or WebP images can be attached." },
   tooManyImages: { vi: "Mỗi tin nhắn tối đa 10 ảnh.", en: "Up to 10 images per message." },
   notice_images_unsupported: { vi: "Agent này không nhận ảnh. Tin nhắn chưa được gửi.", en: "This agent doesn't accept images. The message was not sent." },
+  notice_background_turn: { vi: "Agent làm tiếp sau khi một tác vụ nền xong", en: "The agent continued after a background task finished" },
+  compacting: { vi: "Đang nén context…", en: "Compacting context…" },
+  retrying: { vi: "Đang thử lại ({attempt}/{max})…", en: "Retrying ({attempt}/{max})…" },
+  runningSubagents: { vi: "{n} subagent đang chạy · {title}", en: "{n} subagent(s) running · {title}" },
+  planProgress: { vi: "{done}/{total} việc", en: "{done}/{total} steps" },
+  sectionPlan: { vi: "Kế hoạch", en: "Plan" },
+  sectionSubagents: { vi: "Subagent", en: "Subagents" },
+  sectionBackground: { vi: "Tác vụ nền", en: "Background tasks" },
+  sectionCalls: { vi: "Lệnh và công cụ", en: "Commands and tools" },
+  subagentsCount: { vi: "{n} subagent", en: "{n} subagent(s)" },
+  backgroundRunning: { vi: "{n} tác vụ nền đang chạy", en: "{n} background task(s) running" },
   notice_switched: { vi: "Đã chuyển sang {agent}", en: "Switched to {agent}" },
   notice_context_moved: { vi: "Agent không còn nhớ phiên cũ: đã mở phiên mới và chuyển lại phần chat trước.", en: "The agent no longer had the old session: a new session was started with the earlier chat." },
   collapseDock: { vi: "Thu gọn dock", en: "Collapse dock" },
@@ -207,6 +218,7 @@ export function noticeText(code: string, lang: Lang, agentName: (agent: string) 
   if (code === "context_unsent") return t("notice_context_unsent", lang);
   if (code === "images_unsupported") return t("notice_images_unsupported", lang);
   if (code === "effort_next_chat") return t("notice_effort_next_chat", lang);
+  if (code === "background_turn") return t("notice_background_turn", lang);
   return t("contextLost", lang);
 }
 

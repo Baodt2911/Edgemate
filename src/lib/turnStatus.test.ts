@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatElapsed, liveActivity, turnTimeLabel } from "./turnStatus";
+import { formatElapsed, liveActivity, planProgress, turnTimeLabel } from "./turnStatus";
 
 describe("formatElapsed", () => {
   it("writes seconds, then minutes, then hours", () => {
@@ -38,5 +38,28 @@ describe("liveActivity", () => {
   });
   it("names a call that runs even after some text was shown", () => {
     expect(liveActivity({ thinking: false, text: "Let me check", tools: [tool("command", "npm test")] })).toEqual({ mode: "tool", kind: "command", title: "npm test" });
+  });
+});
+
+describe("liveActivity beside the answer", () => {
+  it("says compacting or retrying before anything else", () => {
+    expect(liveActivity({ text: "", tools: [{ kind: "command", title: "ls" }], status: { code: "compacting" } })).toEqual({ mode: "compacting" });
+    expect(liveActivity({ text: "", tools: [], status: { code: "retrying", attempt: 2, max: 10, delayMs: 8000 } })).toEqual({ mode: "retrying", attempt: 2, max: 10, delayMs: 8000 });
+  });
+  it("names the running subagents", () => {
+    const tasks = [
+      { id: "a", kind: "subagent", title: "explore: Find files", background: false, state: "running", detail: "Grep" },
+      { id: "b", kind: "subagent", title: "review: Check", background: false, state: "done", detail: null },
+      { id: "c", kind: "subagent", title: "general: Count", background: false, state: "running", detail: null },
+    ] as const;
+    expect(liveActivity({ text: "", tools: [{ kind: "other", title: "Agent: Count" }], tasks: [...tasks] })).toEqual({ mode: "subagents", count: 2, title: "general: Count" });
+  });
+});
+
+describe("planProgress", () => {
+  it("counts the steps done", () => {
+    expect(planProgress([{ text: "a", state: "done" }, { text: "b", state: "active" }, { text: "c", state: "pending" }])).toEqual({ done: 1, total: 3 });
+    expect(planProgress(undefined)).toBeNull();
+    expect(planProgress([])).toBeNull();
   });
 });
