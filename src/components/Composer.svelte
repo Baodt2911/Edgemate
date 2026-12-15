@@ -107,7 +107,7 @@
   const chipParts = $derived.by(() => {
     const s = chip || agentName;
     const i = s.lastIndexOf(" · ");
-    return i < 0 ? { nm: s, lv: "" } : { nm: s.slice(0, i), lv: s.slice(i) };
+    return i < 0 ? { nm: s, lv: "" } : { nm: s.slice(0, i), lv: s.slice(i + 3) };
   });
 
   // The open list follows the agent's commands and skills as they arrive.
@@ -326,8 +326,21 @@
   {/if}
   <textarea bind:this={ta} bind:value={text} rows="2" placeholder={t("askPlaceholderImages", lang)} onkeydown={key} onkeyup={keyup} onpaste={paste} oninput={input} onclick={updateAc} onblur={() => setTimeout(closeAc, 120)}></textarea>
   <div class="crow">
-    <button class="chipbtn" type="button" title={(chip || agentName) + "\n" + t("chipTitle", lang)} disabled={chipLocked} onclick={(e) => { e.stopPropagation(); onchip(); }}><span class="nm">{chipParts.nm}</span>{#if chipParts.lv}<span class="lv">{chipParts.lv}</span>{/if}<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
-    <button class="chipbtn" type="button" title={folderLocked ? t("folderLocked", lang) : t("chooseFolder", lang)} disabled={folderLocked} onclick={onfolder}>📁<span class="fname"> {folderLabel}</span></button>
+    <div class="choices">
+      <button class="chipbtn model-chip" type="button" title={(chip || agentName) + "\n" + t("chipTitle", lang)}
+        disabled={chipLocked} onclick={(e) => { e.stopPropagation(); onchip(); }}>
+        <span class="chiptext">
+          <span class="nm">{chipParts.nm}</span>{#if chipParts.lv}<span class="lv"><span class="sep">{" · "}</span>{chipParts.lv}</span>{/if}
+        </span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+      <div class="folder-slot">
+        <button class="chipbtn folder-chip" type="button" aria-label={folderLabel}
+          title={folderLabel + "\n" + t(folderLocked ? "folderLocked" : "chooseFolder", lang)} disabled={folderLocked} onclick={onfolder}>
+          <span aria-hidden="true">📁</span><span class="fname">{folderLabel}</span>
+        </button>
+      </div>
+    </div>
     {#if rings}<div class="rings">{@render rings()}</div>{/if}
     {#if running}
       <button class="send" type="button" aria-label={t("stop", lang)} onclick={onstop}>

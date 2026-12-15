@@ -43,6 +43,7 @@ vi.mock("$lib/api", async () => {
     onConfigUpdated: listen("config"),
     dockBounds: () => Promise.resolve({ min_width: 320, max_width: 960 }),
     setDockWidth: (w: number, c: boolean) => { (globalThis as { __dw?: (w: number, c: boolean) => void }).__dw?.(w, c); return Promise.resolve(w); },
+    onDockDrag: listen("resizeDrag"),
     onDockResized: listen("resized"),
     chooseDefaultFolder: () => Promise.resolve(null),
     setAutostart: () => Promise.resolve(config),

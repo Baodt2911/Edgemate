@@ -84,6 +84,7 @@ vi.mock("$lib/api", async () => {
     onConfigUpdated: listen("config"),
     dockBounds: () => Promise.resolve({ min_width: 320, max_width: 960 }),
     setDockWidth: (w: number, c: boolean) => { (globalThis as { __dw?: (w: number, c: boolean) => void }).__dw?.(w, c); return Promise.resolve(w); },
+    onDockDrag: listen("resizeDrag"),
     onDockResized: listen("resized"),
     chooseDefaultFolder: () => Promise.resolve(null),
     setAutostart: () => Promise.resolve(config),
@@ -197,6 +198,37 @@ describe("history panel", () => {
     expect(box().value).toBe("draft for old");
   });
 
+  it("moves focus before removing history and preserves the draft selection", async () => {
+    await launch();
+    await openRow();
+    box().focus();
+    type("draft");
+    box().setSelectionRange(1, 4);
+    for (const action of ["escape", "outside", "current"]) {
+      const press = (el: Element) => el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      expect(press(btn("Chat history"))).toBe(false);
+      await openHistory();
+      const search = document.querySelector(".hist input")!;
+      expect(document.activeElement).toBe(search);
+      expect(press(search)).toBe(true);
+      let searchStillMounted = false;
+      box().addEventListener("focus", () => { searchStillMounted = search.isConnected; }, { once: true });
+      if (action === "escape") {
+        search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      } else {
+        const target = document.querySelector<HTMLElement>(action === "outside" ? ".pickback" : ".hist .open")!;
+        expect(press(target)).toBe(false);
+        target.click();
+      }
+      await settle();
+      expect(searchStillMounted).toBe(true);
+      expect(search.isConnected).toBe(false);
+      expect(document.activeElement).toBe(box());
+      expect(box().value).toBe("draft");
+      expect([box().selectionStart, box().selectionEnd]).toEqual([1, 4]);
+    }
+  });
+
   it("search asks Rust with the query", async () => {
     await launch();
     await openHistory();
@@ -260,6 +292,28 @@ describe("concurrent chats", () => {
 });
 
 describe("agent switch in a chat", () => {
+  it("keeps the editor caret when pressing context and model controls after a reply", async () => {
+    await launch();
+    await openRow();
+    box().focus();
+    type("draft");
+    box().setSelectionRange(1, 3);
+    const press = (selector: string, button = 0) => {
+      const down = new MouseEvent("mousedown", { button, bubbles: true, cancelable: true });
+      document.querySelector(selector)!.dispatchEvent(down);
+      return down.defaultPrevented;
+    };
+    expect(press("textarea")).toBe(false);
+    expect(press(".rings .ring", 2)).toBe(false);
+    expect(press(".rings .ring .rl")).toBe(true);
+    expect(press(".crow .chipbtn .nm")).toBe(true);
+    (document.querySelector(".crow .chipbtn") as HTMLButtonElement).click();
+    await settle();
+    expect(press(".picker .ag img")).toBe(true);
+    expect(press(".picker .mo .n")).toBe(true);
+    expect([box().selectionStart, box().selectionEnd]).toEqual([1, 3]);
+  });
+
   it("stays in the conversation and the next message goes to the new agent", async () => {
     await launch();
     type("hi");
@@ -273,8 +327,13 @@ describe("agent switch in a chat", () => {
     (document.querySelector(".crow .chipbtn") as HTMLButtonElement).click();
     flushSync();
     const claude = [...document.querySelectorAll(".agents .ag")].find((b) => b.textContent?.includes("Claude")) as HTMLButtonElement;
+    // WebKitGTK computes a document caret offset against the updated chat and picker.
+    const selection = window.getSelection()!;
+    selection.collapse(claude, claude.childNodes.length);
+    expect(selection.rangeCount).toBe(1);
     claude.click();
     await settle();
+    expect(selection.rangeCount).toBe(0);
     expect(fake.switchAgent).toHaveBeenCalledWith(conv, expect.objectContaining({ agent: "claude" }));
     expect(document.body.textContent).toContain("Switched to Claude");
     type("next");
@@ -853,6 +912,34 @@ describe("fourth review", () => {
     enter();
     await settle();
     expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the draft and caret through mouse preview in a saved chat", async () => {
+    await launch();
+    await openRow();
+    box().focus();
+    type("draft ");
+    box().dispatchEvent(new Event("paste", { bubbles: true, cancelable: true }));
+    fake.pastes[0].resolve({ path: "/d/attachments/test.png", url: "data:test", error: null });
+    await settle();
+    const text = box().value;
+    box().setSelectionRange(1, 4);
+    const down = (sel: string) => document.querySelector(sel)!.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    expect(down(".att .peek img")).toBe(false);
+    document.querySelector<HTMLElement>(".att .peek")!.click();
+    await settle();
+    expect(down(".lb img")).toBe(false);
+    expect(down(".lb .x")).toBe(false);
+    enter();
+    expect(fake.sendPrompt).not.toHaveBeenCalled();
+    document.querySelector<HTMLElement>(".lb .x")!.click();
+    await settle();
+    expect(document.querySelector(".lb")).toBeNull();
+    expect(document.activeElement).toBe(box());
+    expect(box().value).toBe(text);
+    expect([box().selectionStart, box().selectionEnd]).toEqual([1, 4]);
+    expect(down(".att .rm")).toBe(false);
   });
 
   it("a transcript shows small copies; the lightbox reads the original", async () => {

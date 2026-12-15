@@ -9,16 +9,24 @@
   import type { AgentKind, AppConfig, ProviderStatus } from "$lib/api";
 
   /** The settings panel (over the chat). Every change is saved at once; the page shows the config Rust returns. */
-  let { lang, cfg, providers, bounds, glassAvailable, confirming = $bindable(null), resetTick = 0, onrecording, onclose, onconfig, onprovider, onlogin, oncancel, ontoast }: {
+  let { lang, cfg, providers, bounds, glassAvailable, confirming = $bindable(null), resetTick = 0, onrecording, onglasspreview, onclose, onconfig, onprovider, onlogin, oncancel, ontoast }: {
     lang: Lang; cfg: AppConfig; providers: ProviderStatus[];
     bounds: { min_width: number; max_width: number } | null; glassAvailable: boolean;
     /** The agent whose sign-out question is open (the dock's Esc closes it first). */
     confirming?: AgentKind | null;
     /** Changes when the dock is hidden: a shortcut being recorded is cancelled. */
     resetTick?: number; onrecording: (on: boolean) => void;
+    /** Live preview of glass opacity while dragging the slider (null restores stored value). */
+    onglasspreview?: (v: number | null) => void;
     onclose: () => void; onconfig: (c: AppConfig) => void; onprovider: (p: ProviderStatus) => void;
     onlogin: (a: AgentKind) => void; oncancel: (a: AgentKind) => void; ontoast: (msg: string) => void;
   } = $props();
+
+  const LANGUAGES: { value: AppConfig["language"]; label: MsgKey }[] = [
+    { value: "system", label: "langSystem" },
+    { value: "vi", label: "langVi" },
+    { value: "en", label: "langEn" },
+  ];
 
   let tab = $state<"general" | "provider" | "shortcuts">("general");
   // The one shortcut being recorded: starting another stops it (the dock is told while any records).
@@ -35,8 +43,8 @@
   const failed = (key: MsgKey) => ontoast(t(key, lang));
 
   /** Save part of the page's settings; the returned config is what the page then shows. */
-  function patch(p: api.ConfigPatch) {
-    api.setConfig(p).then(onconfig).catch(() => failed("saveFailed"));
+  function patch(p: api.ConfigPatch, onreject?: () => void) {
+    api.setConfig(p).then(onconfig, () => { onreject?.(); failed("saveFailed"); });
   }
   async function pickFolder() {
     const c = await api.chooseDefaultFolder().catch(() => null);
@@ -95,45 +103,66 @@
     <div class="stitle">{t("settingsTitle", lang)}</div>
   </div>
   <div class="stabs" role="tablist">
-    <button type="button" role="tab" class:on={tab === "general"} aria-selected={tab === "general"} onclick={() => (tab = "general")}>{t("tabGeneral", lang)}</button>
-    <button type="button" role="tab" class:on={tab === "provider"} aria-selected={tab === "provider"} onclick={openProvider}>{t("tabProvider", lang)}</button>
-    <button type="button" role="tab" class:on={tab === "shortcuts"} aria-selected={tab === "shortcuts"} onclick={() => (tab = "shortcuts")}>{t("tabShortcuts", lang)}</button>
+    <button type="button" role="tab" class={[tab === "general" && "on"]} aria-selected={tab === "general"} onclick={() => (tab = "general")}>{t("tabGeneral", lang)}</button>
+    <button type="button" role="tab" class={[tab === "provider" && "on"]} aria-selected={tab === "provider"} onclick={openProvider}>{t("tabProvider", lang)}</button>
+    <button type="button" role="tab" class={[tab === "shortcuts" && "on"]} aria-selected={tab === "shortcuts"} onclick={() => (tab = "shortcuts")}>{t("tabShortcuts", lang)}</button>
   </div>
   <div class="sbody">
     {#if tab === "general"}
-      <label class="srow"><span>{t("setLanguage", lang)}</span>
-        <select class="lang" value={cfg.language} onchange={(e) => patch({ language: e.currentTarget.value as AppConfig["language"] })}>
-          <option value="system">{t("langSystem", lang)}</option>
-          <option value="vi">{t("langVi", lang)}</option>
-          <option value="en">{t("langEn", lang)}</option>
-        </select>
-      </label>
-      <label class="srow"><span>{t("setDefaultAgent", lang)}</span>
-        <select class="defagent" value={cfg.default_agent} onchange={(e) => patch({ default_agent: e.currentTarget.value as AgentKind })}>
-          {#each AGENTS as a (a.kind)}<option value={a.kind}>{a.name}</option>{/each}
-        </select>
-      </label>
-      <div class="srow col"><span>{t("setFolder", lang)}</span>
-        <div class="sfolder"><span class="folderval" title={cfg.default_cwd}>{cfg.default_cwd}</span><button type="button" class="qa pickfolder" onclick={pickFolder}>{t("pickFolderBtn", lang)}</button></div>
+      <div class="srow col">
+        <span id="set-lang-lbl">{t("setLanguage", lang)}</span>
+        <div class="seg full lang" role="radiogroup" aria-labelledby="set-lang-lbl">
+          {#each LANGUAGES as item (item.value)}
+            <button type="button" role="radio" class={[cfg.language === item.value && "on"]} aria-checked={cfg.language === item.value} data-value={item.value} onclick={() => { if (cfg.language !== item.value) patch({ language: item.value }); }}>
+              {t(item.label, lang)}
+            </button>
+          {/each}
+        </div>
       </div>
-      <div class="srow col"><span>{t("setGlass", lang)}<em class="sval">{glass}</em></span>
+      <div class="srow col">
+        <span id="set-agent-lbl">{t("setDefaultAgent", lang)}</span>
+        <div class="seg full defagent" role="radiogroup" aria-labelledby="set-agent-lbl">
+          {#each AGENTS as a (a.kind)}
+            <button type="button" role="radio" class={[cfg.default_agent === a.kind && "on"]} aria-checked={cfg.default_agent === a.kind} data-value={a.kind} onclick={() => { if (cfg.default_agent !== a.kind) patch({ default_agent: a.kind }); }}>
+              <img class={["agico", a.invert && "inv"]} src={a.icon} alt="" />
+              <span>{a.name}</span>
+            </button>
+          {/each}
+        </div>
+      </div>
+      <div class="srow col">
+        <span>{t("setFolder", lang)}</span>
+        <div class="sfolder"><span class="folderval" title={cfg.default_cwd}><bdi>{cfg.default_cwd}</bdi></span><button type="button" class="qa pickfolder" onclick={pickFolder}>{t("pickFolderBtn", lang)}</button></div>
+      </div>
+      <div class="srow col">
+        <div class="srowhead"><span>{t("setGlass", lang)}</span><em class="sval">{glass}%</em></div>
         <input type="range" class="glass" min="0" max="100" step="1" value={glass} disabled={!glassAvailable}
-          oninput={(e) => (glass = clampGlass(e.currentTarget.valueAsNumber))}
-          onchange={(e) => { glass = clampGlass(e.currentTarget.valueAsNumber); patch({ glass_opacity: glass }); }} />
+          style:--pct={`${glass}%`}
+          oninput={(e) => { glass = clampGlass(e.currentTarget.valueAsNumber); onglasspreview?.(glass); }}
+          onchange={(e) => { glass = clampGlass(e.currentTarget.valueAsNumber); onglasspreview?.(null); patch({ glass_opacity: glass }, () => { glass = cfg.glass_opacity; }); }} />
         {#if !glassAvailable}<small class="snote">{t("glassNone", lang)}</small>{/if}
       </div>
       {#if bounds}
-        <div class="srow col"><span>{t("setWidth", lang)}<em class="sval dwval">{dockWidth} px</em></span>
+        {@const widthPct = bounds.max_width > bounds.min_width ? Math.min(100, Math.max(0, ((dockWidth - bounds.min_width) / (bounds.max_width - bounds.min_width)) * 100)) : 0}
+        <div class="srow col">
+          <div class="srowhead"><span>{t("setWidth", lang)}</span><em class="sval dwval">{dockWidth} px</em></div>
           <input type="range" class="dwidth" min={bounds.min_width} max={bounds.max_width} step="1" value={dockWidth}
+            style:--pct={`${widthPct}%`}
             oninput={(e) => { dockWidth = e.currentTarget.valueAsNumber; api.setDockWidth(dockWidth, false).catch(() => {}); }}
             onchange={(e) => { dockWidth = e.currentTarget.valueAsNumber; api.setDockWidth(dockWidth, true).then((w) => (dockWidth = w), () => { dockWidth = cfg.dock_width; failed("saveFailed"); }); }} />
         </div>
       {/if}
-      <label class="srow"><span>{t("setShowQuota", lang)}</span>
-        <input type="checkbox" class="showquota" checked={cfg.show_quota} onchange={(e) => patch({ show_quota: e.currentTarget.checked })} />
+      <label class="srow srow-toggle"><span>{t("setShowQuota", lang)}</span>
+        <span class="swctl">
+          <input type="checkbox" role="switch" class="sw showquota" checked={cfg.show_quota} onchange={(e) => patch({ show_quota: e.currentTarget.checked })} />
+          <span class="swtrack" aria-hidden="true"></span>
+        </span>
       </label>
-      <label class="srow"><span>{t("setAutostart", lang)}</span>
-        <input type="checkbox" class="autostart" checked={autostart} onchange={(e) => toggleAutostart(e.currentTarget.checked)} />
+      <label class="srow srow-toggle"><span>{t("setAutostart", lang)}</span>
+        <span class="swctl">
+          <input type="checkbox" role="switch" class="sw autostart" checked={autostart} onchange={(e) => toggleAutostart(e.currentTarget.checked)} />
+          <span class="swtrack" aria-hidden="true"></span>
+        </span>
       </label>
     {:else if tab === "shortcuts"}
       {#each HOTKEYS as h (h.action)}
@@ -144,11 +173,13 @@
         {@const p = statusOf(a.kind)}
         <div class="pcard" data-agent={a.kind}>
           <div class="phead">
-            <img class="agico" class:inv={a.invert} src={a.icon} alt="" />
-            <div class="pname">{a.name}<small>{p?.version ? t("versionLabel", lang, { v: p.version }) : p?.auth_status === "not_found" ? t("notInstalledShort", lang) : ""}</small></div>
-            <button type="button" class="ib sm prefresh" title={t("provRefresh", lang)} aria-label={t("provRefresh", lang)} onclick={() => refresh(a.kind)}>↻</button>
+            <img class={["agico", a.invert && "inv"]} src={a.icon} alt="" />
+            <div class="pname">{a.name}{#if p?.version}<small>{t("versionLabel", lang, { v: p.version })}</small>{/if}</div>
+            <button type="button" class="ib sm prefresh" title={t("provRefresh", lang)} aria-label={t("provRefresh", lang)} onclick={() => refresh(a.kind)}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            </button>
           </div>
-          <div class="pstatus">{statusText(p)}</div>
+          <div class={["pstatus", p?.auth_status === "signed_in" && "ok", p?.auth_status === "signed_out" && "off"]}>{statusText(p)}</div>
           {#if p?.auth_status === "not_found"}
             {@const checkCmd = checkCliCmd(a.cli)}
             <button type="button" class="hintcmd" title={t("copy", lang)} onclick={() => copy(checkCmd)}><code>{checkCmd}</code></button>
@@ -159,18 +190,19 @@
           {:else if confirming === a.kind}
             <div class="pconfirm" role="alertdialog">
               <div>{t("signOutAsk", lang, { agent: a.name })}</div>
-              <div class="signin"><button type="button" class="qa yes" onclick={() => signOut(a.kind)}>{t("signOut", lang)}</button><button type="button" class="qa no" onclick={() => (confirming = null)}>{t("cancel", lang)}</button></div>
+              <div class="signin"><button type="button" class="qa danger yes" onclick={() => signOut(a.kind)}>{t("signOut", lang)}</button><button type="button" class="qa no" onclick={() => (confirming = null)}>{t("cancel", lang)}</button></div>
             </div>
           {:else if p?.auth_status === "signed_in"}
             <div class="signin"><button type="button" class="qa plogout" disabled={p.login === "logging_out"} onclick={() => (confirming = a.kind)}>{t("signOut", lang)}</button></div>
           {:else if p?.auth_status === "signed_out" || p?.auth_status === "unknown"}
             <div class="signin">
               {#if p.login === "failed"}<div>{t("loginFailed", lang)}</div>{/if}
-              <button type="button" class="qa plogin" onclick={() => onlogin(a.kind)}>{t("signIn", lang)}</button>
+              <button type="button" class="qa pri plogin" onclick={() => onlogin(a.kind)}>{t("signIn", lang)}</button>
             </div>
           {/if}
         </div>
       {/each}
+      <div class="pfoot">{t("provFoot", lang)}</div>
     {/if}
   </div>
 </div>

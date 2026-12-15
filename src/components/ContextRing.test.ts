@@ -6,7 +6,7 @@ import type { ContextState } from "$lib/api";
 const state = (o: Partial<ContextState> = {}): ContextState => ({ conv_id: "c", agent: "claude", used: 1299, window: 2000, compact_threshold: null, compacted: false, at: 0, ...o });
 let app: ReturnType<typeof mount> | null = null;
 function render(s: ContextState | null, onnew = () => {}) {
-  app = mount(ContextRing, { target: document.body, props: { lang: "vi", state: s, onnew } });
+  app = mount(ContextRing, { target: document.body, props: { lang: "vi", state: s, agentName: "Claude", model: "Sonnet", onnew } });
   flushSync();
   return document.body.querySelector<HTMLElement>(".ring")!;
 }
@@ -30,6 +30,9 @@ describe("ContextRing", () => {
     expect(document.body.querySelector(".rpop")).toBeNull();
     open();
     const pop = document.body.querySelector(".rpop")!;
+    expect(pop.querySelector(".rp-pct")!.textContent).toBe("64%");
+    expect(pop.querySelector(".rp-h")!.textContent).toContain("Claude · Sonnet");
+    expect(pop.querySelector<HTMLElement>(".ctx-bar i")!.style.width).toBe("64%");
     expect(pop.textContent).toContain("1.299 / 2.000 token");
     expect(pop.textContent).toContain("còn lại 701");
     pop.querySelector<HTMLButtonElement>("button.rnew")!.click();

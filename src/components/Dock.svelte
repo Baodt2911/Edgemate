@@ -46,7 +46,10 @@
   const catKey = (a: api.AgentKind, dir: string | null) => a + "|" + (dir ?? "");
   let pickerOpen = $state(false);
   let settingsOpen = $state(false);
+  /** Live glass opacity while dragging the slider in Settings (null: use stored config). */
+  let glassPreview = $state<number | null>(null);
   /** Width limits of the primary monitor (logical px); null until Rust answers. */
+  let nativeDrag = $state<[number, number] | null>(null);
   let bounds = $state<api.DockBounds | null>(null);
   /** A shortcut is being recorded in the settings (in-dock hotkeys pause). */
   let recording = $state(false);
@@ -164,6 +167,27 @@
   let away = $state(true);
   let chatEl: HTMLDivElement;
 
+  // Keep the last message visible as the composer grows. Use the previous
+  // viewport height so a reader who scrolled up stays in place.
+  onMount(() => {
+    let height = chatEl.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const before = height;
+      height = chatEl.clientHeight;
+      if (height < before && chatEl.scrollHeight - chatEl.scrollTop - before <= 2) {
+        chatEl.scrollTop = chatEl.scrollHeight;
+      }
+    });
+    observer.observe(chatEl);
+    return () => observer.disconnect();
+  });
+
+  function followEnd(tolerance = 120) {
+    if (chatEl && chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < tolerance) {
+      queueMicrotask(() => chatEl && (chatEl.scrollTop = chatEl.scrollHeight));
+    }
+  }
+
   const meta = $derived(agentMeta(agent));
   const agentName = $derived(meta.name);
   // Tracked as a string, so the stream replacing `chat` many times a second does not re-run it.
@@ -221,9 +245,7 @@
     }
     chat = s;
     // Only this chat's replies scroll, and only when the reader is at the end.
-    if (mine && chatEl && chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 120) {
-      queueMicrotask(() => chatEl && (chatEl.scrollTop = chatEl.scrollHeight));
-    }
+    if (mine) followEnd();
   });
 
   /** A chat shown from the history (followed, or loading its final snapshot) ignores its stream,
@@ -257,7 +279,15 @@
     }
   }
   const loadBounds = () => api.dockBounds().then((b) => (bounds = b)).catch(() => {});
-  const onShown = () => { loadBounds(); nowSec = Math.floor(Date.now() / 1000); slideIn(); away = false; glass.refresh(); composer?.focus(); };
+  // WebKitGTK 2.52 can index past the AT-SPI text map when a document caret
+  // outlives the picker contents. Leave text selections and the draft alone.
+  function clearDocumentCaret() {
+    const selection = window.getSelection();
+    if (selection?.isCollapsed && selection.anchorNode && dockEl.contains(selection.anchorNode)) {
+      selection.removeAllRanges();
+    }
+  }
+  const onShown = () => { clearDocumentCaret(); loadBounds(); nowSec = Math.floor(Date.now() / 1000); slideIn(); away = false; glass.refresh(); composer?.focus(); };
 
   onMount(() => {
     unsavedId = chat.convId; // the chat shown at start is the unsent new one
@@ -265,6 +295,10 @@
     // The default agent decides the start; the last one used only matters inside a running session.
     api.getConfig().then((c) => { applyCfg(c); agent = c.default_agent ?? c.last_agent ?? "agy"; }).catch(() => {});
     un.push(api.onConfigUpdated(applyCfg));
+    un.push(api.onDockDrag((drag) => {
+      nativeDrag = Array.isArray(drag) ? drag : null;
+      if (drag === "failed") showToast(t("saveFailed", lang), 3000);
+    }));
     un.push(api.onDockResized(() => glass.refresh()));
     loadBounds();
     // Kept until dismissed: the dock may first be opened from the tray long after startup.
@@ -332,7 +366,17 @@
     // Clicking into the dock must give it the keyboard (the WM will not do it for a dock window).
     const grabFocus = () => { if (!document.hasFocus()) api.focusDock().catch(() => {}); };
     window.addEventListener("pointerdown", grabFocus, true);
-    return () => { ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); window.removeEventListener("edgemate:close-menus", otherMenuOpened); un.forEach((p) => p.then((f) => f())); };
+    // WebKitGTK 2.52 can abort in AT-SPI selectionChanged when mouse focus
+    // moves from the editor to a control after rich chat text. Keep the
+    // editor's caret on mouse down. Click and keyboard activation still work.
+    const keepEditorFocus = (event: MouseEvent) => {
+      if (event.button !== 0 || !(event.target instanceof Element)) return;
+      if (event.target.closest(".crow button, .picker button, .picker .mo, .pickback, .history-toggle, .hist button, .att, .imgbtn, .itok, .lb")) {
+        event.preventDefault();
+      }
+    };
+    dockEl.addEventListener("mousedown", keepEditorFocus, true);
+    return () => { dockEl?.removeEventListener("mousedown", keepEditorFocus, true); ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); window.removeEventListener("edgemate:close-menus", otherMenuOpened); un.forEach((p) => p.then((f) => f())); };
   });
 
   /** What Esc closes, in order: the first open one only; none open hides the dock.
@@ -345,9 +389,9 @@
     { open: () => ringOpen !== null, close: () => (ringOpen = null) },
     { open: () => !!dockEl?.querySelector(".qmenu"), close: () => window.dispatchEvent(new Event("edgemate:close-menus")) },
     { open: () => pickerOpen, close: () => (pickerOpen = false) },
-    { open: () => historyOpen, close: () => (historyOpen = false) },
+    { open: () => historyOpen, close: closeHistory },
     { open: () => menuOpen, close: () => (menuOpen = false) },
-    { open: () => settingsOpen, close: () => (settingsOpen = false) },
+    { open: () => settingsOpen, close: closeSettings },
   ];
 
   /** A new chat (the unsent one, with its draft, if there is one); the current chat keeps
@@ -453,7 +497,7 @@
     view++;
     chat = { ...chatFromStored(c), running: c.running };
     loadImages(c.id);
-    if (chatEl && chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 120) queueMicrotask(() => chatEl && (chatEl.scrollTop = chatEl.scrollHeight));
+    followEnd();
   }
   /** Read the first `limit` rows again (in pages Rust accepts); entries that arrived meanwhile win. */
   async function refreshList(limit = 50) {
@@ -502,16 +546,24 @@
     if (keep !== "menu") menuOpen = false;
     if (keep !== "ring") ringOpen = null;
     if (keep !== "picker") pickerOpen = false;
-    if (keep !== "history") historyOpen = false;
+    if (keep !== "history") closeHistory();
     if (tell) window.dispatchEvent(new Event("edgemate:close-menus"));
   }
   function toggleHistory() {
-    historyOpen = !historyOpen;
-    if (historyOpen) { closePopovers("history"); refreshList(); }
+    if (historyOpen) return closeHistory();
+    historyOpen = true;
+    closePopovers("history");
+    refreshList();
+  }
+  function closeHistory() {
+    if (!historyOpen) return;
+    // Move focus before WebKit loses the focused search field on unmount.
+    if (document.activeElement?.closest(".hist")) composer?.focus();
+    historyOpen = false;
   }
   /** Show a saved conversation (a running one keeps streaming into it). */
   async function openConv(id: string) {
-    historyOpen = false;
+    closeHistory();
     const my = ++openSeq; // also cancels an open still loading
     if (id === chat.convId) return;
     opening = id;
@@ -634,6 +686,7 @@
   }
   /** The lightbox shows the small copy at once and the original (its file `path`) once read. */
   function openLightbox(url: string, label: string, path?: string) {
+    clearDocumentCaret();
     lightbox = { url, label };
     if (!path) return;
     api.imageData(path).then((full) => { if (lightbox?.url === url) lightbox = { url: full, label }; }, () => {});
@@ -732,6 +785,7 @@
   /** What Rust stored (from a command's answer or `config-updated`) is what the page shows, language included. */
   function applyCfg(c: api.AppConfig) {
     cfg = c;
+    glassPreview = null;
     lang = c.language === "system" ? detectLanguage(navigator.language) : c.language;
   }
   /** The model/level becomes the agent's default and the open conversation's choice. */
@@ -748,6 +802,7 @@
   async function pickAgent(k: api.AgentKind): Promise<boolean> {
     if (k === agent || switching) return false; // one change at a time
     if (!canSwitchAgent(chat)) { showToast(t("err_busy", lang), 3000); return false; }
+    clearDocumentCaret();
     if (chat.messages.length) {
       const c = cfg?.choices?.[k];
       const convId = chat.convId;
@@ -757,7 +812,9 @@
       switching = false;
       if (err !== null) { showToast(t(err.includes("busy") ? "err_busy" : err.includes("storage_unavailable") ? "err_storage" : "err_history", lang), 3000); return false; }
       if (chat.convId !== convId) return false;
+      clearDocumentCaret();
       chat = { ...chat, messages: [...chat.messages, { role: "notice", text: "switched:" + k, tools: [] }] };
+      followEnd(3);
     }
     agent = k;
     convChoice = null;
@@ -766,6 +823,7 @@
   }
   function pickModel(id: string) {
     if (chat.running || switching) return;
+    clearDocumentCaret();
     saveChoice({ model: id, effort: effortForModel(catalog, id, choice?.effort ?? null) });
     pickerOpen = false;
     composer?.focus();
@@ -782,6 +840,7 @@
   /** The picker only opens between turns (agent, model and effort are fixed while answering). */
   function openPicker() {
     if (chat.running) return;
+    clearDocumentCaret();
     closePopovers("picker");
     pickerOpen = true;
     for (const a of ["agy", "codex", "claude"] as const) loadCatalog(a); // a CLI may have been installed or signed in since
@@ -810,6 +869,10 @@
     closePopovers(null);
     settingsOpen = true;
   }
+  function closeSettings() {
+    glassPreview = null;
+    settingsOpen = false;
+  }
   async function copyHint(h: string) {
     try { await navigator.clipboard.writeText(h); showToast(t("copied", lang), 1200); } catch { showToast(t("copyFailed", lang), 2000); }
   }
@@ -826,12 +889,12 @@
   });
 </script>
 
-<div class={"dock" + (dockClass(glassKind) ? " " + dockClass(glassKind) : "")} class:away bind:this={dockEl} style={(glassKind === "image" && bg ? `background-image:url(${bg});` : "") + `--ov:${overlayAlphaFor(glassKind, cfg?.glass_opacity ?? 100).toFixed(3)}`}>
+<div class={["dock", dockClass(glassKind), away && "away", settingsOpen && cfg && "in-settings"]} bind:this={dockEl} style={(glassKind === "image" && bg ? `background-image:url(${bg});` : "") + `--acc:${meta.accent};--ov:${overlayAlphaFor(glassKind, glassPreview ?? cfg?.glass_opacity ?? 100).toFixed(3)}`}>
   {#if bounds}
-    <ResizeHandle {lang} {bounds} width={cfg?.dock_width ?? 420} onpreview={(w) => { api.setDockWidth(w, false).catch(() => {}); }} oncommit={(w) => { api.setDockWidth(w, true).catch(() => showToast(t("saveFailed", lang), 3000)); }} />
+    <ResizeHandle {lang} {bounds} {nativeDrag} width={cfg?.dock_width ?? 420} onpreview={(w) => { api.setDockWidth(w, false).catch(() => {}); }} oncommit={(w) => { api.setDockWidth(w, true).catch(() => showToast(t("saveFailed", lang), 3000)); }} />
   {/if}
   <div class="head">
-    <button class="ib" type="button" title={t("history", lang)} aria-label={t("history", lang)} aria-expanded={historyOpen} onclick={toggleHistory}>
+    <button class="ib history-toggle" type="button" title={t("history", lang)} aria-label={t("history", lang)} aria-expanded={historyOpen} onclick={toggleHistory}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
     </button>
     <div class="ctitle">{chat.messages[0]?.text.slice(0, 42) ?? t("newChat", lang)}</div>
@@ -898,28 +961,29 @@
       </div>
     {/if}
   </div>
-  <QuotaBanner {lang} {agent} {quotas} now={nowSec} {providers} catalogs={folderCatalogs} show={cfg?.show_quota ?? true} running={chat.running} dismissed={dismissedBand} ondismiss={(k) => (dismissedBand = k)} onswitch={useOtherAgent} />
-  {#snippet rings()}
-    <ContextRing {lang} state={ctxState} open={ringOpen === "ctx"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "ctx" : null; }} onnew={newChat} />
-    <QuotaRing {lang} {agent} {quotas} {providers} now={nowSec} show={cfg?.show_quota ?? true} open={ringOpen === "quota"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "quota" : null; }} onrefresh={askQuota} />
-  {/snippet}
-  <Composer bind:this={composer} {rings} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? (pickerOpen = false) : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onorphan={orphan} onneed={() => { if (catalog?.status !== "ready") loadCatalog(agent); }} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={(url, label) => (lightbox = { url, label })} />
-  {#if ringOpen}
-    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="pickback" onclick={() => (ringOpen = null)}></div>
-  {/if}
-  {#if pickerOpen}
-    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="pickback" onclick={() => (pickerOpen = false)}></div>
-    <Picker {lang} {agent} catalogs={folderCatalogs} {choice} onagent={pickAgent} onmodel={pickModel} oneffort={pickEffort} {providers} tried={loginTried} onlogin={startLogin} oncancel={stopLogin} oncopy={copyHint} />
-  {/if}
+  <div class="dock-bottom">
+    <QuotaBanner {lang} {agent} {quotas} now={nowSec} {providers} catalogs={folderCatalogs} show={cfg?.show_quota ?? true} running={chat.running} dismissed={dismissedBand} ondismiss={(k) => (dismissedBand = k)} onswitch={useOtherAgent} />
+    {#snippet rings()}
+      <ContextRing {lang} {agentName} model={catalog?.models.find((m) => m.id === choice?.model)?.name ?? choice?.model} state={ctxState} open={ringOpen === "ctx"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "ctx" : null; }} onnew={newChat} />
+      <QuotaRing {lang} {agent} {quotas} {providers} now={nowSec} show={cfg?.show_quota ?? true} open={ringOpen === "quota"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "quota" : null; }} onrefresh={askQuota} />
+    {/snippet}
+    <Composer bind:this={composer} {rings} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? (pickerOpen = false) : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onorphan={orphan} onneed={() => { if (catalog?.status !== "ready") loadCatalog(agent); }} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={openLightbox} />
+    {#if pickerOpen || ringOpen}
+      <!-- Keep the backdrop and popovers in the same stacking context during slide-in. -->
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class="pickback" onclick={() => { pickerOpen = false; ringOpen = null; }}></div>
+    {/if}
+    {#if pickerOpen}
+      <Picker {lang} {agent} catalogs={folderCatalogs} {choice} onagent={pickAgent} onmodel={pickModel} oneffort={pickEffort} {providers} tried={loginTried} onlogin={startLogin} oncancel={stopLogin} oncopy={copyHint} />
+    {/if}
+  </div>
   {#if historyOpen}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="pickback" onclick={() => (historyOpen = false)}></div>
+    <div class="pickback" onclick={closeHistory}></div>
     <History {lang} items={convs} current={chat.convId} query={histQuery} onquery={searchList} onopen={openConv} ondelete={removeConv} ondeleteall={removeAll} onmore={moreList} />
   {/if}
   {#if settingsOpen && cfg}
-    <Settings {lang} {cfg} {providers} {bounds} glassAvailable={glassKind === "native" || (glassKind === "image" && bg !== null)} bind:confirming={logoutAsk} resetTick={hideTick} onrecording={(on) => (recording = on)} onclose={() => (settingsOpen = false)} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} />
+    <Settings {lang} {cfg} {providers} {bounds} glassAvailable={glassKind === "native" || (glassKind === "image" && bg !== null)} bind:confirming={logoutAsk} resetTick={hideTick} onrecording={(on) => (recording = on)} onglasspreview={(v) => (glassPreview = v)} onclose={closeSettings} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} />
   {/if}
   <Lightbox url={lightbox?.url ?? null} label={lightbox?.label ?? ""} {lang} onclose={() => (lightbox = null)} />
 </div>

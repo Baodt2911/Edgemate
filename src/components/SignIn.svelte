@@ -29,6 +29,6 @@
     <span>{t("signedInRetry", lang)}</span>
   {:else}
     {#if status?.login === "failed"}<div>{t("loginFailed", lang)}</div>{/if}
-    <button type="button" class="qa" onclick={() => onlogin(agent)}>{t("signIn", lang)}</button>
+    <button type="button" class="qa pri" onclick={() => onlogin(agent)}>{t("signIn", lang)}</button>
   {/if}
 </div>

@@ -44,6 +44,24 @@ describe("ResizeHandle", () => {
     expect(oncommit).toHaveBeenCalledTimes(1);
     expect(oncommit).toHaveBeenCalledWith(470);
   });
+  it("uses the release position even when the last move was missed", () => {
+    const el = render();
+    fire(el, "pointerdown", { screenX: 1500 });
+    fire(el, "pointermove", { screenX: 1420 });
+    fire(el, "pointerup", { screenX: 1050 });
+    expect(oncommit).toHaveBeenCalledWith(870);
+  });
+  it("starts at the actual width and ignores repeated moves beyond the limit", () => {
+    const el = render(1200);
+    Object.defineProperty(el.parentElement!, "offsetWidth", { value: 960, configurable: true });
+    fire(el, "pointerdown", { screenX: 960 });
+    fire(el, "pointermove", { screenX: 760 });
+    fire(el, "pointermove", { screenX: 600 });
+    expect(onpreview).toHaveBeenCalledTimes(1);
+    fire(el, "pointerup", { screenX: 1060 });
+    expect(oncommit).toHaveBeenCalledWith(860);
+    Reflect.deleteProperty(el.parentElement!, "offsetWidth");
+  });
   it("pointercancel_commits", () => {
     const el = render();
     fire(el, "pointerdown", { screenX: 1500 });

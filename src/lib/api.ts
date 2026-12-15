@@ -191,4 +191,6 @@ export const dockBounds = () => invoke<DockBounds>("dock_bounds");
 /** Logical px; the answer is the width Rust used (clamped). `commit`: false while dragging (only the window follows), true saves it. */
 export const setDockWidth = (width: number, commit: boolean) => invoke<number>("set_dock_width", { width: Math.round(width), commit });
 /** A committed width is in place (the glass must be cut again). */
+export type DockDrag = [width: number, y: number] | "end" | "failed";
+export const onDockDrag = (f: (drag: DockDrag) => void) => listen<DockDrag>("dock-drag", e => f(e.payload));
 export const onDockResized = (f: () => void): Promise<UnlistenFn> => listen("dock-resized", () => f());

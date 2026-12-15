@@ -34,6 +34,7 @@ vi.mock("$lib/api", async () => {
     onConfigUpdated: listen("config"),
     dockBounds: () => Promise.resolve({ min_width: 320, max_width: 960 }),
     setDockWidth: (w: number, c: boolean) => { (globalThis as { __dw?: (w: number, c: boolean) => void }).__dw?.(w, c); return Promise.resolve(w); },
+    onDockDrag: listen("resizeDrag"),
     onDockResized: listen("resized"),
     chooseDefaultFolder: () => Promise.resolve(null),
     setAutostart: () => Promise.resolve(config),
@@ -223,6 +224,32 @@ describe("settings panel in the dock", () => {
     await settle();
     expect(document.querySelector("textarea")!.getAttribute("placeholder")).toContain("Hỏi");
   });
+  it("accent_follows_active_agent_and_settings_hides_chat_and_previews_glass", async () => {
+    await launch("claude", { default_agent: "claude" });
+    const dockEl = () => document.querySelector(".dock") as HTMLElement;
+    expect(dockEl().style.getPropertyValue("--acc")).toBe("#d97757");
+    (document.querySelector(".crow .chipbtn") as HTMLButtonElement).click();
+    flushSync();
+    byText(".picker .ag", "Codex")!.click();
+    await settle();
+    expect(dockEl().style.getPropertyValue("--acc")).toBe("#10a37f");
+
+    handlers.settings(undefined);
+    await settle();
+    expect(dockEl().classList.contains("in-settings")).toBe(true);
+    expect(dockEl().style.getPropertyValue("--ov")).toBe("0.460");
+
+    const slider = document.querySelector("input.glass") as HTMLInputElement;
+    slider.value = "0";
+    slider.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect(dockEl().style.getPropertyValue("--ov")).toBe("1.000");
+
+    esc();
+    expect(document.querySelector(".settings")).toBeNull();
+    expect(dockEl().classList.contains("in-settings")).toBe(false);
+    expect(dockEl().style.getPropertyValue("--ov")).toBe("0.460");
+  });
 });
 
 const key = (o: Record<string, unknown>) => {
@@ -319,6 +346,17 @@ describe("dock width", () => {
     expect(fake.dockWidth).toHaveBeenLastCalledWith(470, false);
     ptr(handle(), "pointerup", 1450);
     expect(fake.dockWidth).toHaveBeenLastCalledWith(470, true);
+  });
+  it("shows native resize feedback without issuing a second resize", async () => {
+    await launch();
+    await settle();
+    handlers.resizeDrag([615, 200]);
+    flushSync();
+    expect(document.querySelector(".rlabel")?.textContent).toBe("615 px");
+    handlers.resizeDrag("end");
+    flushSync();
+    expect(document.querySelector(".rlabel")).toBeNull();
+    expect(fake.dockWidth).not.toHaveBeenCalled();
   });
   it("dock_resized_refreshes_the_glass", async () => {
     await launch();

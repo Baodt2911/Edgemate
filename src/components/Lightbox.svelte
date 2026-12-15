@@ -5,14 +5,21 @@
   // Esc closes the image, not the dock: handled in the capture phase before the dock's own Esc.
   $effect(() => {
     if (!url) return;
-    const esc = (e: KeyboardEvent) => {
+    // Mouse previews retain the editor caret. Do not type into the covered
+    // draft or submit it with Enter while the image is open.
+    const key = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLTextAreaElement && e.key !== "Tab" && e.key !== "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopImmediatePropagation();
       onclose();
     };
-    window.addEventListener("keydown", esc, true);
-    return () => window.removeEventListener("keydown", esc, true);
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
   });
 </script>
 

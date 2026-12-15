@@ -51,7 +51,12 @@ describe("QuotaRing", () => {
     const rows = pop.querySelectorAll(".rother");
     expect(rows.length).toBe(2);
     expect(rows[0].textContent).toContain("agy không báo quota");
-    expect(rows[1].textContent).toContain("7% · 5 giờ");
+    expect(pop.querySelector(".rp-h strong")!.textContent).toBe("Codex");
+    expect(pop.querySelectorAll(".rp-h img, .rother img").length).toBe(3);
+    expect(rows[0].querySelector(".rbar")).toBeNull();
+    expect(rows[1].querySelector(".rwn")!.textContent).toBe("5 giờ");
+    expect(rows[1].querySelector(".rwp")!.textContent).toBe("7%");
+    expect(rows[1].querySelector<HTMLElement>(".rbar i")!.style.width).toBe("7%");
   });
   it("opening_popover_calls_refresh", () => {
     const onrefresh = vi.fn();

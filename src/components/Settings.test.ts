@@ -36,6 +36,10 @@ const change = (el: HTMLInputElement | HTMLSelectElement, v: string | boolean) =
   el.dispatchEvent(new Event("change", { bubbles: true }));
   flushSync();
 };
+const pickSeg = (group: string, v: string) => {
+  q<HTMLButtonElement>(`${group} button[data-value="${v}"]`).click();
+  flushSync();
+};
 const flush = async () => { for (let i = 0; i < 3; i++) { await tick(); await Promise.resolve(); } flushSync(); };
 
 beforeEach(() => {
@@ -49,7 +53,7 @@ afterEach(() => { if (app) unmount(app); app = null; document.body.innerHTML = "
 describe("Settings general tab", () => {
   it("language_change_calls_set_config_and_applies_returned_config", async () => {
     render();
-    change(q<HTMLSelectElement>("select.lang"), "en");
+    pickSeg(".lang", "en");
     await flush();
     expect(api.setConfig).toHaveBeenCalledWith({ language: "en" });
     expect((props.onconfig as ReturnType<typeof vi.fn>).mock.calls[0][0].language).toBe("en");
@@ -57,7 +61,7 @@ describe("Settings general tab", () => {
   it("system_language_uses_navigator_language", async () => {
     const nav = vi.spyOn(navigator, "language", "get").mockReturnValue("vi-VN");
     render({ cfg: cfg({ language: "en" }), lang: "en" });
-    change(q<HTMLSelectElement>("select.lang"), "system");
+    pickSeg(".lang", "system");
     await flush();
     expect(api.setConfig).toHaveBeenCalledWith({ language: "system" });
     // the page works out the actual language from the browser one
@@ -67,25 +71,45 @@ describe("Settings general tab", () => {
   });
   it("default_agent_saved_via_patch", async () => {
     render();
-    change(q<HTMLSelectElement>("select.defagent"), "codex");
+    pickSeg(".defagent", "codex");
     await flush();
     expect(api.setConfig).toHaveBeenCalledWith({ default_agent: "codex" });
   });
   it("glass_slider_saves_clamped_value_and_disabled_without_glass", async () => {
-    render();
+    const onglasspreview = vi.fn();
+    render({ onglasspreview });
     const s = q<HTMLInputElement>("input.glass");
     expect(s.disabled).toBe(false);
+    s.value = "60";
+    s.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect(onglasspreview).toHaveBeenLastCalledWith(60);
     change(s, "250");
     await flush();
+    expect(onglasspreview).toHaveBeenLastCalledWith(null);
     expect(api.setConfig).toHaveBeenCalledWith({ glass_opacity: 100 });
     unmount(app!); document.body.innerHTML = "";
     render({ glassAvailable: false });
     expect(q<HTMLInputElement>("input.glass").disabled).toBe(true);
     expect(document.body.textContent).toContain("Kính không khả dụng trên máy này");
   });
+  it("glass_slider_reverts_when_save_fails", async () => {
+    api.setConfig.mockRejectedValueOnce("nope");
+    const onglasspreview = vi.fn();
+    render({ cfg: cfg({ glass_opacity: 80 }), onglasspreview });
+    const s = q<HTMLInputElement>("input.glass");
+    change(s, "25");
+    await flush();
+    expect(onglasspreview).toHaveBeenLastCalledWith(null);
+    expect(q<HTMLInputElement>("input.glass").value).toBe("80");
+    expect(props.ontoast).toHaveBeenCalledWith("Không lưu được thay đổi");
+  });
   it("show_quota_toggle_saves", async () => {
     render();
-    change(q<HTMLInputElement>("input.showquota"), false);
+    const sw = q<HTMLInputElement>("input.showquota");
+    expect(sw.getAttribute("role")).toBe("switch");
+    expect(sw.classList.contains("sw")).toBe(true);
+    change(sw, false);
     await flush();
     expect(api.setConfig).toHaveBeenCalledWith({ show_quota: false });
   });
@@ -93,6 +117,8 @@ describe("Settings general tab", () => {
     api.setAutostart.mockRejectedValue("boom");
     render();
     const box = q<HTMLInputElement>("input.autostart");
+    expect(box.getAttribute("role")).toBe("switch");
+    expect(box.classList.contains("sw")).toBe(true);
     change(box, true);
     expect(api.setAutostart).toHaveBeenCalledWith(true);
     await flush();
@@ -105,6 +131,7 @@ describe("Settings general tab", () => {
     q("button.pickfolder").click();
     await flush();
     expect(q(".folderval").textContent).toBe("/home/u");
+    expect(q(".folderval bdi").textContent).toBe("/home/u");
     expect(props.onconfig).not.toHaveBeenCalled();
   });
   it("choose_folder_applies_returned_config", async () => {
@@ -239,7 +266,7 @@ describe("Settings provider tab", () => {
   it("a_failed_settings_save_does_not_say_the_message_was_not_sent", async () => {
     api.setConfig.mockRejectedValueOnce("x");
     render();
-    change(q<HTMLSelectElement>("select.lang"), "en");
+    pickSeg(".lang", "en");
     await flush();
     const msg = (props.ontoast as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as string;
     expect(msg).toBe("Không lưu được thay đổi");
@@ -279,7 +306,11 @@ describe("Settings provider tab", () => {
   it("signed_out_card_has_sign_in_button", () => {
     render({ providers: [prov("agy"), prov("codex", { auth_status: "signed_out" }), prov("claude")] });
     tab("Provider");
-    q('.pcard[data-agent="codex"] button.plogin').click();
+    expect(q('.pcard[data-agent="claude"] .pstatus').classList.contains("ok")).toBe(true);
+    expect(q('.pcard[data-agent="codex"] .pstatus').classList.contains("off")).toBe(true);
+    const btn = q('.pcard[data-agent="codex"] button.plogin');
+    expect(btn.classList.contains("pri")).toBe(true);
+    btn.click();
     expect(props.onlogin).toHaveBeenCalledWith("codex");
   });
   it("no_email_is_ever_rendered", () => {
