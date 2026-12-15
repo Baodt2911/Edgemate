@@ -2,7 +2,7 @@
 use super::geometry::{dock_rect, strut_partial, Rect};
 use super::platform::{DockPlatform, GlassMode};
 use super::{
-    logical_screen_width, min_width_for, physical_width, plan_resize, primary_monitor_rect, x11, Placement, CURRENT, FOCUS, LIVE, PENDING,
+    logical_screen_width, physical_width, plan_resize, primary_monitor_rect, x11, Placement, CURRENT, FOCUS, LIVE, PENDING,
 };
 use crate::config::dock_bounds_for;
 use gtk::prelude::*;
@@ -155,7 +155,10 @@ impl DockPlatform for LinuxDock {
         let w = physical_width(width_logical, scale, monitor.w);
         let b = dock_bounds_for(logical_screen_width(monitor.w, scale));
         let screen_h = (monitor.h as f64 / scale.max(0.1)).round();
-        let _ = win.set_min_size(Some(LogicalSize::new(min_width_for(width_logical, &b) as f64, 200.0)));
+        // Always the rail's width: the window manager reads these hints asynchronously, so changing them
+        // right before a resize leaves the old minimum in force (the dock then stays 320 px and sticks
+        // out of the screen). The 320 px lower limit is kept by clamp_width.
+        let _ = win.set_min_size(Some(LogicalSize::new(crate::config::RAIL_WIDTH as f64, 200.0)));
         let _ = win.set_max_size(Some(LogicalSize::new(b.max_width as f64, screen_h)));
 
         let screen = x11::screen_size();
@@ -215,8 +218,6 @@ impl DockPlatform for LinuxDock {
     fn resize(&self, app: &AppHandle, win: &WebviewWindow, width_logical: u32, final_commit: bool) -> Option<Rect> {
         let (monitor, scale) = primary_monitor_rect(app)?;
         let phys_w = physical_width(width_logical, scale, monitor.w);
-        let bounds = dock_bounds_for(logical_screen_width(monitor.w, scale));
-        let _ = win.set_min_size(Some(LogicalSize::new(min_width_for(width_logical, &bounds) as f64, 200.0)));
         let old = (*LIVE.lock().unwrap())?;
         let (_, new) = plan_resize(old, phys_w);
         if new != old {

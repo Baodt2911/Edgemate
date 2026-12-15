@@ -9,6 +9,7 @@ from Xlib import X, display
 from Xlib.ext import xtest
 
 RAIL = 52
+SAVED = int(os.environ.get("EDGE_SAVED_WIDTH", 420))
 
 
 def wait_for(read, what):
@@ -25,8 +26,8 @@ def check(home):
     root = d.screen().root
     config = Path(home, ".config/io.github.baodt2911.edgemate/config.json")
     window = wait_for(lambda: next((w for w in root.query_tree().children
-                                    if w.get_wm_name() == "Edgemate" and w.get_geometry().width == 420), None), "dock")
-    time.sleep(4)  # the embedded page must be loaded before the first click
+                                    if w.get_wm_name() == "Edgemate" and w.get_geometry().width == SAVED), None), "dock")
+    time.sleep(int(os.environ.get("EDGE_LOAD_WAIT", 4)))  # the page must be loaded before the first click
 
     def strut():
         return window.get_full_property(d.intern_atom("_NET_WM_STRUT_PARTIAL"), X.AnyPropertyType).value[1]
@@ -51,10 +52,12 @@ def check(home):
         time.sleep(.6)
         assert window.get_geometry().width == RAIL and strut() == RAIL, f"the edge handle resized the rail: {window.get_geometry().width} strut {strut()} cycle {cycle}"
         click(26, 28)  # the expand button, first in the rail
-        wait_for(lambda: window.get_geometry().width == 420, f"expanded width, cycle {cycle}")
-        wait_for(lambda: strut() == 420, f"expanded strip, cycle {cycle}")
-        print(f"cycle {cycle}: rail {RAIL}px and back to 420px, strip followed", flush=True)
-    assert json.loads(config.read_text())["dock_width"] == 420 if config.exists() else True
+        wait_for(lambda: window.get_geometry().width == SAVED, f"expanded width, cycle {cycle}")
+        wait_for(lambda: strut() == SAVED, f"expanded strip, cycle {cycle}")
+        g = window.get_geometry()
+        assert g.x + g.width == 1920, f"expanded dock is not on the right edge: x={g.x} w={g.width}"
+        print(f"cycle {cycle}: rail {RAIL}px and back to {SAVED}px, strip followed", flush=True)
+    assert json.loads(config.read_text())["dock_width"] == SAVED if config.exists() else True
     print("PASS: native collapse to the rail and back, reserved area followed, saved width untouched")
 
 
@@ -66,8 +69,17 @@ if __name__ == "__main__":
         env = dict(os.environ, XDG_RUNTIME_DIR=home, GIO_USE_VFS="local", GTK_USE_PORTAL="0",
                    HOME=home, PATH=home + ":/usr/bin:/bin", XDG_CONFIG_HOME=home + "/.config",
                    XDG_CACHE_HOME=home + "/.cache", XDG_DATA_HOME=home + "/.local/share")
+        if SAVED != 420:
+            Path(home, ".config/io.github.baodt2911.edgemate").mkdir(parents=True)
+            Path(home, ".config/io.github.baodt2911.edgemate/config.json").write_text(json.dumps({"dock_width": SAVED}))
+        wm = os.environ.get("EDGE_WM")  # a real window manager, as on a desktop: it enforces struts and size hints
+        wm_proc = subprocess.Popen(wm.split(), env=env) if wm else None
+        if wm_proc:
+            time.sleep(2)
         with subprocess.Popen(["src-tauri/target/debug/edgemate", "--toggle"], env=env) as app:
             try:
                 check(home)
             finally:
                 app.terminate()
+                if wm_proc:
+                    wm_proc.terminate()

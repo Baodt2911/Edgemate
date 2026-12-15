@@ -11,7 +11,7 @@
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
     "tauri": "tauri",
-    "test:rail": "xvfb-run -a -s \"-screen 0 1920x1080x24\" dbus-run-session --config-file=scripts/test-resize-dbus.conf -- env EDGE_TEST_DISPLAY=Xvfb WEBKIT_DISABLE_COMPOSITING_MODE=1 /usr/bin/python3 scripts/test-rail.py",
+    "test:rail": "xvfb-run -a -s \"-screen 0 1920x1080x24\" dbus-run-session --config-file=scripts/test-resize-dbus.conf -- env EDGE_WM=metacity EDGE_TEST_DISPLAY=Xvfb WEBKIT_DISABLE_COMPOSITING_MODE=1 /usr/bin/python3 scripts/test-rail.py",
     "test:resize": "xvfb-run -a -s \"-screen 0 1920x1080x24\" dbus-run-session --config-file=scripts/test-resize-dbus.conf -- env EDGE_TEST_DISPLAY=Xvfb WEBKIT_DISABLE_COMPOSITING_MODE=1 /usr/bin/python3 scripts/test-resize.py",
     "test:renderer": "cd src-tauri && xvfb-run -a dbus-run-session -- cargo test --locked -j 1 --lib dock::linux::tests::renderer_recovers_then_waits_for_remap -- --ignored --test-threads=1",
     "test": "vitest run",

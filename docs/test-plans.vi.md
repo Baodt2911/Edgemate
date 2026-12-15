@@ -31,7 +31,7 @@ Bài WebKit so sánh các điểm ảnh bên trong ô nhập khi hiện và ẩn
 
 ## Kiểm tra thu gọn dock trên Linux
 
-`npm run test:rail` mở bản debug của Edgemate trong Xvfb và bấm nút thu gọn bằng chuột X11, 3 lần. Cửa sổ phải về 52 px sát mép phải, vùng chừa của X11 đổi theo, rồi trở lại 420 px mà không đổi chiều rộng đã lưu. Cần bản build có giao diện nhúng sẵn, không cần Vite: `npm run build` rồi `cargo build --manifest-path src-tauri/Cargo.toml --locked --features tauri/custom-protocol`. Bản build dev thường chỉ nạp giao diện từ cổng 1420 nên không dùng được ở đây. Windows và macOS dùng cùng lệnh `set_dock_collapsed` nhưng chưa được thử: **NOT RUN**.
+`npm run test:rail` mở Edgemate trong Xvfb cùng trình quản lý cửa sổ `metacity` (như trên máy thật, nó ép vùng chừa và gợi ý kích thước tối thiểu) và bấm nút thu gọn bằng chuột X11, 3 lần. Đặt `EDGE_SAVED_WIDTH=387` để thử với chiều rộng đã lưu khác 420 px. Cửa sổ phải về 52 px sát mép phải, vùng chừa của X11 đổi theo, rồi trở lại 420 px mà không đổi chiều rộng đã lưu. Cần bản build có giao diện nhúng sẵn, không cần Vite: `npm run build` rồi `cargo build --manifest-path src-tauri/Cargo.toml --locked --features tauri/custom-protocol`. Bản build dev thường chỉ nạp giao diện từ cổng 1420 nên không dùng được ở đây. Windows và macOS dùng cùng lệnh `set_dock_collapsed` nhưng chưa được thử: **NOT RUN**.
 
 ## Kiểm tra kéo mép cửa sổ Linux
 
