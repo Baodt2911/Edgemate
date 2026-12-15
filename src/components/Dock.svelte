@@ -377,18 +377,28 @@
   /** `shownAgain`: the `dock-shown` event (hotkey, tray, --toggle). Rust then gave the window its
    *  full saved width, so a collapsed dock opens fully. The first call after a page load is not
    *  that: the window keeps whatever width it has, collapsed or not. */
+  /** The dock was collapsed when it was hidden: it comes back at another width, so its glass (the
+   *  wallpaper crop behind it) is for the wrong size until a new one has been built. */
+  let changesWidth = false;
   const onShown = (shownAgain = false) => {
     clearDocumentCaret();
     loadBounds();
     nowSec = Math.floor(Date.now() / 1000);
     if (shownAgain) { collapsed = false; railShown = false; railReady = false; }
-    slideIn();
-    away = false;
-    glass.refresh();
     const focus = () => (railShown ? dockEl?.querySelector<HTMLElement>(".rail")?.focus() : composer?.focus());
-    // After the flush: a collapsed editor is still `visibility:hidden` until the class is gone.
-    if (shownAgain) void tick().then(focus);
-    else focus();
+    const reveal = () => {
+      slideIn();
+      away = false;
+      // After the flush: a collapsed editor is still `visibility:hidden` until the class is gone.
+      if (shownAgain) void tick().then(focus);
+      else focus();
+    };
+    const fresh = glass.refresh();
+    if (shownAgain && changesWidth) {
+      // Stay unseen (the content is parked) until the glass for this width is built, at most a moment.
+      changesWidth = false;
+      void Promise.race([fresh, new Promise((resolve) => setTimeout(resolve, 350))]).then(reveal);
+    } else reveal();
   };
 
   onMount(() => {
@@ -406,7 +416,7 @@
     // Kept until dismissed: the dock may first be opened from the tray long after startup.
     api.hotkeyError().then((m) => { if (m) hotkeyWarn = m; }).catch(() => {});
     un.push(api.onDockShown(() => onShown(true)));
-    un.push(api.onDockHidden(() => { checkpoint(); void writer?.flush(); closeLightbox(true); away = true; hideTick++; recording = false; collapsed = false; railShown = false; railReady = false; }));
+    un.push(api.onDockHidden(() => { checkpoint(); void writer?.flush(); closeLightbox(true); away = true; hideTick++; recording = false; changesWidth = collapsed || railShown; collapsed = false; railShown = false; railReady = false; }));
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(arrive));
     un.push(api.onCatalogUpdated(keepCatalog));

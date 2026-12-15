@@ -15,6 +15,7 @@ function deferred<T>() {
 const OLD = { id: "c-old", title: "old question", updated_at: Date.now() - 60_000, agent: "codex", running: false, unread: false };
 const fake = {
   startCollapsed: false,
+  glassGate: null as null | ReturnType<typeof deferred<string | null>>,
   collapse: vi.fn(async (on: boolean) => (on ? 52 : 420)),
   leaseGate: null as null | ReturnType<typeof deferred<void>>,
   lease: {epoch:1,snapshot:null} as Lease, saveRecovery: vi.fn(async (_epoch:number, _seq:number, _snapshot:import("$lib/recovery").Snapshot) => true),
@@ -85,7 +86,7 @@ vi.mock("$lib/api", async () => {
     logout: () => Promise.resolve(),
     hotkeyError: () => Promise.resolve(null),
     dockVisible: () => Promise.resolve(true),
-    glassBackground: () => Promise.resolve(null),
+    glassBackground: () => (fake.glassGate ? fake.glassGate.promise : Promise.resolve(null)),
     glassMode: () => Promise.resolve("image"),
     focusDock: () => Promise.resolve(),
     hideDock: () => Promise.resolve(),
@@ -158,7 +159,7 @@ async function settle() {
 let dock: ReturnType<typeof mount> | null = null;
 afterEach(() => { if (dock) unmount(dock); dock = null; document.body.innerHTML = ""; });
 beforeEach(() => {
-  fake.lease = {epoch:1,snapshot:null}; fake.leaseGate = null; fake.saveRecovery.mockClear(); fake.collapse.mockClear(); fake.startCollapsed = false;
+  fake.lease = {epoch:1,snapshot:null}; fake.leaseGate = null; fake.saveRecovery.mockClear(); fake.collapse.mockClear(); fake.startCollapsed = false; fake.glassGate = null;
   for (const k of Object.keys(handlers)) delete handlers[k];
   for (const k of Object.keys(listeners)) delete listeners[k];
   fake.list = [OLD];
@@ -1359,6 +1360,35 @@ describe("showing the dock opens it fully", () => {
     expect(fake.collapse).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(box());
     expect(box().value).toBe("draft stays");
+  });
+});
+
+describe("a dock that changes width when shown waits for its new glass", () => {
+  it("stays unseen until the glass for the full width has arrived, then fades in", async () => {
+    await launch();
+    btn("Collapse dock").click();
+    await settle();
+    await settle();
+    handlers.hidden(undefined);
+    await settle();
+    fake.glassGate = deferred<string | null>();
+    handlers.shown(undefined);
+    await settle();
+    // The old glass is the rail's narrow crop: showing now would flash it stretched over the window.
+    expect(document.querySelector(".dock.away")).not.toBeNull();
+    fake.glassGate.resolve("data:image/png;base64,AAAA");
+    await settle();
+    expect(document.querySelector(".dock.away")).toBeNull();
+    expect(document.activeElement).toBe(box());
+  });
+  it("an ordinary hide and show does not wait for anything", async () => {
+    await launch();
+    handlers.hidden(undefined);
+    await settle();
+    fake.glassGate = deferred<string | null>(); // never resolved
+    handlers.shown(undefined);
+    await settle();
+    expect(document.querySelector(".dock.away")).toBeNull();
   });
 });
 

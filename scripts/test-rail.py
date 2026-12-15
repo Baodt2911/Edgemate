@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import threading
 import tempfile
 import time
 from Xlib import X, display
@@ -61,9 +62,29 @@ def check(home, wm_proc=None, env=None):
     # Showing the dock again (hotkey, tray, --toggle) while it is collapsed opens it fully.
     click(29, 27)
     wait_for(lambda: window.get_geometry().width == RAIL, "rail before hide")
-    for label in ("hide", "show"):
-        subprocess.run(["src-tauri/target/debug/edgemate", "--toggle"], env=env, timeout=20)
-        time.sleep(1.2)
+    subprocess.run(["src-tauri/target/debug/edgemate", "--toggle"], env=env, timeout=20)  # hide
+    time.sleep(1.2)
+    # Watch the window while it comes back: it must never be on screen at the rail's width.
+    seen = []
+    stop = threading.Event()
+
+    def watch():
+        probe = display.Display()  # its own connection: Xlib is not thread safe
+        win = probe.create_resource_object("window", window.id)
+        while not stop.is_set():
+            try:
+                if win.get_attributes().map_state == X.IsViewable:
+                    seen.append(win.get_geometry().width)
+            except Exception:
+                pass
+    watcher = threading.Thread(target=watch)
+    watcher.start()
+    subprocess.run(["src-tauri/target/debug/edgemate", "--toggle"], env=env, timeout=20)  # show
+    time.sleep(1.2)
+    stop.set()
+    watcher.join()
+    assert seen, "the watcher never saw the window on screen"
+    assert set(seen) == {SAVED}, f"the dock was on screen at widths {sorted(set(seen))} while showing"
     wait_for(lambda: window.get_geometry().width == SAVED and strut() == SAVED, "full width after show")
     g = window.get_geometry()
     assert g.x + g.width == 1920, f"shown dock is not on the right edge: x={g.x} w={g.width}"

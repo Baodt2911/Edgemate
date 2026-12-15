@@ -150,8 +150,10 @@ impl DockPlatform for LinuxDock {
     }
 
     fn show(&self, app: &AppHandle, win: &WebviewWindow, width_logical: u32) -> Option<Rect> {
-        let _ = win.show();
-        let (workarea, monitor, scale) = self.work_area(app)?;
+        let Some((workarea, monitor, scale)) = self.work_area(app) else {
+            let _ = win.show();
+            return None;
+        };
         let w = physical_width(width_logical, scale, monitor.w);
         let b = dock_bounds_for(logical_screen_width(monitor.w, scale));
         let screen_h = (monitor.h as f64 / scale.max(0.1)).round();
@@ -166,6 +168,10 @@ impl DockPlatform for LinuxDock {
         let _ = win.set_size(PhysicalSize::new(rect.w, rect.h));
         let _ = win.set_position(PhysicalPosition::new(rect.x, rect.y));
         *LIVE.lock().unwrap() = Some(rect);
+        // Only now: mapped first, a dock that changes width would show up at its old size and jump.
+        let _ = win.show();
+        // Some window managers place a window by itself when it maps: say again where it belongs.
+        let _ = win.set_position(PhysicalPosition::new(rect.x, rect.y));
 
         if let Ok(gw) = win.gtk_window() {
             gw.set_skip_taskbar_hint(true);
