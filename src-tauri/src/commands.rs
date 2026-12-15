@@ -385,6 +385,33 @@ pub async fn search_files(app: AppHandle, cwd: String, query: String) -> Vec<cra
     tauri::async_runtime::spawn_blocking(move || crate::files::search(&root, &query, 20)).await.unwrap_or_default()
 }
 
+/// "Send now": the message joins the turn the chat runs now (the agent reads it inside that
+/// turn) and is recorded right after that turn's question. Errors: `no_turn` (nothing runs: send
+/// it as a new message), `unsupported`, `failed`, `bad_request`, `bad_attachment`.
+#[tauri::command]
+pub async fn steer_prompt(app: AppHandle, conv_id: String, text: String, raw: Option<String>, images: Option<Vec<String>>) -> Result<(), String> {
+    if !valid_id(&conv_id) {
+        return Err("bad_request".into());
+    }
+    let data_dir = app.path().app_data_dir().map_err(|_| "bad_attachment".to_string())?;
+    let images: Vec<PathBuf> = images.unwrap_or_default().into_iter().map(PathBuf::from).collect();
+    let files = app.state::<Hist>().files.clone();
+    // Held until the images are recorded: a cleanup must not take them meanwhile.
+    let _adopting = files.lock_owned().await;
+    let images = if images.is_empty() { images } else { crate::attachments::validate(&images, &data_dir).map_err(String::from)? };
+    let raw = raw.unwrap_or(text);
+    let prompt = Prompt { text: plain_text(&raw), images: images.clone(), ..Prompt::default() };
+    let mgr = app.state::<Agents>().0.clone();
+    mgr.steer(&conv_id, prompt).await.map_err(|e| match e {
+        crate::agent::manager::SteerError::NoTurn => "no_turn".to_string(),
+        crate::agent::manager::SteerError::Unsupported => "unsupported".to_string(),
+        crate::agent::manager::SteerError::Failed => "failed".to_string(),
+    })?;
+    let recorder = app.state::<Hist>().recorder.clone();
+    recorder.steer(&conv_id, &raw, &images, now_ms());
+    Ok(())
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn send_prompt(

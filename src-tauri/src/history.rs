@@ -479,6 +479,25 @@ impl History {
         Ok(seq)
     }
 
+    /// A message the user sent while answer `turn` ran ("send now"): shown, and handed over, right
+    /// after that turn's question (the answer that follows answers both).
+    pub fn add_user_in_turn(&self, conv: &str, text: &str, images: &[PathBuf], turn: i64, now: i64) -> R<i64> {
+        self.check_fail("steer")?;
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let seq = Self::next_seq(&tx, conv)?;
+        tx.execute(
+            "INSERT INTO messages(conv, seq, role, text, text_fold, status, created_at, turn) VALUES(?1, ?2, 'user', ?3, ?4, 'done', ?5, ?6)",
+            params![conv, seq, text, fold(text), now, turn],
+        )?;
+        for (i, p) in images.iter().enumerate() {
+            tx.execute("INSERT INTO message_images(conv, seq, idx, path) VALUES(?1, ?2, ?3, ?4)", params![conv, seq, i as i64, p.display().to_string()])?;
+        }
+        Self::touch(&tx, conv, now)?;
+        tx.commit()?;
+        Ok(seq)
+    }
+
     pub fn begin_answer(&self, conv: &str, c: &ConvChoice, now: i64) -> R<i64> {
         let db = self.db.lock().unwrap();
         let seq = Self::next_seq(&db, conv)?;
@@ -990,7 +1009,7 @@ impl History {
             tools.entry(seq).or_default().push(HistoryItem { seq, role: Role::Assistant, agent: agent.as_deref().map(agent_of), kind, title, text: output, exit_code });
         }
         let mut out = vec![];
-        let mut st = db.prepare("SELECT seq, role, text, agent, status FROM messages WHERE conv=?1 AND seq>?2 AND seq<?3 AND role!='notice' ORDER BY seq")?;
+        let mut st = db.prepare("SELECT seq, role, text, agent, status FROM messages WHERE conv=?1 AND seq>?2 AND seq<?3 AND role!='notice' ORDER BY COALESCE(turn, seq), CASE WHEN turn IS NULL THEN 1 ELSE 0 END, seq")?;
         for row in st.query_map(params![conv, after, before], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, String>(4)?)))? {
             let (seq, role, text, agent, status) = row?;
             let role = role_of(&role);
@@ -1123,6 +1142,26 @@ mod tests {
         h.accept("c", AgentKind::Claude, 2, "s-1", true).unwrap();
         assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), vec![(0, 5)]);
         assert_eq!(h.session("c", AgentKind::Claude).unwrap(), Some(("s-2".into(), 0)));
+    }
+
+    #[test]
+    fn a_message_sent_during_an_answer_sits_after_its_question() {
+        let h = mem();
+        h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
+        h.add_user("c", "first question", &[], 2).unwrap();
+        let a = h.begin_answer("c", &choice(AgentKind::Codex), 3).unwrap();
+        h.append_answer("c", a, "the answer").unwrap();
+        h.add_user_in_turn("c", "also this", &[PathBuf::from("/d/x.png")], a, 4).unwrap();
+        h.end_answer("c", a, MsgStatus::Done).unwrap();
+        let c = h.load("c").unwrap().unwrap();
+        let shown: Vec<(&str, Role)> = c.messages.iter().map(|m| (m.text.as_str(), m.role)).collect();
+        assert_eq!(shown, vec![("first question", Role::User), ("also this", Role::User), ("the answer", Role::Assistant)]);
+        assert_eq!(c.messages[1].images, vec!["/d/x.png".to_string()]);
+        // The handoff reads the same order: the answer answers both.
+        let items = h.items("c").unwrap();
+        let texts: Vec<String> = items.iter().map(|i| format!("{i:?}")).collect();
+        let at = |s: &str| texts.iter().position(|t| t.contains(s)).unwrap();
+        assert!(at("first question") < at("also this") && at("also this") < at("the answer"), "{texts:?}");
     }
 
     #[test]

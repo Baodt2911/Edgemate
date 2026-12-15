@@ -695,3 +695,26 @@ async fn steering_with_no_turn_running_is_refused() {
     assert_eq!(b.steer(Prompt::text("x")).await, Err(SteerError::NoTurn));
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn the_manager_steers_the_running_turn_of_a_conversation() {
+    let m = SessionManager::new(move |_| spec(&[("FAKE_STEER_WAIT", "1".into())]));
+    assert_eq!(m.steer("c1", Prompt::text("early")).await, Err(SteerError::NoTurn), "nothing runs yet");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let steer = async {
+        // Until the process runs the turn there is nothing to join; then it joins.
+        for _ in 0..100 {
+            match m.steer("c1", Prompt::text("BANANA")).await {
+                Err(SteerError::NoTurn) => tokio::time::sleep(Duration::from_millis(50)).await,
+                r => return r,
+            }
+        }
+        Err(SteerError::NoTurn)
+    };
+    let (_, r) = tokio::join!(m.send("c1", AgentKind::Claude, std::env::temp_dir(), "hi".into(), tx), steer);
+    assert_eq!(r, Ok(()));
+    let text: String = drain(&mut rx).into_iter().filter_map(|e| if let AgentEvent::TextDelta { text, .. } = e { Some(text) } else { None }).collect();
+    assert_eq!(text, "Hello steered:BANANA");
+    assert_eq!(m.steer("c1", Prompt::text("late")).await, Err(SteerError::NoTurn), "the turn is over");
+    m.shutdown_all().await;
+}
