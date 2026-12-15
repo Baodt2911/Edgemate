@@ -160,6 +160,15 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     const shown = new Set(grow.map(f => f.o.toFixed(2)));
     if (shown.size < 4) throw Error("the content did not slide in, it jumped: " + [...shown]);
     if (box.value !== "bản nháp giữ lại") throw Error("draft lost: " + box.value);
+    // Shown again (hotkey) while collapsed: Rust gives the window its full width and the page follows.
+    await press("collapse for show", q(".collapse-toggle"), () => innerWidth === 52 && q(".rail.ready"));
+    emit("dock-hidden");
+    await until("hidden while collapsed", () => q(".dock.away"));
+    document.title = "RESIZE " + base; // what show_now does natively
+    await until("full width", () => innerWidth === base);
+    emit("dock-shown");
+    await until("shown whole", () => !q(".dock.away") && !q(".rail") && !q(".dock.collapsed") && document.activeElement === box);
+    await wait(400);
     // The glide leaves nothing behind: a hidden dock is still fully transparent, a shown one fully opaque.
     emit("dock-hidden");
     await until("hidden", () => q(".dock.away"));

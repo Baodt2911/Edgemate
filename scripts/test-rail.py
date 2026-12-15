@@ -21,7 +21,7 @@ def wait_for(read, what):
     raise AssertionError("Timed out waiting for " + what)
 
 
-def check(home, wm_proc=None):
+def check(home, wm_proc=None, env=None):
     d = display.Display()
     root = d.screen().root
     config = Path(home, ".config/io.github.baodt2911.edgemate/config.json")
@@ -58,6 +58,16 @@ def check(home, wm_proc=None):
         assert g.x + g.width == 1920, f"expanded dock is not on the right edge: x={g.x} w={g.width}"
         time.sleep(.6)  # the content is still sliding in; a click during the move is ignored on purpose
         print(f"cycle {cycle}: rail {RAIL}px and back to {SAVED}px, strip followed", flush=True)
+    # Showing the dock again (hotkey, tray, --toggle) while it is collapsed opens it fully.
+    click(29, 27)
+    wait_for(lambda: window.get_geometry().width == RAIL, "rail before hide")
+    for label in ("hide", "show"):
+        subprocess.run(["src-tauri/target/debug/edgemate", "--toggle"], env=env, timeout=20)
+        time.sleep(1.2)
+    wait_for(lambda: window.get_geometry().width == SAVED and strut() == SAVED, "full width after show")
+    g = window.get_geometry()
+    assert g.x + g.width == 1920, f"shown dock is not on the right edge: x={g.x} w={g.width}"
+    print("show after collapse: full width", flush=True)
     # The seeded file must still be there and still say the same: nothing in the cycles saved a width.
     assert config.exists(), "the seeded config disappeared"
     assert json.loads(config.read_text())["dock_width"] == SAVED, json.loads(config.read_text())
@@ -99,7 +109,7 @@ if __name__ == "__main__":
             time.sleep(2)
         with subprocess.Popen(["src-tauri/target/debug/edgemate", "--toggle"], env=env) as app:
             try:
-                check(home, wm_proc)
+                check(home, wm_proc, env)
             finally:
                 app.terminate()
                 if wm_proc:

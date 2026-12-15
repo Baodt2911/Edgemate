@@ -82,6 +82,13 @@ pub fn width_for(collapsed: bool, saved: u32) -> u32 {
     if collapsed { RAIL_WIDTH } else { saved }
 }
 
+/// The width a dock gets when it is shown: always the full saved one. Showing (hotkey, tray,
+/// `--toggle`) clears the collapsed state, since whoever asks for the dock wants all of it.
+pub fn width_on_show(collapsed: &AtomicBool, saved: u32) -> u32 {
+    collapsed.store(false, Ordering::SeqCst);
+    saved
+}
+
 /// The smallest width the window may be given: the rail's while collapsed, else the normal minimum.
 pub fn min_width_for(width_logical: u32, bounds: &DockBounds) -> u32 {
     if width_logical == RAIL_WIDTH { RAIL_WIDTH } else { bounds.min_width }
@@ -262,6 +269,15 @@ mod tests {
     fn collapsing_swaps_the_width_but_never_the_saved_one() {
         assert_eq!(width_for(false, 500), 500);
         assert_eq!(width_for(true, 500), crate::config::RAIL_WIDTH);
+    }
+
+    #[test]
+    fn showing_the_dock_always_gives_it_its_full_saved_width() {
+        use std::sync::atomic::AtomicBool;
+        let flag = AtomicBool::new(true); // collapsed when it was hidden
+        assert_eq!(width_on_show(&flag, 387), 387);
+        assert!(!flag.load(Ordering::SeqCst)); // and it is not collapsed any more
+        assert_eq!(width_on_show(&flag, 420), 420);
     }
 
     #[test]

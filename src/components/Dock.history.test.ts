@@ -1331,6 +1331,26 @@ describe("review fixes for the rail and sending", () => {
   })
 })
 
+describe("showing the dock opens it fully", () => {
+  it("a collapsed dock that is hidden and shown again comes back expanded, without asking Rust to resize", async () => {
+    await launch();
+    box().focus();
+    type("draft stays");
+    btn("Collapse dock").click();
+    await settle();
+    await settle();
+    fake.collapse.mockClear();
+    handlers.hidden(undefined);
+    handlers.shown(undefined); // Rust already gave the window its full width
+    await settle();
+    expect(document.querySelector(".dock.collapsed")).toBeNull();
+    expect(document.querySelector(".rail")).toBeNull();
+    expect(fake.collapse).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(box());
+    expect(box().value).toBe("draft stays");
+  });
+});
+
 describe("collapse and expand behave like hide and show", () => {
   const original = Element.prototype.animate;
   let animated: Element[];

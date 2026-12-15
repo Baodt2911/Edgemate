@@ -374,7 +374,20 @@
   // WebKitGTK 2.52 can index past the AT-SPI text map when a document caret
   // outlives the picker contents. Leave text selections and the draft alone.
   const clearDocumentCaret = () => clearCollapsedCaret(dockEl);
-  const onShown = () => { clearDocumentCaret(); loadBounds(); nowSec = Math.floor(Date.now() / 1000); slideIn(); away = false; glass.refresh(); if (railShown) dockEl?.querySelector<HTMLElement>(".rail")?.focus(); else composer?.focus(); };
+  /** `shownAgain`: the `dock-shown` event (hotkey, tray, --toggle). Rust then gave the window its
+   *  full saved width, so a collapsed dock opens fully. The first call after a page load is not
+   *  that: the window keeps whatever width it has, collapsed or not. */
+  const onShown = (shownAgain = false) => {
+    clearDocumentCaret();
+    loadBounds();
+    nowSec = Math.floor(Date.now() / 1000);
+    if (shownAgain) { collapsed = false; railShown = false; railReady = false; }
+    slideIn();
+    away = false;
+    glass.refresh();
+    if (railShown) dockEl?.querySelector<HTMLElement>(".rail")?.focus();
+    else composer?.focus();
+  };
 
   onMount(() => {
     unsavedId = chat.convId; // the chat shown at start is the unsent new one
@@ -390,7 +403,7 @@
     loadBounds();
     // Kept until dismissed: the dock may first be opened from the tray long after startup.
     api.hotkeyError().then((m) => { if (m) hotkeyWarn = m; }).catch(() => {});
-    un.push(api.onDockShown(onShown));
+    un.push(api.onDockShown(() => onShown(true)));
     un.push(api.onDockHidden(() => { checkpoint(); void writer?.flush(); closeLightbox(true); away = true; hideTick++; recording = false; }));
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(arrive));
@@ -445,7 +458,7 @@
     }).catch(() => {});
     un.push(api.onHotkeyError((m) => (hotkeyWarn = m)));
     un.push(api.onQuitBlocked((n) => { quitBlocked = n; if (collapsed) void setCollapsed(false); })); // its buttons must be visible
-    Promise.all([configured, whenSubscribed(un, api.dockVisible, onShown)])
+    Promise.all([configured, whenSubscribed(un, api.dockVisible, () => onShown())])
       .then(() => leaseGeneration === 0 && dockEl?.isConnected ? acquireLease(true) : undefined)
       .finally(() => (ready = true));
     // Esc closes one thing, from the top: see escLayers.
