@@ -751,3 +751,41 @@ async fn subagents_and_background_commands_are_reported_and_foreground_commands_
     assert_eq!(idle, vec![("b1".to_string(), TaskState::Done), ("b1".to_string(), TaskState::Done)]);
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_turn_the_agent_starts_by_itself_after_a_background_task_is_reported() {
+    let (b, mut t) = start_tel(&[("FAKE_TASKS", "1".into()), ("FAKE_AUTO_TURN", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, no_stop()).await;
+    drain(&mut rx);
+    let mut idle = vec![];
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), t.recv()).await {
+            Ok(Some(Telemetry::Idle(e))) => {
+                let end = matches!(e, AgentEvent::TurnEnd { .. });
+                if !matches!(e, AgentEvent::Task { .. }) {
+                    idle.push(e);
+                }
+                if end {
+                    break;
+                }
+            }
+            Ok(Some(_)) => {}
+            _ => break,
+        }
+    }
+    assert_eq!(
+        idle,
+        vec![
+            AgentEvent::AutoTurn { conv_id: "c1".into() },
+            AgentEvent::Session { conv_id: "c1".into(), agent: AgentKind::Claude, native_id: "s-1".into() },
+            AgentEvent::TextDelta { conv_id: "c1".into(), text: "BG done".into() },
+            AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "end_turn".into() },
+        ]
+    );
+    // A message sent afterwards is a normal turn again.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("again"), tx, no_stop()).await;
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { .. })));
+    b.shutdown().await;
+}

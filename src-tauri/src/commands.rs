@@ -576,11 +576,26 @@ fn emit_context(app: &AppHandle, recorder: &Recorder) {
 pub fn telemetry_sink(app: AppHandle, recorder: Arc<Recorder>, windows: Arc<crate::context::ContextWindows>, quotas: Arc<crate::quota::QuotaStore>) -> crate::agent::telemetry::TelemetrySink {
     use crate::agent::telemetry::Telemetry;
     Arc::new(move |mut m| {
-        // Work that goes on after the answer (a background command ending) reaches the dock as an event.
+        // Work that goes on after the answer reaches the dock as events; a turn the agent starts by
+        // itself is recorded like any other.
         if let Telemetry::Idle(ev) = m.item {
+            if let AgentEvent::AutoTurn { conv_id } = &ev {
+                recorder.begin_auto_turn(conv_id, m.agent, now_ms());
+            }
+            // The notice goes after the event that opened the answer (the dock puts it before it).
+            let open = matches!(ev, AgentEvent::AutoTurn { .. });
+            if !open {
+                if let Some(s) = recorder.on_event(&ev, now_ms()) {
+                    let _ = app.emit("conversation-updated", s);
+                }
+            }
             if let Some(e) = ui_event(ev) {
                 let _ = app.emit("agent-event", e);
             }
+            for n in recorder.take_live() {
+                let _ = app.emit("agent-event", n);
+            }
+            emit_context(&app, &recorder);
             return;
         }
         if let Telemetry::RateLimit(src) = &m.item {

@@ -103,6 +103,7 @@ fn conv_of(ev: &AgentEvent) -> &str {
     match ev {
         AgentEvent::TextDelta { conv_id, .. }
         | AgentEvent::Thinking { conv_id }
+        | AgentEvent::AutoTurn { conv_id }
         | AgentEvent::Task { conv_id, .. }
         | AgentEvent::Tool { conv_id, .. }
         | AgentEvent::ToolDone { conv_id, .. }
@@ -121,6 +122,19 @@ impl Recorder {
 
     /// A turn starts on answer row `answer` (written by `plan_send`), in session `native` when
     /// it resumes one.
+    /// The agent started a turn by itself: a new answer (no question) for the chat's choice, marked
+    /// by a notice, recorded like any turn from here. None when the chat is not in the history.
+    pub fn begin_auto_turn(&self, conv: &str, agent: AgentKind, now: i64) -> Option<i64> {
+        if self.turns.lock().unwrap().contains_key(conv) {
+            return None; // a turn of this chat is still open: its events go there
+        }
+        let choice = self.history.choice(conv).ok().flatten()?;
+        let seq = self.history.begin_answer(conv, &choice, now).ok()?;
+        self.turns.lock().unwrap().insert(conv.to_string(), Rec { seq, agent, slash: false, accepted: true, native: None, lost: false, buf: String::new(), last: Instant::now() });
+        self.notice(conv, "background_turn", now, Some(seq));
+        Some(seq)
+    }
+
     /// The user sent `text` into the running turn ("send now"): recorded after its question.
     /// False when no turn of this chat runs.
     pub fn steer(&self, conv: &str, text: &str, images: &[std::path::PathBuf], now: i64) -> bool {
@@ -556,7 +570,7 @@ impl Recorder {
                 None
             }
             // Reasoning is shown while it happens and not kept.
-            AgentEvent::Thinking { .. } | AgentEvent::Task { .. } => None,
+            AgentEvent::Thinking { .. } | AgentEvent::Task { .. } | AgentEvent::AutoTurn { .. } => None,
             AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. } => {
                 let r = turns.remove(&conv)?;
                 drop(turns);
@@ -907,6 +921,24 @@ mod tests {
 
     fn notices(r: &Recorder) -> Vec<String> {
         r.take_live().into_iter().filter_map(|e| if let AgentEvent::Notice { code, .. } = e { Some(code) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_turn_the_agent_starts_by_itself_is_recorded_as_an_answer_with_a_notice() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Claude, "q", &[session(AgentKind::Claude, "s-1"), ev("accepted"), delta("first"), ev("end")]);
+        let seq = r.begin_auto_turn("c", AgentKind::Claude, 5).expect("recorded");
+        assert!(notices(&r).contains(&"background_turn".to_string()), "the dock is told");
+        r.on_event(&delta("after the task"), 6);
+        r.on_event(&ev("end"), 7);
+        let c = h.load("c").unwrap().unwrap();
+        use crate::history::Role;
+        let shown: Vec<(&str, Role)> = c.messages.iter().map(|m| (m.text.as_str(), m.role)).collect();
+        assert_eq!(shown, vec![("q", Role::User), ("first", Role::Assistant), ("background_turn", Role::Notice), ("after the task", Role::Assistant)]);
+        assert_eq!(c.messages[3].seq, seq);
+        assert!(!c.running);
+        assert_eq!(r.begin_auto_turn("nope", AgentKind::Claude, 8), None, "an unknown chat records nothing");
     }
 
     #[test]

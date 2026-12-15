@@ -67,6 +67,9 @@ pub enum ErrorCode {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
     TextDelta { conv_id: String, text: String },
+    /// The agent started a turn by itself (a background task it ran finished after the answer):
+    /// a new answer with no question. Its events follow as usual, up to its TurnEnd.
+    AutoTurn { conv_id: String },
     /// The agent is reasoning (no text yet): the dock shows "Thinking". Never recorded.
     Thinking { conv_id: String },
     /// A subagent or a background command started, moved on or ended (`id` pairs the updates;

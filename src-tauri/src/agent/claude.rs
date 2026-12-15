@@ -275,8 +275,29 @@ impl Conn {
         self.child.send(&msg).await.is_ok()
     }
 
+    /// The CLI started a turn by itself (a background task it ran finished after the answer):
+    /// its events go out as Idle telemetry, opened by AutoTurn and closed by the usual TurnEnd.
+    fn start_auto_turn(&mut self) {
+        let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
+        let telemetry = self.telemetry.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                let _ = telemetry.send(Telemetry::Idle(ev));
+            }
+        });
+        let (done, _) = oneshot::channel();
+        let _ = tx.send(AgentEvent::AutoTurn { conv_id: self.conv_id.clone() });
+        self.turn = Some(Turn { events: tx, done, flag: Arc::new(AtomicBool::new(false)), deadline: None, auth_failed: false, rate_limited: false, waiting: vec![], queued: None, pending_model: None, pending_effort: None, accepted: true });
+    }
+
     async fn handle(&mut self, v: Value) {
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+        if self.turn.is_none() && kind == "system" {
+            let sub = v.get("subtype").and_then(Value::as_str);
+            if sub == Some("init") || (sub == Some("session_state_changed") && v.get("state").and_then(Value::as_str) == Some("running")) {
+                self.start_auto_turn();
+            }
+        }
         // The CLI answering for this turn (after the message left) proves it read the message.
         // Status (`system`) traffic proves nothing about this message.
         if matches!(kind, "stream_event" | "assistant" | "user" | "result") {

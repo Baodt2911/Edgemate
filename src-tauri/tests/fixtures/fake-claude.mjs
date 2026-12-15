@@ -75,6 +75,14 @@ async function turn() {
     setTimeout(() => {
       sys({ subtype: "task_updated", task_id: "b1", patch: { status: "completed", end_time: 2 } });
       sys({ subtype: "task_notification", task_id: "b1", tool_use_id: "tu3", status: "completed", summary: "Sleep 25 then echo" });
+      if (env.FAKE_AUTO_TURN === "1") {
+        // The finished task starts a turn by itself, with no message from the client.
+        sys({ subtype: "session_state_changed", state: "running" });
+        sys({ subtype: "init", model: "claude-fake" });
+        delta("BG done");
+        out({ type: "result", session_id: "s-1", subtype: "success", is_error: false, stop_reason: "end_turn", result: "BG done" });
+        sys({ subtype: "session_state_changed", state: "idle" });
+      }
     }, 100);
     return;
   }
