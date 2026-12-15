@@ -62,7 +62,7 @@ Chạy `npm run build` để cập nhật giao diện thử nghiệm. Bài kiể
 | `preview` | Mở hội thoại cũ, dán PNG bằng Ctrl+V trong Xvfb, mở ảnh, thử Enter, đóng bằng Esc, nút ✕ và bấm ra ngoài, rồi gỡ ảnh |
 | `tab` | Di chuyển qua các nút bằng Tab |
 | `menu` | Mở Settings, Provider, làm mới, ghi và hủy phím tắt |
-| `quota`, `dismiss` | Mở rồi đóng menu chuyển agent hoặc ẩn cảnh báo |
+| `quota`, `dismiss` | Bấm "Dùng agent khác" mở bảng chọn model (cùng chỗ, cách ô chat 8 px), Esc đóng. Hoặc ẩn cảnh báo |
 | `new` | Tạo chat mới từ thanh trên và từ Context |
 | `list` | Hàng hội thoại gần đây và Lịch sử có nhóm theo ngày, lọc theo agent. Mọi nút tròn phải một dòng (kiểm ở 320 và 420 px bằng `EDGE_WIDTH`), lọc rồi chọn lại Tất cả, mở một hội thoại từ hàng gần đây |
 | `actions` | Lọc và xoá lịch sử (chỉ đúng hội thoại, giữ bản nháp), Copy code, dán chữ, thả và gỡ ảnh. IPC và clipboard đều giả |

@@ -243,7 +243,6 @@ button{font:inherit;color:inherit}
 .qband{display:flex;align-items:center;gap:8px;margin:0 10px 8px;padding:9px 8px 9px 12px;border-radius:12px;background:rgba(229,83,75,.16);border:1px solid rgba(229,83,75,.35);font-size:12.5px}
 .qband.exhausted{background:rgba(229,83,75,.14);border-color:rgba(229,83,75,.35)}
 .qband .qt{flex:1;min-width:0}
-.qsw{position:relative;flex:none}
 .qswitch,.qa{border:1px solid rgba(255,255,255,.16);background:var(--g3);color:var(--txt);border-radius:9px;padding:5px 10px;font:inherit;font-size:12px;cursor:pointer;transition:background .15s,filter .15s,border-color .15s}
 .qswitch:hover:not(:disabled),.qa:hover:not(:disabled){background:rgba(255,255,255,.2)}
 .qa.pri{background:color-mix(in srgb,var(--acc) 80%,#000);border-color:transparent;color:#fff;font-weight:500}
@@ -251,16 +250,12 @@ button{font:inherit;color:inherit}
 .qa.danger{background:rgba(229,83,75,.2);border-color:rgba(229,83,75,.42);color:#ffb3b3}
 .qa.danger:hover:not(:disabled){background:rgba(229,83,75,.3)}
 .qswitch:disabled,.qa:disabled{opacity:.5;cursor:default}
-.qmenu{position:absolute;right:0;bottom:calc(100% + 6px);min-width:200px;padding:5px;border-radius:12px;z-index:15;background:rgba(20,23,28,.96);border:1px solid var(--edge);box-shadow:0 14px 40px rgba(0,0,0,.45);animation:up .14s ease}
-.qmenu button{display:block;width:100%;border:0;background:transparent;padding:7px 10px;border-radius:8px;text-align:left;font-size:12.5px;cursor:pointer;white-space:nowrap}
-.qmenu button:hover:not(:disabled){background:var(--g3)}.qmenu button:disabled{opacity:.45;cursor:default}
 .erract{margin-top:8px}
 .signin{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:12.5px}
 .signin code{display:block;width:100%;background:rgba(0,0,0,.3);padding:6px 9px;border-radius:8px;font:12.5px ui-monospace,monospace}
 .pnote .signin{margin-top:8px}
 .signcard{margin:12px auto 0;max-width:260px;padding:10px 12px;border-radius:12px;background:var(--g2);border:1px solid rgba(255,255,255,.08);font-size:13px}
 .signcard .signin{justify-content:center;margin-top:8px}
-@media (prefers-reduced-motion: reduce){.qmenu{animation:none}}
 
 /* Settings panel (plan 4): hides chat chrome underneath so nothing ghosts through the glass */
 .dock.in-settings>.head,.dock.in-settings>.chat,.dock.in-settings>.dock-bottom,.dock.in-settings>.toast.unsaved{visibility:hidden;pointer-events:none}

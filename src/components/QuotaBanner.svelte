@@ -1,15 +1,15 @@
 <script lang="ts">
   import { t, type Lang } from "$lib/i18n";
   import { agentMeta } from "$lib/agents";
-  import type { AgentKind, Catalog, ProviderStatus, QuotaState } from "$lib/api";
+  import type { AgentKind, QuotaState } from "$lib/api";
   import { bannerState, dismissKey, resetText, windowLabel } from "$lib/quota";
   import SwitchAgent from "./SwitchAgent.svelte";
 
-  let { lang, agent, quotas, now, providers, catalogs, show, running, dismissed, ondismiss, onswitch }: {
-    lang: Lang; agent: AgentKind; quotas: QuotaState[]; now: number; providers: ProviderStatus[]; catalogs: Record<AgentKind, Catalog | null>;
+  let { lang, agent, quotas, now, show, running, dismissed, ondismiss, onopen }: {
+    lang: Lang; agent: AgentKind; quotas: QuotaState[]; now: number;
     show: boolean; running: boolean;
     /** The key of the band the user closed (kept by the dock, so it outlives this component). */
-    dismissed: string | null; ondismiss: (key: string) => void; onswitch: (a: AgentKind) => void;
+    dismissed: string | null; ondismiss: (key: string) => void; onopen: () => void;
   } = $props();
 
   const q = $derived(quotas.find((x) => x.agent === agent));
@@ -31,7 +31,7 @@
 {#if band && key !== dismissed}
   <div class={"qband " + band.level} role="status">
     <span class="qt">{text}</span>
-    <SwitchAgent {lang} {agent} {quotas} {providers} {catalogs} {now} {running} {onswitch} />
+    <SwitchAgent {lang} {running} {onopen} />
     <button type="button" class="ib sm qx" aria-label={t("dismiss", lang)} onclick={() => ondismiss(key!)}>✕</button>
   </div>
 {/if}

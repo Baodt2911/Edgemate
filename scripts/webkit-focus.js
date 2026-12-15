@@ -227,9 +227,17 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     }
     if (!target || target === "quota") {
       box.focus();
-      await press("quota menu", q(".qswitch"), () => q(".qmenu"));
+      await press("quota picker", q(".qswitch"), () => all(".picker .ag").length === 3);
+      if (q(".qmenu")) throw Error("old agent menu is back");
+      await wait(350);
+      // Same place and gap as the picker opened from the model button.
+      const pk = q(".picker").getBoundingClientRect(), band = q(".qband").getBoundingClientRect(), comp = q(".comp").getBoundingClientRect();
+      if (Math.abs(pk.left - comp.left) > 1 || Math.abs(pk.width - comp.width) > 1 || Math.abs(band.top - pk.bottom - 8) > 1)
+        throw Error("picker not aligned with the composer above the quota band");
+      document.title = "SNAP picker-banner";
+      await wait(250);
       key("Escape");
-      await until("close quota menu", () => !q(".qmenu"));
+      await until("close quota picker", () => !q(".picker") && document.activeElement === box);
     }
   }
   if (!target || target === "dismiss") {

@@ -140,7 +140,8 @@ const byText = (sel: string, text: string) => [...document.querySelectorAll<HTML
 async function chooseOther(name: string) {
   (document.querySelector(".qswitch") as HTMLButtonElement).click();
   flushSync();
-  byText(".qmenu button", name)!.click();
+  expect(document.querySelector(".qmenu")).toBeNull();
+  byText(".picker .ag", name)!.click();
   await settle();
 }
 

@@ -10,8 +10,8 @@ const q = (agent: AgentKind, windows: QuotaWindow[] = [], o: Partial<QuotaState>
 const cat = (agent: AgentKind, status: Catalog["status"] = "ready"): Catalog => ({ agent, status, models: [], commands: [], skills: [], fetched_at: 0, cwd: "" });
 const catalogs: Record<AgentKind, Catalog | null> = { agy: cat("agy"), codex: cat("codex"), claude: cat("claude") };
 let app: ReturnType<typeof mount> | null = null;
-function render(p: Partial<{ agent: AgentKind; quotas: QuotaState[]; show: boolean; running: boolean; dismissed: string | null; ondismiss: (k: string) => void; onswitch: (a: AgentKind) => void; providers: ProviderStatus[]; lang: "vi" | "en" }> = {}) {
-  app = mount(QuotaBanner, { target: document.body, props: { lang: p.lang ?? "vi", agent: p.agent ?? "codex", quotas: p.quotas ?? [q("codex", [win()])], now: NOW, providers: p.providers ?? [], catalogs, show: p.show ?? true, running: p.running ?? false, dismissed: p.dismissed ?? null, ondismiss: p.ondismiss ?? (() => {}), onswitch: p.onswitch ?? (() => {}) } });
+function render(p: Partial<{ agent: AgentKind; quotas: QuotaState[]; show: boolean; running: boolean; dismissed: string | null; ondismiss: (k: string) => void; onopen: () => void; providers: ProviderStatus[]; lang: "vi" | "en" }> = {}) {
+  app = mount(QuotaBanner, { target: document.body, props: { lang: p.lang ?? "vi", agent: p.agent ?? "codex", quotas: p.quotas ?? [q("codex", [win()])], now: NOW, providers: p.providers ?? [], catalogs, show: p.show ?? true, running: p.running ?? false, dismissed: p.dismissed ?? null, ondismiss: p.ondismiss ?? (() => {}), onopen: p.onopen ?? (() => {}) } });
   flushSync();
 }
 const band = () => document.body.querySelector<HTMLElement>(".qband");
@@ -57,16 +57,11 @@ describe("QuotaBanner", () => {
     render({ show: false });
     expect(band()).toBeNull();
   });
-  it("menu_lists_two_other_agents_with_status", () => {
-    const onswitch = vi.fn();
-    render({ onswitch, quotas: [q("agy"), q("codex", [win()]), q("claude", [win({ used_percent: 7 })])], providers: [{ agent: "agy", auth_status: "signed_in", version: null, plan: null, login: "idle" }] });
+  it("switch_button_opens_the_picker", () => {
+    const onopen = vi.fn();
+    render({ onopen });
     band()!.querySelector<HTMLButtonElement>(".qswitch")!.click();
-    flushSync();
-    const items = [...document.body.querySelectorAll<HTMLButtonElement>(".qmenu button")];
-    expect(items.map((x) => x.textContent!.trim())).toEqual(["Antigravity · agy không báo quota", "Claude · 7% · 5 giờ"]);
-    items[1].click();
-    expect(onswitch).toHaveBeenCalledWith("claude");
-    flushSync();
+    expect(onopen).toHaveBeenCalledTimes(1);
     expect(document.body.querySelector(".qmenu")).toBeNull();
   });
 });

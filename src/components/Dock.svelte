@@ -320,10 +320,6 @@
     });
   }
   const stopLogin = (k: api.AgentKind) => { api.cancelLogin(k).catch(() => {}); };
-  /** "Dùng agent khác": the chat continues with that agent (the same path as the picker); nothing is sent. */
-  async function useOtherAgent(k: api.AgentKind) {
-    if (await pickAgent(k)) chat = { ...chat, error: undefined };
-  }
   function askQuota() {
     api.refreshQuota(agent, false).then((q) => (quotas = putBy(quotas, q))).catch(() => {});
   }
@@ -490,7 +486,6 @@
     { open: () => logoutAsk !== null, close: () => (logoutAsk = null) },
     { open: () => quitBlocked !== null, close: () => (quitBlocked = null) },
     { open: () => ringOpen !== null, close: closeRing },
-    { open: () => !!dockEl?.querySelector(".qmenu"), close: () => window.dispatchEvent(new Event("edgemate:close-menus")) },
     { open: () => pickerOpen, close: closePicker },
     { open: () => historyOpen, close: closeHistory },
     { open: () => menuOpen, close: () => { restore(".menu"); menuOpen = false; } },
@@ -951,6 +946,8 @@
     }
     agent = k;
     convChoice = null;
+    // The quota card offered this very switch ("Use another agent"): it has done its job.
+    if (chat.error?.code === "quota_exceeded") chat = { ...chat, error: undefined };
     if (cfg) applyStored(api.setLastAgent(k));
     return true;
   }
@@ -1099,7 +1096,7 @@
           <button type="button" class="hintcmd" title={t("copy", lang)} onclick={() => copyHint((installInfo!.command ?? installInfo!.url)!)}><code>{installInfo.command ?? installInfo.url}</code></button>
         {/if}
         {#if chat.error.code === "quota_exceeded"}
-          <div class="erract"><SwitchAgent {lang} {agent} {quotas} {providers} catalogs={folderCatalogs} now={nowSec} running={chat.running} onswitch={useOtherAgent} /></div>
+          <div class="erract"><SwitchAgent {lang} running={chat.running} onopen={openPicker} /></div>
         {:else if chat.error.code === "auth_required"}
           <div class="erract"><SignIn {lang} {agent} status={providers.find((p) => p.agent === agent)} tried={loginTried === agent} onlogin={startLogin} oncancel={stopLogin} oncopy={copyHint} /></div>
         {/if}
@@ -1107,7 +1104,7 @@
     {/if}
   </div>
   <div class="dock-bottom">
-    <QuotaBanner {lang} {agent} {quotas} now={nowSec} {providers} catalogs={folderCatalogs} show={cfg?.show_quota ?? true} running={chat.running} dismissed={dismissedBand} ondismiss={(k) => (dismissedBand = k)} onswitch={useOtherAgent} />
+    <QuotaBanner {lang} {agent} {quotas} now={nowSec} show={cfg?.show_quota ?? true} running={chat.running} dismissed={dismissedBand} ondismiss={(k) => (dismissedBand = k)} onopen={openPicker} />
     {#snippet rings()}
       <ContextRing {lang} {agentName} model={catalog?.models.find((m) => m.id === choice?.model)?.name ?? choice?.model} state={ctxState} open={ringOpen === "ctx"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "ctx" : null; }} onnew={newChat} />
       <QuotaRing {lang} {agent} {quotas} {providers} now={nowSec} show={cfg?.show_quota ?? true} open={ringOpen === "quota"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "quota" : null; }} onrefresh={askQuota} />

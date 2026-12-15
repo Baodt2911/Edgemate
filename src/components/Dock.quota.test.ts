@@ -131,7 +131,8 @@ const byText = (sel: string, text: string) => [...document.querySelectorAll<HTML
 async function chooseOther(name: string) {
   (document.querySelector(".qswitch") as HTMLButtonElement).click();
   flushSync();
-  byText(".qmenu button", name)!.click();
+  expect(document.querySelector(".qmenu")).toBeNull();
+  byText(".picker .ag", name)!.click();
   await settle();
 }
 
@@ -147,7 +148,8 @@ describe("quota warning in the dock", () => {
     expect(card).not.toBeNull();
     card.click();
     flushSync();
-    byText(".err .qmenu button", "Claude")!.click();
+    expect(document.querySelector(".qmenu")).toBeNull();
+    byText(".picker .ag", "Claude")!.click();
     await settle();
     expect(fake.switchAgent).toHaveBeenCalledTimes(1);
     expect(fake.switchAgent.mock.calls[0][0]).toBe(conv);
