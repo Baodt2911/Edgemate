@@ -49,9 +49,11 @@ pub enum ErrorCode {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
     TextDelta { conv_id: String, text: String },
-    /// A tool call started. `call_id` pairs it with its ToolDone; title and id never reach the webview.
+    /// The agent is reasoning (no text yet): the dock shows "Thinking". Never recorded.
+    Thinking { conv_id: String },
+    /// A tool call started. `call_id` pairs it with its ToolDone; the dock shows the (bounded) title.
     Tool { conv_id: String, call_id: String, kind: ToolKind, title: String },
-    /// A tool call ended: its output (for history and handoff only, never shown).
+    /// A tool call ended: its output (history, handoff, and the dock's details, bounded).
     ToolDone { conv_id: String, call_id: String, output: String, exit_code: Option<i32>, ok: bool },
     /// The agent took the message (it was written to the CLI): from here it has seen the question.
     Accepted { conv_id: String },

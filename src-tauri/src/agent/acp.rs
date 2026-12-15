@@ -187,6 +187,7 @@ impl Shared {
                 ContentBlock::Text(t) => vec![AgentEvent::TextDelta { conv_id: conv_id.into(), text: t.text.clone() }],
                 _ => vec![],
             },
+            SessionUpdate::AgentThoughtChunk(_) => vec![AgentEvent::Thinking { conv_id: conv_id.into() }],
             SessionUpdate::ToolCall(t) => {
                 let id = t.tool_call_id.0.to_string();
                 let mut st = ToolState {

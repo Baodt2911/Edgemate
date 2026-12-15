@@ -299,10 +299,16 @@ fn now_secs_i64() -> i64 {
 #[derive(Default)]
 pub struct UiFilter {
     tools: std::collections::HashMap<String, String>,
+    /// A Thinking event was sent and nothing else since (the dock needs it once).
+    thinking: bool,
 }
 
 impl UiFilter {
     pub fn pass(&mut self, ev: AgentEvent) -> Option<AgentEvent> {
+        let was_thinking = std::mem::replace(&mut self.thinking, matches!(ev, AgentEvent::Thinking { .. }));
+        if was_thinking && self.thinking {
+            return None;
+        }
         if let AgentEvent::Tool { call_id, title, .. } = &ev {
             if self.tools.get(call_id) == Some(title) {
                 return None;
@@ -1493,6 +1499,17 @@ mod tests {
         assert_eq!(f.pass(tool("/a")), None, "the same call, repeated");
         assert!(f.pass(tool("/a\n/b")).is_some(), "the same call, relabelled: the dock updates its title");
         assert!(f.pass(AgentEvent::Tool { conv_id: "c".into(), call_id: "f2".into(), kind: ToolKind::Command, title: "ls".into() }).is_some());
+    }
+
+    #[test]
+    fn thinking_reaches_the_dock_once_until_something_else_happens() {
+        let think = || AgentEvent::Thinking { conv_id: "c".into() };
+        let mut f = UiFilter::default();
+        assert_eq!(f.pass(think()), Some(think()));
+        assert_eq!(f.pass(think()), None);
+        assert_eq!(f.pass(think()), None);
+        assert!(f.pass(AgentEvent::TextDelta { conv_id: "c".into(), text: "x".into() }).is_some());
+        assert_eq!(f.pass(think()), Some(think()), "thinking again after text");
     }
 
     #[test]

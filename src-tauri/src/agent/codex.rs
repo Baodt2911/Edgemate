@@ -312,6 +312,9 @@ impl Conn {
                     }
                     "item/started" => {
                         let item = p.get("item").cloned().unwrap_or(Value::Null);
+                        if item.get("type").and_then(Value::as_str) == Some("reasoning") {
+                            let _ = t.events.send(AgentEvent::Thinking { conv_id: self.conv_id.clone() });
+                        }
                         if let Some((kind, title)) = tool_of(&item) {
                             let call_id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                             let _ = t.events.send(AgentEvent::Tool { conv_id: self.conv_id.clone(), call_id, kind, title });

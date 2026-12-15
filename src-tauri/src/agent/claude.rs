@@ -92,8 +92,25 @@ fn tool_of(block: &Value) -> Option<(ToolKind, String)> {
         "Bash" => (ToolKind::Command, field("command")),
         "Edit" | "Write" | "MultiEdit" => (ToolKind::FileEdit, field("file_path")),
         "NotebookEdit" => (ToolKind::FileEdit, field("notebook_path")),
-        other => (ToolKind::Other, other.to_string()),
+        other => {
+            // What the call works on, so the user sees "Skill: x" or "Read: file" and not only a name.
+            let arg = match other {
+                "Skill" => field("skill"),
+                "Read" => field("file_path"),
+                "Grep" | "Glob" => field("pattern"),
+                "WebFetch" => field("url"),
+                "WebSearch" => field("query"),
+                "Task" | "Agent" => field("description"),
+                _ => String::new(),
+            };
+            (ToolKind::Other, if arg.is_empty() { other.to_string() } else { format!("{other}: {arg}") })
+        }
     })
+}
+
+/// The stream shows the model is reasoning (a thinking block started or grew).
+fn is_thinking(ev: &Value) -> bool {
+    ev.pointer("/content_block/type").and_then(Value::as_str) == Some("thinking") || ev.pointer("/delta/type").and_then(Value::as_str) == Some("thinking_delta")
 }
 
 struct Turn {
@@ -212,6 +229,9 @@ impl Conn {
             "stream_event" => {
                 let Some(t) = self.turn.as_ref() else { return };
                 let ev = v.get("event").cloned().unwrap_or(Value::Null);
+                if is_thinking(&ev) {
+                    let _ = t.events.send(AgentEvent::Thinking { conv_id: self.conv_id.clone() });
+                }
                 if ev.get("type").and_then(Value::as_str) == Some("content_block_delta") && ev.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta") {
                     if let Some(text) = ev.pointer("/delta/text").and_then(Value::as_str) {
                         let _ = t.events.send(AgentEvent::TextDelta { conv_id: self.conv_id.clone(), text: text.into() });
@@ -574,6 +594,27 @@ impl AgentBackend for ClaudeBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_tools_are_named_with_what_they_work_on() {
+        let t = |name: &str, input: Value| tool_of(&json!({"type":"tool_use","id":"x","name":name,"input":input}));
+        assert_eq!(t("Skill", json!({"skill":"superpowers:brainstorming"})), Some((ToolKind::Other, "Skill: superpowers:brainstorming".into())));
+        assert_eq!(t("Read", json!({"file_path":"/w/a.rs"})), Some((ToolKind::Other, "Read: /w/a.rs".into())));
+        assert_eq!(t("Grep", json!({"pattern":"foo","path":"/w"})), Some((ToolKind::Other, "Grep: foo".into())));
+        assert_eq!(t("WebFetch", json!({"url":"https://example.com"})), Some((ToolKind::Other, "WebFetch: https://example.com".into())));
+        assert_eq!(t("Task", json!({"description":"find the bug","prompt":"long"})), Some((ToolKind::Other, "Task: find the bug".into())));
+        assert_eq!(t("TodoWrite", json!({"todos":[]})), Some((ToolKind::Other, "TodoWrite".into())), "no known argument: the name only");
+        assert_eq!(t("Bash", json!({"command":"ls"})), Some((ToolKind::Command, "ls".into())));
+    }
+
+    #[test]
+    fn thinking_is_seen_from_the_stream() {
+        let start = json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}});
+        let delta = json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}});
+        let text = json!({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"hi"}});
+        assert!(is_thinking(&start) && is_thinking(&delta));
+        assert!(!is_thinking(&text));
+    }
 
     #[test]
     fn pending_ctx_expires_after_five_seconds() {

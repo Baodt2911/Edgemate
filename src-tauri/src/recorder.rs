@@ -100,6 +100,7 @@ impl Held {
 fn conv_of(ev: &AgentEvent) -> &str {
     match ev {
         AgentEvent::TextDelta { conv_id, .. }
+        | AgentEvent::Thinking { conv_id }
         | AgentEvent::Tool { conv_id, .. }
         | AgentEvent::ToolDone { conv_id, .. }
         | AgentEvent::Session { conv_id, .. }
@@ -525,6 +526,8 @@ impl Recorder {
                 self.submit(&conv, op);
                 None
             }
+            // Reasoning is shown while it happens and not kept.
+            AgentEvent::Thinking { .. } => None,
             AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. } => {
                 let r = turns.remove(&conv)?;
                 drop(turns);
