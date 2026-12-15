@@ -31,7 +31,7 @@
     <div class="qhead">
       <Icon name="queue" /><span>{queue.paused ? t("queuePaused", lang) : t("queued", lang, { n: queue.items.length })}</span>
       {#if queue.paused}
-        <button type="button" class="ib sm" aria-label={t("queueResume", lang)} title={t("queueResume", lang)} onclick={onresume}><Icon name="play" /></button>
+        <button type="button" class="ib sm" aria-label={t("queueResume", lang)} title={t("queueResume", lang)} onclick={() => { list?.focus({ preventScroll: true }); onresume(); }}><Icon name="play" /></button>
         <button type="button" class="ib sm" aria-label={t("queueClear", lang)} title={t("queueClear", lang)} onclick={() => { onleave(); onclear(); }}><Icon name="trash" /></button>
       {/if}
     </div>

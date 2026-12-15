@@ -1525,4 +1525,31 @@ describe("message queue", () => {
     await settle();
     expect(queued()).toEqual([]);
   });
+  it("a refused message is taken back by itself, not one with the same text", async () => {
+    await running();
+    type("same"); ctrlEnter();
+    await settle();
+    fake.steerResult = Promise.reject("failed");
+    type("same"); ctrlEnter();
+    await settle();
+    fake.steerResult = null;
+    const users = [...document.querySelectorAll(".msg.me")].map((m) => m.textContent?.trim());
+    expect(users.filter((u) => u === "same")).toHaveLength(1);
+    expect(queued()).toEqual(["same"]);
+  });
+  it("background commands are listed for their own chat only", async () => {
+    await running();
+    handlers.agent({ type: "task", conv_id: conv(), id: "b1", kind: "shell", title: "Sleep 25", background: true, state: "running", detail: null });
+    await wait(50);
+    await settle();
+    expect(document.querySelector(".bgtasks")?.textContent).toContain("Sleep 25");
+    btn("New chat").click();
+    await settle();
+    expect(document.querySelector(".bgtasks")).toBeNull();
+    // A command of the chat not on screen is kept for it, not shown here.
+    handlers.agent({ type: "task", conv_id: conv(), id: "b2", kind: "shell", title: "Watch logs", background: true, state: "running", detail: null });
+    await settle();
+    expect(document.querySelector(".bgtasks")).toBeNull();
+  });
 });
+

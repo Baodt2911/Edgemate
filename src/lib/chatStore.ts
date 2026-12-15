@@ -171,7 +171,7 @@ export function applyEvent(s: ChatState, ev: AgentEvent, now = Date.now()): Chat
       const i = at >= 0 ? at : s.running && msgs.at(-1)?.role === "assistant" ? msgs.length - 1 : -1;
       if (i >= 0) {
         const m = msgs[i];
-        const tasks = (m.tasks ?? []).some((x) => x.id === t.id) ? m.tasks!.map((x) => (x.id === t.id ? { ...t, detail: t.detail ?? (t.state === "running" ? x.detail : null) } : x)) : [...(m.tasks ?? []), t];
+        const tasks = (m.tasks ?? []).some((x) => x.id === t.id) ? m.tasks!.map((x) => (x.id === t.id ? { ...t, detail: t.detail ?? x.detail } : x)) : [...(m.tasks ?? []), t];
         msgs[i] = { ...m, tasks };
       }
       return { ...s, background, messages: msgs };

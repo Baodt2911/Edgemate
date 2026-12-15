@@ -84,6 +84,7 @@ const MESSAGES = {
   imageUnsupported: { vi: "Chỉ nhận ảnh PNG, JPEG, GIF hoặc WebP.", en: "Only PNG, JPEG, GIF or WebP images can be attached." },
   tooManyImages: { vi: "Mỗi tin nhắn tối đa 10 ảnh.", en: "Up to 10 images per message." },
   notice_images_unsupported: { vi: "Agent này không nhận ảnh. Tin nhắn chưa được gửi.", en: "This agent doesn't accept images. The message was not sent." },
+  notice_steer_refused: { vi: "Agent không nhận tin gửi chen vào câu trả lời này.", en: "The agent did not take the message sent into this answer." },
   notice_background_turn: { vi: "Agent làm tiếp sau khi một tác vụ nền xong", en: "The agent continued after a background task finished" },
   compacting: { vi: "Đang nén context…", en: "Compacting context…" },
   retrying: { vi: "Đang thử lại ({attempt}/{max})…", en: "Retrying ({attempt}/{max})…" },
@@ -219,6 +220,7 @@ export function noticeText(code: string, lang: Lang, agentName: (agent: string) 
   if (code === "images_unsupported") return t("notice_images_unsupported", lang);
   if (code === "effort_next_chat") return t("notice_effort_next_chat", lang);
   if (code === "background_turn") return t("notice_background_turn", lang);
+  if (code === "steer_refused") return t("notice_steer_refused", lang);
   return t("contextLost", lang);
 }
 
