@@ -125,6 +125,13 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     key("Escape");
     await until("history closed", () => !q(".hist") && document.activeElement === box);
     await press("collapse again", q(".collapse-toggle"), () => innerWidth === 52 && q(".rail"));
+    // Tray Settings while collapsed: the dock widens first, so the panel is seen and Esc closes it.
+    emit("open-settings");
+    await until("settings over the rail", () => innerWidth === base && q(".settings") && !q(".rail"));
+    if (getComputedStyle(q(".settings")).visibility === "hidden") throw Error("settings opened invisible");
+    key("Escape");
+    await until("settings closed", () => !q(".settings"));
+    await press("collapse for expand", q(".collapse-toggle"), () => innerWidth === 52 && q(".rail"));
     await press("expand", q(".rail button"), () => innerWidth === base && !q(".rail") && document.activeElement === box);
     if (box.value !== "bản nháp giữ lại") throw Error("draft lost: " + box.value);
     document.title = "WEBKIT PASS rail";

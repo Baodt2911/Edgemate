@@ -247,7 +247,8 @@
       }
     }
     // 22 switches after the last reply are one line (or none), and every earlier gap is one line at most.
-    if (all(".switchline").length > 8 || all(".notice").length) throw Error("switch notices pile up: " + all(".switchline").length);
+    // One line after each of the 8 replies (the 22 switches after the last one are a single line), no boxed notice.
+    if (all(".switchline").length !== 8 || all(".notice").length) throw Error("switch lines: " + all(".switchline").length + ", expected 8");
     if (all(".who img.agico").length !== 8) throw Error("each answer shows its agent icon");
     for (const who of all(".who")) if (who.scrollWidth > who.clientWidth + 1) throw Error("answer label overflows at " + innerWidth);
     // A long chat should end above the floating editor, including when it grows.

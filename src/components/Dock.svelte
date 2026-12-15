@@ -374,7 +374,7 @@
   // WebKitGTK 2.52 can index past the AT-SPI text map when a document caret
   // outlives the picker contents. Leave text selections and the draft alone.
   const clearDocumentCaret = () => clearCollapsedCaret(dockEl);
-  const onShown = () => { clearDocumentCaret(); loadBounds(); nowSec = Math.floor(Date.now() / 1000); slideIn(); away = false; glass.refresh(); composer?.focus(); };
+  const onShown = () => { clearDocumentCaret(); loadBounds(); nowSec = Math.floor(Date.now() / 1000); slideIn(); away = false; glass.refresh(); if (railShown) dockEl?.querySelector<HTMLElement>(".rail")?.focus(); else composer?.focus(); };
 
   onMount(() => {
     unsavedId = chat.convId; // the chat shown at start is the unsent new one
@@ -434,9 +434,16 @@
     un.push(api.onOpenSettings(() => openSettings()));
     api.defaultHotkeys?.()?.then((d) => { if (d) defHotkeys = d; }).catch(() => {});
     api.glassMode?.()?.then((m) => { if (m) glassKind = m; }).catch(() => {});
-    api.dockCollapsed?.()?.then((c) => { if (c) collapsed = true; }).catch(() => {});
+    api.dockCollapsed?.()?.then(async (c) => {
+      if (!c) return;
+      // A reloaded page finds the window already narrow: same order as collapsing it by hand.
+      railShown = true;
+      await tick();
+      dockEl?.querySelector<HTMLElement>(".rail")?.focus();
+      collapsed = true;
+    }).catch(() => {});
     un.push(api.onHotkeyError((m) => (hotkeyWarn = m)));
-    un.push(api.onQuitBlocked((n) => (quitBlocked = n)));
+    un.push(api.onQuitBlocked((n) => { quitBlocked = n; if (collapsed) void setCollapsed(false); })); // its buttons must be visible
     Promise.all([configured, whenSubscribed(un, api.dockVisible, onShown)])
       .then(() => leaseGeneration === 0 && dockEl?.isConnected ? acquireLease(true) : undefined)
       .finally(() => (ready = true));
@@ -449,8 +456,8 @@
     // The dock's own shortcuts (only while it has the keyboard); never while recording one, in the panel or over the viewer.
     const hot = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.key === "Escape" || recording || settingsOpen || lightbox || !cfg) return;
-      if (matchesEvent(cfg.hotkey_new_chat, e)) { e.preventDefault(); newChat(); }
-      else if (matchesEvent(cfg.hotkey_model, e)) { e.preventDefault(); openPicker(); }
+      if (matchesEvent(cfg.hotkey_new_chat, e)) { e.preventDefault(); if (collapsed) void expandThen(newChat); else newChat(); }
+      else if (matchesEvent(cfg.hotkey_model, e)) { e.preventDefault(); if (collapsed) void expandThen(openPicker); else openPicker(); }
     };
     window.addEventListener("keydown", hot);
     // A switch-agent menu opening closes the dock's own popovers (the event names its element; the Esc chain sends none).
@@ -853,6 +860,7 @@
     }
     chat = userMessage(chat, raw, atts.map((a) => a.url), { agent, model: choice?.model ?? null });
     // Whoever sends wants to see the message and its answer, wherever they were reading.
+    const readingAt = chatEl?.scrollTop ?? null;
     tick().then(() => { if (chatEl) chatEl.scrollTop = chatEl.scrollHeight; });
     // This send's own message (a refusal undoes only it) and what it was written for.
     const mine = chat.messages.findLast((m) => m.role === "user");
@@ -883,7 +891,13 @@
       const unsaved = !saved.has(convId);
       let dropped = 0;
       if (chat.convId === convId) {
-        if (mine) chat = removeTurn(chat, mine);
+        if (mine) {
+          chat = removeTurn(chat, mine);
+          // The refused message is gone again: back to where the reader was (if still at the end).
+          tick().then(() => {
+            if (chatEl && readingAt !== null && chat.convId === convId && chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 4) chatEl.scrollTop = readingAt;
+          });
+        }
         if (composer) {
           const m = mergeDraft({ text: raw, atts }, composer.draft());
           composer.setDraft(m.text, m.atts);
@@ -971,6 +985,8 @@
   }
   /** Collapsed to a thin rail: the content stays mounted (drafts, scroll, the running chat) and is only hidden. */
   let collapsed = $state(false);
+  /** The rail is drawn a moment before the content hides, so the keyboard has somewhere visible to go. */
+  let railShown = $state(false);
   let collapsing = false;
   async function setCollapsed(on: boolean): Promise<boolean> {
     if (collapsed === on) return true;
@@ -980,12 +996,14 @@
       closePopovers(null);
       closeLightbox(true);
       if (on) {
-        // The rail holds the keyboard before the editor disappears; the window shrinks after.
-        collapsed = true;
+        // Draw the rail and give it the keyboard first: hiding a focused editor loses the focus
+        // inside WebKit. Only then does the content hide and the window shrink.
+        railShown = true;
         await tick();
-        dockEl.querySelector<HTMLElement>(".rail")?.focus(); // the rail itself, for the same reason
+        dockEl.querySelector<HTMLElement>(".rail")?.focus(); // the rail itself: a button would show a focus ring
+        collapsed = true;
         const ok = await api.setDockCollapsed(true).then(() => true, () => false);
-        if (!ok) { collapsed = false; await tick(); composer?.focus(); showToast(t("saveFailed", lang), 3000); }
+        if (!ok) { collapsed = false; await tick(); composer?.focus(); railShown = false; showToast(t("saveFailed", lang), 3000); }
         return ok;
       }
       // Wider first, then the content shows again.
@@ -994,6 +1012,7 @@
       collapsed = false;
       await tick();
       composer?.focus();
+      railShown = false;
       return true;
     } finally {
       collapsing = false;
@@ -1031,7 +1050,9 @@
     }
   }
   /** The panel replaces every popover (also when the tray asks for it). */
-  function openSettings() {
+  async function openSettings() {
+    // A panel under the collapsed rail would be invisible and still take Esc: expand first.
+    if (collapsed && !(await setCollapsed(false))) return;
     closePopovers(null);
     settingsOpen = true;
     const generation = layerGeneration, hidden = hideTick;
@@ -1066,10 +1087,10 @@
 </script>
 
 <div class={["dock", dockClass(glassKind), away && "away", settingsOpen && cfg && "in-settings", collapsed && "collapsed"]} bind:this={dockEl} style={(glassKind === "image" && bg ? `background-image:url(${bg});` : "") + `--acc:${meta.accent};--ov:${overlayAlphaFor(glassKind, glassPreview ?? cfg?.glass_opacity ?? 100).toFixed(3)}`}>
-  {#if bounds && !collapsed}
+  {#if bounds && !railShown}
     <ResizeHandle {lang} {bounds} {nativeDrag} width={cfg?.dock_width ?? 420} onpreview={(w) => { api.setDockWidth(w, false).catch(() => {}); }} oncommit={(w) => { api.setDockWidth(w, true).catch(() => showToast(t("saveFailed", lang), 3000)); }} />
   {/if}
-  {#if collapsed}
+  {#if railShown}
     <div class="rail" tabindex="-1" role="toolbar" aria-orientation="vertical" aria-label={t("expandDock", lang)}>
       <button class="ib" type="button" title={t("expandDock", lang)} aria-label={t("expandDock", lang)} onclick={() => setCollapsed(false)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6l-6 6 6 6M18 6l-6 6 6 6"/></svg>

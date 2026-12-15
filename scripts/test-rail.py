@@ -21,7 +21,7 @@ def wait_for(read, what):
     raise AssertionError("Timed out waiting for " + what)
 
 
-def check(home):
+def check(home, wm_proc=None):
     d = display.Display()
     root = d.screen().root
     config = Path(home, ".config/io.github.baodt2911.edgemate/config.json")
@@ -57,8 +57,29 @@ def check(home):
         g = window.get_geometry()
         assert g.x + g.width == 1920, f"expanded dock is not on the right edge: x={g.x} w={g.width}"
         print(f"cycle {cycle}: rail {RAIL}px and back to {SAVED}px, strip followed", flush=True)
-    assert json.loads(config.read_text())["dock_width"] == SAVED if config.exists() else True
-    print("PASS: native collapse to the rail and back, reserved area followed, saved width untouched")
+    # The seeded file must still be there and still say the same: nothing in the cycles saved a width.
+    assert config.exists(), "the seeded config disappeared"
+    assert json.loads(config.read_text())["dock_width"] == SAVED, json.loads(config.read_text())
+    # Dragging the left edge of the EXPANDED dock down to the rail's width must stop at the 320 px
+    # minimum, also in the saved width (52 would squeeze the dock for good).
+    g = window.get_geometry()
+    xtest.fake_input(d, X.MotionNotify, x=g.x + 3, y=500)
+    xtest.fake_input(d, X.ButtonPress, 1)
+    d.sync()
+    time.sleep(.05)
+    for step in range(1, 11):
+        xtest.fake_input(d, X.MotionNotify, x=g.x + 3 + (SAVED - RAIL) * step // 10, y=500)
+        d.sync()
+        time.sleep(.02)
+    xtest.fake_input(d, X.ButtonRelease, 1)
+    d.sync()
+    time.sleep(.6)
+    final = window.get_geometry()
+    assert final.width == 320 and strut() == 320, f"dragging to the rail width gave {final.width}"
+    assert json.loads(config.read_text())["dock_width"] == 320, json.loads(config.read_text())
+    if wm_proc is not None:
+        assert wm_proc.poll() is None, "the window manager died: the run proved nothing"
+    print("PASS: native collapse to the rail and back, reserved area followed, a drag cannot squeeze the expanded dock")
 
 
 if __name__ == "__main__":
@@ -69,16 +90,15 @@ if __name__ == "__main__":
         env = dict(os.environ, XDG_RUNTIME_DIR=home, GIO_USE_VFS="local", GTK_USE_PORTAL="0",
                    HOME=home, PATH=home + ":/usr/bin:/bin", XDG_CONFIG_HOME=home + "/.config",
                    XDG_CACHE_HOME=home + "/.cache", XDG_DATA_HOME=home + "/.local/share")
-        if SAVED != 420:
-            Path(home, ".config/io.github.baodt2911.edgemate").mkdir(parents=True)
-            Path(home, ".config/io.github.baodt2911.edgemate/config.json").write_text(json.dumps({"dock_width": SAVED}))
+        Path(home, ".config/io.github.baodt2911.edgemate").mkdir(parents=True)
+        Path(home, ".config/io.github.baodt2911.edgemate/config.json").write_text(json.dumps({"dock_width": SAVED}))
         wm = os.environ.get("EDGE_WM")  # a real window manager, as on a desktop: it enforces struts and size hints
         wm_proc = subprocess.Popen(wm.split(), env=env) if wm else None
         if wm_proc:
             time.sleep(2)
         with subprocess.Popen(["src-tauri/target/debug/edgemate", "--toggle"], env=env) as app:
             try:
-                check(home)
+                check(home, wm_proc)
             finally:
                 app.terminate()
                 if wm_proc:

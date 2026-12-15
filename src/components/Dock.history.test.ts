@@ -13,6 +13,7 @@ function deferred<T>() {
 }
 const OLD = { id: "c-old", title: "old question", updated_at: Date.now() - 60_000, agent: "codex", running: false, unread: false };
 const fake = {
+  startCollapsed: false,
   collapse: vi.fn(async (on: boolean) => (on ? 52 : 420)),
   leaseGate: null as null | ReturnType<typeof deferred<void>>,
   lease: {epoch:1,snapshot:null} as Lease, saveRecovery: vi.fn(async (_epoch:number, _seq:number, _snapshot:import("$lib/recovery").Snapshot) => true),
@@ -56,7 +57,7 @@ vi.mock("$lib/api", async () => {
   return {
     recoveryReady: async () => {},
     setDockCollapsed: (on: boolean) => fake.collapse(on),
-    dockCollapsed: () => Promise.resolve(false),
+    dockCollapsed: () => Promise.resolve(fake.startCollapsed),
     beginRecovery: async () => { await fake.leaseGate?.promise; return fake.lease; }, saveRecovery: fake.saveRecovery,
     getConfig: () => Promise.resolve(config),
     defaultHotkeys: () => Promise.resolve({ toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" }),
@@ -151,7 +152,7 @@ async function settle() {
 let dock: ReturnType<typeof mount> | null = null;
 afterEach(() => { if (dock) unmount(dock); dock = null; document.body.innerHTML = ""; });
 beforeEach(() => {
-  fake.lease = {epoch:1,snapshot:null}; fake.leaseGate = null; fake.saveRecovery.mockClear(); fake.collapse.mockClear();
+  fake.lease = {epoch:1,snapshot:null}; fake.leaseGate = null; fake.saveRecovery.mockClear(); fake.collapse.mockClear(); fake.startCollapsed = false;
   for (const k of Object.keys(handlers)) delete handlers[k];
   fake.list = [OLD];
   fake.sends = [];
@@ -1261,6 +1262,70 @@ describe("scrolling with the conversation", () => {
     el.scrollTop = 100
     handlers.agent({ type: "text_delta", conv_id: conv, text: "partial answer" })
     await new Promise((r) => setTimeout(r, 50)) // events are applied once per animation frame
+    await settle()
+    expect(document.body.textContent).toContain("partial answer") // it really streamed in
+    expect(el.scrollTop).toBe(100)
+  })
+})
+
+describe("review fixes for the rail and sending", () => {
+  const collapsed = () => document.querySelector(".dock.collapsed")
+  it("moves the keyboard to the rail before the editor is hidden", async () => {
+    await launch()
+    box().focus()
+    const seen: (Element | null)[] = []
+    new MutationObserver(() => { if (collapsed() && !seen.length) seen.push(document.activeElement) })
+      .observe(document.querySelector(".dock")!, { attributes: true, attributeFilter: ["class"] })
+    btn("Collapse dock").click()
+    await settle()
+    expect(seen[0]).toBe(document.querySelector(".rail"))
+  })
+  it("a reloaded page that finds the dock collapsed holds the keyboard on the rail", async () => {
+    fake.startCollapsed = true
+    await launch()
+    await settle()
+    expect(collapsed()).not.toBeNull()
+    expect(document.activeElement).toBe(document.querySelector(".rail"))
+  })
+  it("tray Settings while collapsed expands the dock and shows the panel", async () => {
+    await launch()
+    btn("Collapse dock").click()
+    await settle()
+    handlers.settings(undefined)
+    await settle()
+    expect(collapsed()).toBeNull()
+    expect(document.querySelector(".settings")).not.toBeNull()
+    expect(document.activeElement).toBe(document.querySelector(".settings"))
+  })
+  it("a blocked quit while collapsed expands the dock so its buttons can be pressed", async () => {
+    await launch()
+    btn("Collapse dock").click()
+    await settle()
+    handlers.quitBlocked(2)
+    await settle()
+    expect(collapsed()).toBeNull()
+    expect(document.querySelector(".quitask")).not.toBeNull()
+  })
+  it("the model shortcut while collapsed expands the dock and opens the picker", async () => {
+    await launch()
+    btn("Collapse dock").click()
+    await settle()
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "M", code: "KeyM", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))
+    await settle()
+    expect(collapsed()).toBeNull()
+    expect(document.querySelector(".picker")).not.toBeNull()
+  })
+  it("a refused send puts the reader back where they were", async () => {
+    await launch()
+    const el = document.querySelector<HTMLElement>(".chat")!
+    Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => 1000 })
+    Object.defineProperty(el, "clientHeight", { configurable: true, get: () => 400 })
+    el.scrollTop = 100
+    type("will be refused")
+    enter()
+    await settle()
+    expect(el.scrollTop).toBe(1000)
+    fake.sends[0].reject("busy")
     await settle()
     expect(el.scrollTop).toBe(100)
   })

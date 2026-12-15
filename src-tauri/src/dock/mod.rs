@@ -93,22 +93,46 @@ pub fn dock_collapsed() -> bool {
     COLLAPSED.load(Ordering::SeqCst)
 }
 
+/// Set the collapsed flag, resize with it, and keep it only when the resize worked. The flag
+/// goes first because the resize reads it (through `physical_width`). A hidden dock (`live` is
+/// false) has no window to resize: the state is kept for the next show.
+pub(crate) fn collapse_transition(
+    flag: &AtomicBool,
+    collapsed: bool,
+    live: bool,
+    resize: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    let previous = flag.swap(collapsed, Ordering::SeqCst);
+    if !live || resize() {
+        return Ok(());
+    }
+    flag.store(previous, Ordering::SeqCst);
+    Err("resize_failed".into())
+}
+
 /// Collapse the dock to its rail, or bring the saved width back. The right edge stays put and
-/// the reserved strip follows. The answer is the width now in use (logical px).
+/// the reserved strip follows. The answer is the width now in use (logical px); it comes only
+/// after the native resize has happened, and an error leaves everything as it was.
 #[tauri::command]
-pub fn set_dock_collapsed(app: AppHandle, collapsed: bool) -> Result<u32, String> {
-    COLLAPSED.store(collapsed, Ordering::SeqCst);
+pub async fn set_dock_collapsed(app: AppHandle, collapsed: bool) -> Result<u32, String> {
     PENDING.store(0, Ordering::SeqCst); // a drag step still queued must not undo this
     let saved = app.state::<AppState>().config.lock().unwrap().dock_width;
     let logical = width_for(collapsed, saved);
+    let (tx, rx) = tokio::sync::oneshot::channel();
     let h = app.clone();
     app.run_on_main_thread(move || {
-        if let Some(win) = h.get_webview_window(crate::shell::DOCK) {
-            let _ = platform().resize(&h, &win, logical, true);
-        }
+        let live = LIVE.lock().unwrap().is_some();
+        let outcome = collapse_transition(&COLLAPSED, collapsed, live, || {
+            h.get_webview_window(crate::shell::DOCK)
+                .is_some_and(|win| platform().resize(&h, &win, logical, true).is_some())
+        });
+        let _ = tx.send(outcome);
     })
     .map_err(|e| e.to_string())?;
-    Ok(logical)
+    match tokio::time::timeout(std::time::Duration::from_secs(3), rx).await {
+        Ok(Ok(outcome)) => outcome.map(|_| logical),
+        _ => Err("resize_timeout".into()),
+    }
 }
 
 /// The monitor's width in logical px (the unit of the saved width and its limits).
@@ -118,7 +142,14 @@ pub(crate) fn logical_screen_width(monitor_w: u32, scale: f64) -> u32 {
 
 /// A logical dock width as physical px on this monitor: clamped as logical px first, then scaled.
 pub fn physical_width(logical_w: u32, scale: f64, monitor_w: u32) -> u32 {
-    let logical = clamp_width(logical_w, logical_screen_width(monitor_w, scale));
+    physical_width_in(COLLAPSED.load(Ordering::SeqCst), logical_w, scale, monitor_w)
+}
+
+/// Like `physical_width`, for a known collapsed state. Only a collapsed dock may be as narrow as
+/// the rail; an expanded one (a drag, a saved width) always obeys the normal limits.
+pub fn physical_width_in(collapsed: bool, logical_w: u32, scale: f64, monitor_w: u32) -> u32 {
+    let screen = logical_screen_width(monitor_w, scale);
+    let logical = if collapsed && logical_w == RAIL_WIDTH { RAIL_WIDTH } else { clamp_width(logical_w, screen) };
     (logical as f64 * scale).round() as u32
 }
 
@@ -231,7 +262,39 @@ mod tests {
     fn collapsing_swaps_the_width_but_never_the_saved_one() {
         assert_eq!(width_for(false, 500), 500);
         assert_eq!(width_for(true, 500), crate::config::RAIL_WIDTH);
-        assert_eq!(physical_width(crate::config::RAIL_WIDTH, 1.5, 1920), 78);
+    }
+
+    #[test]
+    fn only_a_collapsed_dock_may_be_as_narrow_as_the_rail() {
+        // Expanded, a width of 52 (a drag to the edge) is lifted to the 320 minimum.
+        assert_eq!(physical_width_in(false, RAIL_WIDTH, 1.5, 1920), 480);
+        assert_eq!(physical_width_in(true, RAIL_WIDTH, 1.5, 1920), 78);
+        assert_eq!(physical_width_in(true, 500, 1.0, 1920), 500);
+    }
+
+    #[test]
+    fn the_collapsed_flag_is_set_before_the_resize_and_undone_when_it_fails() {
+        use std::sync::atomic::AtomicBool;
+        let flag = AtomicBool::new(false);
+        // The resize reads the flag (through physical_width), so it must already be true.
+        assert!(collapse_transition(&flag, true, true, || flag.load(Ordering::SeqCst)).is_ok());
+        assert!(flag.load(Ordering::SeqCst));
+        // A failed resize leaves the state as it was and says so.
+        assert!(collapse_transition(&flag, false, true, || false).is_err());
+        assert!(flag.load(Ordering::SeqCst));
+        let other = AtomicBool::new(false);
+        assert!(collapse_transition(&other, true, true, || false).is_err());
+        assert!(!other.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_hidden_dock_only_remembers_the_state_for_the_next_show() {
+        use std::sync::atomic::AtomicBool;
+        let flag = AtomicBool::new(false);
+        let mut resized = false;
+        assert!(collapse_transition(&flag, true, false, || { resized = true; true }).is_ok());
+        assert!(flag.load(Ordering::SeqCst));
+        assert!(!resized);
     }
 
     #[test]

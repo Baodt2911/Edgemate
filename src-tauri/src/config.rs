@@ -140,9 +140,6 @@ pub fn dock_bounds_for(screen_logical_w: u32) -> DockBounds {
 /// Clamp a dock width to the limits for the screen. Both are logical px (divide a monitor's
 /// physical width by its scale first).
 pub fn clamp_width(w: u32, screen_logical_w: u32) -> u32 {
-    if w == RAIL_WIDTH {
-        return w;
-    }
     let b = dock_bounds_for(screen_logical_w);
     w.clamp(b.min_width, b.max_width)
 }
@@ -298,10 +295,10 @@ mod tests {
     }
 
     #[test]
-    fn the_collapsed_rail_keeps_its_own_width() {
-        assert_eq!(clamp_width(RAIL_WIDTH, 1920), RAIL_WIDTH);
-        assert_eq!(clamp_width(RAIL_WIDTH, 800), RAIL_WIDTH);
-        assert_eq!(clamp_width(RAIL_WIDTH + 1, 1920), 320); // anything else still obeys the limits
+    fn the_normal_clamp_never_allows_the_rail_width() {
+        // A drag or a saved width of 52 would squeeze the expanded dock for good.
+        assert_eq!(clamp_width(RAIL_WIDTH, 1920), 320);
+        assert_eq!(clamp_width(RAIL_WIDTH, 800), 320);
     }
 
     #[test]
