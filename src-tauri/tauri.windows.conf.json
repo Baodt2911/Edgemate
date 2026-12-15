@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "label": "dock",
+        "title": "Edgemate",
+        "width": 420,
+        "height": 800,
+        "decorations": false,
+        "skipTaskbar": true,
+        "visible": false,
+        "resizable": true,
+        "alwaysOnTop": true,
+        "focus": true,
+        "transparent": true
+      }
+    ]
+  },
+  "bundle": {
+    "targets": ["msi", "nsis"]
+  }
+}

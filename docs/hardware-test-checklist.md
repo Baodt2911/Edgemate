@@ -14,6 +14,7 @@ Items for a tester with real hardware. Each phase 5 task appends `- [ ]` items b
 - [ ] Windows 11 22H2+: Acrylic stays blurred when the dock has no focus; Windows 10: solid dark.
 - [ ] Sign-in opens Windows Terminal (or `cmd`), including a CLI path with spaces; the terminal survives Edgemate quitting.
 - [ ] No console window flashes for any CLI; every CLI answers one prompt including `agy`.
+- [ ] The dock window has no title bar or border, is transparent where the glass shows, and is not resizable by the OS frame.
 
 ## macOS
 
@@ -28,3 +29,4 @@ Items for a tester with real hardware. Each phase 5 task appends `- [ ]` items b
 - [ ] Folder picker appears in front of the dock and the dock returns to floating afterwards.
 - [ ] Record whether showing the dock pulls the user out of a full-screen Space; try the `tauri-nspanel` experiment of spec 6.1 and report.
 - [ ] Intel `.dmg`: ad-hoc signed app opens after download (Open Anyway flow).
+- [ ] The dock window has no title bar or border, is transparent where the glass shows, and is not resizable by the OS frame.
