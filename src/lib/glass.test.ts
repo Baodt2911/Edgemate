@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { createGlass, overlayAlpha } from "./glass";
+import { createGlass, dockClass, overlayAlpha, overlayAlphaFor } from "./glass";
 
 const later = <T>(v: T, ms: number) => new Promise<T>((r) => setTimeout(() => r(v), ms));
 
@@ -41,5 +41,24 @@ describe("overlayAlpha", () => {
     expect(overlayAlpha(-30)).toBe(1);
     expect(overlayAlpha(900)).toBeCloseTo(0.46, 5);
     expect(overlayAlpha(Number.NaN)).toBeCloseTo(0.46, 5);
+  });
+});
+
+describe("glass mode helpers", () => {
+  it("native_mode_gets_the_native_class", () => {
+    expect(dockClass("native")).toBe("native");
+  });
+  it("image_and_solid_have_no_class", () => {
+    expect(dockClass("image")).toBe("");
+    expect(dockClass("solid")).toBe("");
+  });
+  it("solid_ignores_the_opacity_setting", () => {
+    expect(overlayAlphaFor("solid", 0)).toBeCloseTo(overlayAlpha(100), 5);
+    expect(overlayAlphaFor("solid", 40)).toBeCloseTo(overlayAlpha(100), 5);
+  });
+  it("image_and_native_follow_the_opacity_setting", () => {
+    expect(overlayAlphaFor("native", 0)).toBeCloseTo(overlayAlpha(0), 5);
+    expect(overlayAlphaFor("native", 50)).toBeCloseTo(overlayAlpha(50), 5);
+    expect(overlayAlphaFor("image", 0)).toBeCloseTo(overlayAlpha(0), 5);
   });
 });

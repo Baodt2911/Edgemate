@@ -144,9 +144,8 @@ pub fn show(app: &AppHandle) {
 
 fn show_now(app: &AppHandle) {
     let Some(win) = app.get_webview_window(DOCK) else { return };
-    let _ = win.show();
-    crate::dock::before_show(app, &win);
-    let _ = win.set_focus();
+    let width = app.state::<crate::AppState>().config.lock().unwrap().dock_width;
+    let _ = crate::dock::platform().show(app, &win, width);
     let _ = app.emit("dock-shown", ());
 }
 
@@ -157,8 +156,7 @@ pub fn hide(app: &AppHandle) {
 
 fn hide_now(app: &AppHandle) {
     let Some(win) = app.get_webview_window(DOCK) else { return };
-    crate::dock::before_hide(app, &win);
-    let _ = win.hide();
+    crate::dock::platform().hide(app, &win);
     // The page parks its content off to the side so the next show can slide it in.
     let _ = app.emit("dock-hidden", ());
 }
@@ -170,7 +168,7 @@ pub fn focus_dock(app: AppHandle) {
     let h = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(win) = h.get_webview_window(DOCK) {
-            crate::dock::focus(&win);
+            crate::dock::platform().focus(&win);
         }
     });
 }

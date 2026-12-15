@@ -995,10 +995,33 @@ pub async fn cancel_prompt(agents: State<'_, Agents>, hist: State<'_, Hist>, con
     Ok(())
 }
 
+async fn dialog_hook(app: &AppHandle, begin: bool) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let h = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            if let Some(win) = h.get_webview_window(crate::shell::DOCK) {
+                if begin {
+                    crate::dock::platform().dialog_begin(&win);
+                } else {
+                    crate::dock::platform().dialog_end(&win);
+                }
+            }
+            let _ = tx.send(());
+        })
+        .is_ok()
+    {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), rx).await;
+    }
+}
+
 #[tauri::command]
 pub async fn pick_folder(app: AppHandle) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
-    let p = app.dialog().file().blocking_pick_folder().and_then(|p| p.into_path().ok())?;
+    dialog_hook(&app, true).await;
+    let p = app.dialog().file().blocking_pick_folder().and_then(|p| p.into_path().ok());
+    dialog_hook(&app, false).await;
+    let p = p?;
     app.state::<AppState>().picked.lock().unwrap().insert(p.clone());
     Some(p.display().to_string())
 }
@@ -1107,11 +1130,14 @@ pub async fn choose_folder_with(pick: impl std::future::Future<Output = Option<P
 #[tauri::command]
 pub async fn choose_default_folder(app: AppHandle) -> Result<Option<AppConfig>, String> {
     use tauri_plugin_dialog::DialogExt;
+    dialog_hook(&app, true).await;
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog().file().pick_folder(move |p| {
         let _ = tx.send(p.and_then(|f| f.into_path().ok()));
     });
-    let Some(dir) = choose_folder_with(async { rx.await.ok().flatten() }).await? else { return Ok(None) };
+    let picked = rx.await.ok().flatten();
+    dialog_hook(&app, false).await;
+    let Some(dir) = choose_folder_with(async { picked }).await? else { return Ok(None) };
     let cfg = crate::commit_config(&app, |c| c.default_cwd = dir.clone())?;
     app.state::<AppState>().picked.lock().unwrap().insert(dir);
     // Models, commands and skills depend on the folder.
@@ -1142,6 +1168,22 @@ pub async fn drain_unsaved(rec: &Recorder, tries: u32, pause: std::time::Duratio
 pub enum QuitFrom {
     User,
     Signal,
+}
+
+/// What to do with a `RunEvent::ExitRequested`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ExitAction {
+    /// Triggered by our own `app.exit(code)`: let the runtime finish exiting.
+    PassThrough,
+    /// Triggered by the OS (e.g. macOS Cmd+Q): route through `commands::quit`.
+    Quit,
+}
+
+pub fn exit_action(code: Option<i32>) -> ExitAction {
+    match code {
+        Some(_) => ExitAction::PassThrough,
+        None => ExitAction::Quit,
+    }
 }
 
 pub fn quit_is_forced(from: QuitFrom) -> bool {
@@ -1188,6 +1230,20 @@ pub fn quit(app: &AppHandle, force: bool) {
         providers.shutdown().await;
         probes.shutdown().await;
         catalogs.shutdown().await;
+        // Release the dock reservation synchronously on the main thread before exiting.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let dock_app = app.clone();
+        if app
+            .run_on_main_thread(move || {
+                if let Some(win) = dock_app.get_webview_window(crate::shell::DOCK) {
+                    crate::dock::platform().quit(&dock_app, &win);
+                }
+                let _ = tx.send(());
+            })
+            .is_ok()
+        {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), rx).await;
+        }
         app.exit(0);
     });
 }
@@ -1932,5 +1988,16 @@ mod tests {
         assert!(choose_folder_with(async { Some(file.join("sub")) }).await.is_err());
         // A relative path is not a place Edgemate can trust.
         assert!(choose_folder_with(async { Some(PathBuf::from("relative/dir")) }).await.is_err());
+    }
+
+    #[test]
+    fn exit_action_ignores_our_own_exit() {
+        assert_eq!(exit_action(Some(0)), ExitAction::PassThrough);
+        assert_eq!(exit_action(Some(1)), ExitAction::PassThrough);
+    }
+
+    #[test]
+    fn exit_action_quits_on_os_request() {
+        assert_eq!(exit_action(None), ExitAction::Quit);
     }
 }

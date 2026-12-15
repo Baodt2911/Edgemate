@@ -71,6 +71,7 @@ vi.mock("$lib/api", async () => {
     hotkeyError: () => Promise.resolve(null),
     dockVisible: () => Promise.resolve(true),
     glassBackground: () => Promise.resolve(null),
+    glassMode: () => Promise.resolve("image"),
     focusDock: () => Promise.resolve(),
     hideDock: () => Promise.resolve(),
     agentCatalog: (agent: string, cwd: string | null, cacheOnly?: boolean) => { fake.agentCatalog(agent, cwd, cacheOnly); return Promise.resolve({ agent, status: "loading", models: [], commands: [], skills: [], fetched_at: 0, cwd: "" }); },

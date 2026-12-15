@@ -43,6 +43,7 @@ vi.mock("$lib/api", async () => {
     hotkeyError: () => Promise.resolve(null),
     dockVisible: () => Promise.resolve(true),
     glassBackground: () => { fake.glass(); return Promise.resolve(null); },
+    glassMode: () => Promise.resolve("image"),
     focusDock: () => Promise.resolve(),
     hideDock: () => { fake.hideDock(); return Promise.resolve(); },
     agentCatalog: (agent: string) => Promise.resolve(fake.catalogs.find((c) => c.agent === agent)),

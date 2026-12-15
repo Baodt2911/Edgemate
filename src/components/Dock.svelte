@@ -11,7 +11,7 @@
   import { createFrameBatcher } from "$lib/markdown";
   import * as api from "$lib/api";
   import { installLine } from "$lib/install";
-  import { createGlass, overlayAlpha } from "$lib/glass";
+  import { createGlass, dockClass, overlayAlphaFor } from "$lib/glass";
   import { whenSubscribed } from "$lib/ready";
   import Picker from "./Picker.svelte";
   import Settings from "./Settings.svelte";
@@ -37,6 +37,7 @@
   let cfg = $state<api.AppConfig | null>(null);
   let defHotkeys = $state<api.DefaultHotkeys>({ toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" });
   let bg = $state<string | null>(null);
+  let glassKind = $state<api.GlassMode>("image");
   let toast = $state<string | null>(null);
   let installInfo = $state<api.InstallHint | null>(null);
   let lightbox = $state<{ url: string; label: string } | null>(null);
@@ -308,6 +309,7 @@
     // (config arrives asynchronously; the default folder is resolved in Rust when none is given)
     un.push(api.onOpenSettings(() => openSettings()));
     api.defaultHotkeys?.()?.then((d) => { if (d) defHotkeys = d; }).catch(() => {});
+    api.glassMode?.()?.then((m) => { if (m) glassKind = m; }).catch(() => {});
     un.push(api.onHotkeyError((m) => (hotkeyWarn = m)));
     un.push(api.onQuitBlocked((n) => (quitBlocked = n)));
     whenSubscribed(un, api.dockVisible, onShown).finally(() => (ready = true));
@@ -824,7 +826,7 @@
   });
 </script>
 
-<div class="dock" class:away bind:this={dockEl} style={(bg ? `background-image:url(${bg});` : "") + `--ov:${overlayAlpha(cfg?.glass_opacity ?? 100).toFixed(3)}`}>
+<div class={"dock" + (dockClass(glassKind) ? " " + dockClass(glassKind) : "")} class:away bind:this={dockEl} style={(glassKind === "image" && bg ? `background-image:url(${bg});` : "") + `--ov:${overlayAlphaFor(glassKind, cfg?.glass_opacity ?? 100).toFixed(3)}`}>
   {#if bounds}
     <ResizeHandle {lang} {bounds} width={cfg?.dock_width ?? 420} onpreview={(w) => { api.setDockWidth(w, false).catch(() => {}); }} oncommit={(w) => { api.setDockWidth(w, true).catch(() => showToast(t("saveFailed", lang), 3000)); }} />
   {/if}
@@ -917,7 +919,7 @@
     <History {lang} items={convs} current={chat.convId} query={histQuery} onquery={searchList} onopen={openConv} ondelete={removeConv} ondeleteall={removeAll} onmore={moreList} />
   {/if}
   {#if settingsOpen && cfg}
-    <Settings {lang} {cfg} {providers} {bounds} glassAvailable={bg !== null} bind:confirming={logoutAsk} resetTick={hideTick} onrecording={(on) => (recording = on)} onclose={() => (settingsOpen = false)} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} />
+    <Settings {lang} {cfg} {providers} {bounds} glassAvailable={glassKind === "native" || (glassKind === "image" && bg !== null)} bind:confirming={logoutAsk} resetTick={hideTick} onrecording={(on) => (recording = on)} onclose={() => (settingsOpen = false)} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} />
   {/if}
   <Lightbox url={lightbox?.url ?? null} label={lightbox?.label ?? ""} {lang} onclose={() => (lightbox = null)} />
 </div>

@@ -212,6 +212,28 @@ pub fn build_from(uri: &str, mode: FitMode, dock: Rect, screen: (u32, u32), out_
     Some(out)
 }
 
+/// Apply (or query) the dock's glass mode on the main thread.
+#[tauri::command]
+pub async fn glass_mode(app: tauri::AppHandle) -> crate::dock::platform::GlassMode {
+    use crate::dock::platform::GlassMode;
+    use tauri::Manager;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let h = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            let mode = h
+                .get_webview_window(crate::shell::DOCK)
+                .map(|w| crate::dock::platform().glass(&w))
+                .unwrap_or(GlassMode::Solid);
+            let _ = tx.send(mode);
+        })
+        .is_err()
+    {
+        return GlassMode::Solid;
+    }
+    rx.await.unwrap_or(GlassMode::Solid)
+}
+
 /// Data URL of the blurred background for the current dock rect, or None (solid fallback).
 /// Runs off the main thread: gsettings + image decode/blur can take hundreds of ms.
 #[tauri::command]

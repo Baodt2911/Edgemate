@@ -13,8 +13,20 @@ export function createGlass(fetchBg: () => Promise<string | null>, set: (v: stri
   return { refresh, wallpaperChanged };
 }
 
+export type GlassMode = "image" | "native" | "solid";
+
 /** Alpha of the dark layer over the wallpaper: 100 (the default) is today's 0.46, 0 is solid. */
 export function overlayAlpha(opacity: number): number {
   const v = Number.isFinite(opacity) ? Math.min(100, Math.max(0, opacity)) : 100;
   return 1 - 0.54 * (v / 100);
+}
+
+/** Extra CSS class on `.dock` for native OS glass. */
+export function dockClass(mode: GlassMode): string {
+  return mode === "native" ? "native" : "";
+}
+
+/** Overlay alpha for a given glass mode: solid ignores the opacity slider. */
+export function overlayAlphaFor(mode: GlassMode, opacity: number): number {
+  return mode === "solid" ? overlayAlpha(100) : overlayAlpha(opacity);
 }

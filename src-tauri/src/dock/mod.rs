@@ -1,16 +1,31 @@
 //! Dock placement on the primary monitor's right edge.
 pub mod geometry;
 #[cfg(target_os = "linux")]
+pub mod linux;
+pub mod platform;
+pub mod stub;
+#[cfg(target_os = "linux")]
 pub mod x11;
 
-#[cfg(target_os = "linux")]
-use gtk::prelude::*;
 use crate::config::{clamp_width, dock_bounds_for, DockBounds};
 use crate::AppState;
-use geometry::{dock_rect, resize_steps, strut_partial, Rect, Step};
-use std::sync::Mutex;
+use geometry::{resize_steps, Rect, Step};
+use platform::DockPlatform;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use std::sync::Mutex;
+use tauri::{AppHandle, Manager, WebviewWindow};
+
+/// Active OS dock platform implementation.
+pub fn platform() -> &'static dyn DockPlatform {
+    #[cfg(target_os = "linux")]
+    {
+        &linux::LINUX
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        &stub::STUB
+    }
+}
 
 /// Each show/hide takes a new generation; a pending focus retry only acts while its ticket is current.
 #[derive(Default)]
@@ -38,15 +53,15 @@ pub static CURRENT: Mutex<Option<Placement>> = Mutex::new(None);
 
 /// Where the window is right now (physical px) while shown; it differs from `CURRENT.rect`
 /// during a drag, because the strut and the glass follow only when the width is committed.
-static LIVE: Mutex<Option<Rect>> = Mutex::new(None);
+pub(crate) static LIVE: Mutex<Option<Rect>> = Mutex::new(None);
 
-/// A width asked for by a drag that the main thread has not applied yet (0 = none) and whether a
-/// job for it is queued: many requests between two frames become one resize.
-static PENDING: AtomicU32 = AtomicU32::new(0);
+/// A logical width asked for by a drag that the main thread has not applied yet (0 = none) and
+/// whether a job for it is queued: many requests between two frames become one resize.
+pub(crate) static PENDING: AtomicU32 = AtomicU32::new(0);
 static QUEUED: AtomicBool = AtomicBool::new(false);
 
 /// The monitor's width in logical px (the unit of the saved width and its limits).
-fn logical_screen_width(monitor_w: u32, scale: f64) -> u32 {
+pub(crate) fn logical_screen_width(monitor_w: u32, scale: f64) -> u32 {
     (monitor_w as f64 / scale.max(0.1)).floor() as u32
 }
 
@@ -68,101 +83,34 @@ pub fn plan_resize(old: Rect, new_w: u32) -> ([Step; 2], Rect) {
     (steps, Rect { x: right - new_w as i32, y: old.y, w: new_w, h: old.h })
 }
 
-fn primary_monitor_rect(app: &AppHandle) -> Option<(Rect, f64)> {
+/// Dock rectangle on the right edge of `work_area` within `monitor` (physical px, top-left origin).
+pub fn work_area_dock_rect(work_area: Rect, monitor: Rect, dock_w: u32) -> Rect {
+    let top = work_area.y.max(monitor.y);
+    let bottom = (work_area.y + work_area.h as i32).min(monitor.y + monitor.h as i32);
+    let mon_right = monitor.x + monitor.w as i32;
+    let wa_right = work_area.x + work_area.w as i32;
+    let right = if wa_right > monitor.x && wa_right <= mon_right { wa_right } else { mon_right };
+    Rect {
+        x: right - dock_w as i32,
+        y: top,
+        w: dock_w,
+        h: (bottom - top).max(0) as u32,
+    }
+}
+
+pub(crate) fn primary_monitor_rect(app: &AppHandle) -> Option<(Rect, f64)> {
     let m = app.primary_monitor().ok().flatten()?;
     let (p, s) = (m.position(), m.size());
     Some((Rect { x: p.x, y: p.y, w: s.width, h: s.height }, m.scale_factor()))
 }
 
-/// Position the dock, reserve the edge (X11), and return its rect. Call on the main thread.
-pub fn show(app: &AppHandle, win: &WebviewWindow) -> Option<Rect> {
-    let (monitor, scale) = primary_monitor_rect(app)?;
-    let logical_w = app.state::<AppState>().config.lock().unwrap().dock_width;
-    let w = physical_width(logical_w, scale, monitor.w);
-    // The window is resizable (so a new width may be set from code), within the limits for this screen.
-    let b = dock_bounds_for(logical_screen_width(monitor.w, scale));
-    let screen_h = (monitor.h as f64 / scale.max(0.1)).round();
-    let _ = win.set_min_size(Some(LogicalSize::new(b.min_width as f64, 200.0)));
-    let _ = win.set_max_size(Some(LogicalSize::new(b.max_width as f64, screen_h)));
-
-    #[cfg(target_os = "linux")]
-    let (screen, workarea) = (x11::screen_size(), x11::workarea().unwrap_or(monitor));
-    #[cfg(not(target_os = "linux"))]
-    let (screen, workarea): (Option<(u32, u32)>, Rect) = (None, monitor);
-
-    let rect = dock_rect(workarea, monitor, w);
-    let _ = win.set_size(PhysicalSize::new(rect.w, rect.h));
-    let _ = win.set_position(PhysicalPosition::new(rect.x, rect.y));
-    *LIVE.lock().unwrap() = Some(rect);
-
-    #[cfg(target_os = "linux")]
-    if let Ok(gw) = win.gtk_window() {
-        gw.set_skip_taskbar_hint(true);
-        gw.set_skip_pager_hint(true);
-        gw.set_keep_above(true);
-    }
-    #[cfg(target_os = "linux")]
-    let mut reserved = false;
-    #[cfg(target_os = "linux")]
-    if let Some(id) = x11::xid(win) {
-        // Reserve only when the root size is known and the monitor is at its right edge.
-        let strut = screen.and_then(|(sw, _)| strut_partial(monitor, sw, rect.w));
-        reserved = strut.is_some() && x11::set_strut(id, strut.unwrap()).is_some();
-        if !reserved {
-            let _ = x11::set_strut(id, [0; 12]);
-        }
-        // The window maps asynchronously; focus it once it is viewable, unless hidden meanwhile.
-        let ticket = FOCUS.next();
-        std::thread::spawn(move || {
-            for _ in 0..10 {
-                std::thread::sleep(std::time::Duration::from_millis(40));
-                if !FOCUS.is_current(ticket) || x11::activate(id).is_some() {
-                    break;
-                }
-            }
-        });
-    }
-    let screen = screen.unwrap_or((monitor.x as u32 + monitor.w, monitor.y as u32 + monitor.h));
-    *CURRENT.lock().unwrap() = Some(Placement { rect, monitor, screen, reserved });
-    Some(rect)
-}
-
-/// Give the shown window the width `phys_w` (physical px), right edge fixed. With `commit` the
-/// placement the glass reads and the reserved strip follow too. Call on the main thread.
-fn apply_width(app: &AppHandle, phys_w: u32, commit: bool) {
-    let Some(win) = app.get_webview_window(crate::shell::DOCK) else { return };
-    let Some(old) = *LIVE.lock().unwrap() else { return }; // hidden: the next show uses the saved width
-    let (steps, new) = plan_resize(old, phys_w);
-    if new != old {
-        for step in steps {
-            match step {
-                Step::Move { x, y } => { let _ = win.set_position(PhysicalPosition::new(x, y)); }
-                Step::Resize { w, h } => { let _ = win.set_size(PhysicalSize::new(w, h)); }
-            }
-        }
-        *LIVE.lock().unwrap() = Some(new);
-    }
-    if !commit {
-        return;
-    }
-    let placed = {
-        let mut cur = CURRENT.lock().unwrap();
-        if let Some(p) = cur.as_mut() { p.rect = new; }
-        *cur
-    };
-    #[cfg(target_os = "linux")]
-    if let (Some(p), Some(id)) = (placed, x11::xid(&win)) {
-        let strut = if p.reserved { strut_partial(p.monitor, p.screen.0, new.w) } else { None };
-        let _ = x11::set_strut(id, strut.unwrap_or([0; 12]));
-    }
-    let _ = placed;
-    let _ = app.emit("dock-resized", ());
-}
-
 /// The width limits for the primary monitor, in logical px.
 #[tauri::command]
 pub fn dock_bounds(app: AppHandle) -> DockBounds {
-    let w = primary_monitor_rect(&app).map(|(m, s)| logical_screen_width(m.w, s)).unwrap_or(1920);
+    let w = platform()
+        .work_area(&app)
+        .map(|(_, m, s)| logical_screen_width(m.w, s))
+        .unwrap_or(1920);
     dock_bounds_for(w)
 }
 
@@ -172,74 +120,53 @@ pub fn dock_bounds(app: AppHandle) -> DockBounds {
 #[tauri::command]
 pub fn set_dock_width(app: AppHandle, width: i64, commit: bool) -> Result<u32, String> {
     let wanted = checked_width(width)?;
-    let (monitor, scale) = primary_monitor_rect(&app).ok_or("no_monitor")?;
+    let (_, monitor, scale) = platform().work_area(&app).ok_or("no_monitor")?;
     let logical = clamp_width(wanted, logical_screen_width(monitor.w, scale));
-    let phys = physical_width(logical, scale, monitor.w);
     let h = app.clone();
     if commit {
         // Saved first: a refused save changes nothing on screen.
         PENDING.store(0, Ordering::SeqCst); // a drag step still queued must not undo the final width
+        let prev = app.state::<AppState>().config.lock().unwrap().dock_width;
         if let Err(e) = crate::commit_config(&app, |c| c.dock_width = logical) {
             // A drag may have moved the window: put it back to the width that stays saved.
-            let kept = CURRENT.lock().unwrap().map(|p| p.rect.w);
-            if let Some(w) = kept {
-                let back = app.clone();
-                let _ = app.run_on_main_thread(move || apply_width(&back, w, false));
-            }
+            let back = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(win) = back.get_webview_window(crate::shell::DOCK) {
+                    let _ = platform().resize(&back, &win, prev, false);
+                }
+            });
             return Err(e);
         }
-        app.run_on_main_thread(move || apply_width(&h, phys, true)).map_err(|e| e.to_string())?;
+        app.run_on_main_thread(move || {
+            if let Some(win) = h.get_webview_window(crate::shell::DOCK) {
+                let _ = platform().resize(&h, &win, logical, true);
+            }
+        })
+        .map_err(|e| e.to_string())?;
     } else {
-        PENDING.store(phys, Ordering::SeqCst);
+        PENDING.store(logical, Ordering::SeqCst);
         if !QUEUED.swap(true, Ordering::SeqCst) {
             app.run_on_main_thread(move || {
                 QUEUED.store(false, Ordering::SeqCst);
                 let w = PENDING.swap(0, Ordering::SeqCst);
-                if w != 0 { apply_width(&h, w, false); }
+                if w != 0 {
+                    if let Some(win) = h.get_webview_window(crate::shell::DOCK) {
+                        let _ = platform().resize(&h, &win, w, false);
+                    }
+                }
             })
-            .map_err(|e| { QUEUED.store(false, Ordering::SeqCst); e.to_string() })?;
+            .map_err(|e| {
+                QUEUED.store(false, Ordering::SeqCst);
+                e.to_string()
+            })?;
         }
     }
     Ok(logical)
 }
 
-/// Release the reserved edge before hiding. Call on the main thread.
-pub fn hide(_app: &AppHandle, win: &WebviewWindow) {
-    FOCUS.next();
-    *CURRENT.lock().unwrap() = None;
-    *LIVE.lock().unwrap() = None;
-    PENDING.store(0, Ordering::SeqCst);
-    #[cfg(target_os = "linux")]
-    if let Some(id) = x11::xid(win) {
-        let _ = x11::set_strut(id, [0; 12]);
-    }
-    let _ = win;
-}
-
-/// Realize the native window early so its XID exists before the first show.
-pub fn prepare(win: &WebviewWindow) {
-    #[cfg(target_os = "linux")]
-    if let Ok(gw) = win.gtk_window() {
-        gw.set_type_hint(gtk::gdk::WindowTypeHint::Dock);
-        gw.realize();
-    }
-    let _ = win;
-}
-
-/// Ask the WM for keyboard focus on the dock.
-pub fn focus(win: &WebviewWindow) {
-    #[cfg(target_os = "linux")]
-    if let Some(id) = x11::xid(win) {
-        let _ = x11::activate(id);
-    }
-    let _ = win.set_focus();
-}
-
-pub fn before_show(app: &AppHandle, win: &WebviewWindow) {
-    let _ = show(app, win);
-}
-pub fn before_hide(app: &AppHandle, win: &WebviewWindow) {
-    hide(app, win);
+/// Realize / initialize the native dock window early.
+pub fn prepare(app: &AppHandle, win: &WebviewWindow) {
+    platform().prepare(app, win);
 }
 
 #[cfg(test)]
@@ -289,5 +216,38 @@ mod tests {
         let (steps, new) = plan_resize(old, 500);
         assert_eq!(new, Rect { x: 1420, y: 20, w: 500, h: 1000 });
         assert_eq!(steps[0], geometry::Step::Move { x: 1420, y: 20 });
+    }
+
+    #[test]
+    fn glass_mode_serializes_snake_case() {
+        use platform::GlassMode;
+        assert_eq!(serde_json::to_string(&GlassMode::Image).unwrap(), "\"image\"");
+        assert_eq!(serde_json::to_string(&GlassMode::Native).unwrap(), "\"native\"");
+        assert_eq!(serde_json::to_string(&GlassMode::Solid).unwrap(), "\"solid\"");
+    }
+
+    #[test]
+    fn work_area_dock_rect_leaves_the_taskbar() {
+        let mon = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let work = Rect { x: 0, y: 0, w: 1920, h: 1040 };
+        let r = work_area_dock_rect(work, mon, 420);
+        assert_eq!(r, Rect { x: 1500, y: 0, w: 420, h: 1040 });
+    }
+
+    #[test]
+    fn work_area_dock_rect_leaves_the_menu_bar() {
+        let mon = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let work = Rect { x: 0, y: 25, w: 1920, h: 1055 };
+        let r = work_area_dock_rect(work, mon, 420);
+        assert_eq!(r, Rect { x: 1500, y: 25, w: 420, h: 1055 });
+    }
+
+    #[test]
+    fn dock_stays_on_the_primary_monitor_when_a_second_one_is_left_of_it() {
+        let mon = Rect { x: 1920, y: 0, w: 1920, h: 1080 };
+        let work = Rect { x: 1920, y: 0, w: 1920, h: 1080 };
+        let r = work_area_dock_rect(work, mon, 420);
+        assert_eq!(r.x + r.w as i32, 3840);
+        assert_eq!(r, Rect { x: 3420, y: 0, w: 420, h: 1080 });
     }
 }
