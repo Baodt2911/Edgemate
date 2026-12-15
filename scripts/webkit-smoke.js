@@ -84,6 +84,11 @@
         case "switch_agent": switches.push(args.choice.agent); return;
         case "send_prompt":
           setTimeout(async () => {
+            emit("agent-event", { conv_id: args.convId, type: "thinking" });
+            emit("agent-event", { conv_id: args.convId, type: "tool", call_id: "t1", kind: "command", title: "npm test" });
+            emit("agent-event", { conv_id: args.convId, type: "tool_done", call_id: "t1", output: "3 passed", exit_code: 0, ok: true });
+            emit("agent-event", { conv_id: args.convId, type: "tool", call_id: "t2", kind: "other", title: "Skill: brainstorming" });
+            emit("agent-event", { conv_id: args.convId, type: "tool_done", call_id: "t2", output: "", exit_code: null, ok: true });
             if (strict) emit("agent-event",{conv_id:args.convId,type:"text_delta",text:"First\n\n```js\nexample\n```\n\n"});
             emit("agent-event", { conv_id: args.convId, type: "text_delta", text: "Hello there!\n\nHow can I help?" });
             await held;

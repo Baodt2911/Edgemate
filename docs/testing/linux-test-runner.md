@@ -71,10 +71,11 @@ Run `npm run build` to update the test UI. The standalone test `npm run test:foc
 | `list` | Recent conversations row and History grouped by day, filtered by agent. Every round button must stay on one line (checked at 320 and 420 px with `EDGE_WIDTH`), filter and then select All again, open a conversation from the recent row |
 | `overlays` | Shortcut warning, quit dialog with unsaved messages, History, Settings and image drag-and-drop at the same time: notices do not overlap, are not transparent, do not cover the search box, and the quit dialog is always clickable (run at 320 and 420 px) |
 | `rail` | The collapse button at the start of the title bar brings the dock to the 52 px vertical rail: only the rail buttons remain, the draft and focus are intact, and clicking the clock icon on the rail expands it and opens History |
+| `details` | A finished answer shows "Worked for Ns"; its tool-call summary is folded, opens to the list of calls, a call opens to its output, nothing overflows the dock, the draft is untouched |
 | `actions` | Filter and delete history (only that conversation, draft kept), Copy code, paste text, drop and remove an image. IPC and clipboard are both fake |
 | `stream` | While a reply is streaming: the model button is locked, no agent switch or extra send. Afterwards choose model, effort, folder (select, cancel, a late result does not change another chat) |
 
-The `test:plans` suite runs `saved`, `saved-outside`, `row`, `switch-chat`, `preview`, `actions`, `stream`, `menu`, `quota`, `dismiss`, `tab`, `new`, `list`, `overlays` and `rail` one after another after the build.
+The `test:plans` suite runs `saved`, `saved-outside`, `row`, `switch-chat`, `preview`, `actions`, `stream`, `menu`, `quota`, `dismiss`, `tab`, `new`, `list`, `overlays`, `rail` and `details` one after another after the build.
 
 On Windows and macOS, repeat these actions with Narrator or VoiceOver on and off. After each action check that typing can continue, the caret position, the draft content, and whether the UI reloaded unexpectedly. The Xvfb test only represents Linux.
 

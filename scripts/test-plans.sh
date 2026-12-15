@@ -82,7 +82,7 @@ step ui npm run test -- --maxWorkers=50% src/components/{ContextRing,Dock.picker
 step types npm run check
 step frontend-build npm run build
 step webkit npm run test:webkit
-for scenario in saved saved-outside row switch-chat preview actions stream menu quota dismiss tab new list overlays rail; do
+for scenario in saved saved-outside row switch-chat preview actions stream menu quota dismiss tab new list overlays rail details; do
   step "history-$scenario" env EDGE_CASE="$scenario" npm run test:focus
 done
 step renderer npm run test:renderer

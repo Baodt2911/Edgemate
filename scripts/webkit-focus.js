@@ -30,9 +30,12 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     const ipc = window.__TAURI_INTERNALS__;
     const invoke = ipc.invoke.bind(ipc);
     const day = 86400000, agents = ["claude", "codex", "agy"];
+    // Anchored to local midnight, not to now: "0.1 day ago" is yesterday when the test runs just after midnight.
+    const midnight = new Date().setHours(0, 0, 0, 0);
+    const ago = [Date.now() - 1000, Date.now() - 2000, Date.now() - 3000, midnight - 0.3 * day, midnight - 0.6 * day, midnight - 3 * day, midnight - 20 * day];
     const rows = ["Fix crash when closing history", "Write plan 6A focus", "Compare Tauri and Electron", "Responsive toolbar under the chat box",
       "Dragging dock width is not smooth", "Model popover is clipped", "A very long title to check text truncation at the end of the line"].map((title, i) =>
-      ({ id: "c" + i, title, agent: agents[i % 3], updated_at: Date.now() - [0.1, 0.3, 0.4, 1.2, 1.6, 4, 20][i] * day, running: false, unread: i === 0 }));
+      ({ id: "c" + i, title, agent: agents[i % 3], updated_at: ago[i], running: false, unread: i === 0 }));
     ipc.invoke = async (cmd, args) => cmd === "list_conversations" ? (args.offset ? [] : rows) : invoke(cmd, args);
   }
   const box = q("textarea");
@@ -235,6 +238,12 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     box.dispatchEvent(new KeyboardEvent("keydown",{key:"M",code:"KeyM",ctrlKey:true,shiftKey:true,bubbles:true}));
     await wait(150);
     await assertStreaming(q,calls);
+    // While it runs: the time counts up and an animated dot shows it is working (never both folded away).
+    const t0 = q(".msg.ai .turn")?.textContent || "";
+    if (!/Đang làm \d+s/.test(t0)) throw Error("no running time: " + t0);
+    await until("time moves", () => (q(".msg.ai .turn")?.textContent || "") !== t0);
+    const dot = q(".msg.ai .pulse");
+    if (!dot || getComputedStyle(dot).animationName !== "pulse") throw Error("no animated working dot");
     // The Stop square is big enough to read and sits in the middle of its round button.
     const stop = q(".send").getBoundingClientRect(), sq = q(".send svg rect").getBoundingClientRect();
     if (sq.width < 11 || Math.abs(sq.width - sq.height) > 0.5) throw Error("stop square too small or not square: " + sq.width + "x" + sq.height);
@@ -259,6 +268,24 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     return;
   }
   await reply();
+  if (target === "details") {
+    // A finished answer shows how long it ran; its tool calls stay folded until pressed.
+    await until("time label", () => /Đã làm trong \d+s/.test(q(".msg.ai .turn")?.textContent || ""));
+    if (q(".calls")) throw Error("details open by themselves");
+    const btn = q("button.act");
+    if (!btn || btn.getAttribute("aria-expanded") !== "false") throw Error("no folded summary");
+    await press("open details", btn, () => q(".calls .call") && btn.getAttribute("aria-expanded") === "true");
+    const titles = [...all(".calls .call .ct")].map(e => e.textContent);
+    if (titles.join("|") !== "npm test|Skill: brainstorming") throw Error("calls: " + titles);
+    await press("open output", q(".calls .call button.ch:not(:disabled)"), () => q(".calls pre")?.textContent === "3 passed");
+    const row = q(".calls .call").getBoundingClientRect();
+    if (row.right > innerWidth || row.left < 0) throw Error("a call overflows the dock");
+    type(box, "still typing");
+    await press("close details", btn, () => !q(".calls") && btn.getAttribute("aria-expanded") === "false");
+    if (box.value !== "still typing") throw Error("the draft changed");
+    document.title = "WEBKIT PASS details";
+    return;
+  }
   if (target === "actions") {
     type(box,"draft B");
     await press("history", q(".history-toggle"), () => q(".hist input"));
