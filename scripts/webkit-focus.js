@@ -183,6 +183,10 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     box.dispatchEvent(new KeyboardEvent("keydown",{key:"M",code:"KeyM",ctrlKey:true,shiftKey:true,bubbles:true}));
     await wait(150);
     await assertStreaming(q,calls);
+    // The Stop square is big enough to read and sits in the middle of its round button.
+    const stop = q(".send").getBoundingClientRect(), sq = q(".send svg rect").getBoundingClientRect();
+    if (sq.width < 11 || Math.abs(sq.width - sq.height) > 0.5) throw Error("stop square too small or not square: " + sq.width + "x" + sq.height);
+    if (Math.abs((sq.left + sq.width / 2) - (stop.left + stop.width / 2)) > 0.5 || Math.abs((sq.top + sq.height / 2) - (stop.top + stop.height / 2)) > 0.5) throw Error("stop square is off centre");
     await press("context", q(".ring"), () => q(".rpop"));
     await press("close", q(".ring"), () => !q(".rpop"));
     release();

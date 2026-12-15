@@ -354,7 +354,7 @@
     {#if rings}<div class="rings">{@render rings()}</div>{/if}
     {#if running}
       <button class="send" type="button" aria-label={t("stop", lang)} onclick={onstop}>
-        <svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+        <svg viewBox="0 0 24 24" fill="currentColor"><rect x="3.5" y="3.5" width="17" height="17" rx="3.6"/></svg>
       </button>
     {:else}
       <button class="send" type="button" aria-label={t("send", lang)} onclick={submit}>

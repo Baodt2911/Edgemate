@@ -72,7 +72,7 @@ button{font:inherit;color:inherit}
 .chipbtn:hover:not(:disabled){background:var(--g3);transform:translateY(-1px)}.chipbtn:active{transform:scale(.96)}
 .send{margin-left:auto;width:34px;height:34px;border-radius:50%;border:0;background:var(--acc);color:#fff;cursor:pointer;display:grid;place-items:center;transition:transform .12s,filter .15s}
 .send:hover{transform:translateY(-1px);filter:brightness(1.08)}.send:active{transform:scale(.93)}
-.send svg{width:17px;height:17px}
+.send svg{width:17px;height:17px;display:block}
 .menuwrap{position:relative}
 .menu{position:absolute;right:0;top:40px;min-width:200px;padding:5px;border-radius:14px;background:rgba(20,23,28,.96);border:1px solid var(--edge);box-shadow:0 14px 40px rgba(0,0,0,.45);z-index:10}
 .menu button{display:flex;justify-content:space-between;align-items:center;width:100%;border:0;background:transparent;padding:8px 11px;border-radius:9px;cursor:pointer;text-align:left;font-size:13px}
