@@ -351,9 +351,8 @@ mod tests {
         let dirs = extra_dirs(Os::MacOs, &|_| None, Some(d.path().to_path_buf()), "claude", &list);
         let nvm_dirs: Vec<String> = dirs
             .iter()
-            .filter_map(|p| p.to_str())
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
             .filter(|s| s.contains(".nvm/versions/node/"))
-            .map(|s| s.to_string())
             .collect();
         assert_eq!(nvm_dirs.len(), 3, "{nvm_dirs:?}");
         assert!(nvm_dirs[0].ends_with("v20.0.0/bin"), "{nvm_dirs:?}");

@@ -384,7 +384,8 @@ async fn claude_login_fast_failure_opens_terminal_and_polls_status() {
     assert_eq!(login_of(&pm, AgentKind::Claude), LoginState::Waiting, "still waiting while the terminal is open");
     until("signed in", || pm.status(AgentKind::Claude).auth_status == AuthStatus::SignedIn && login_of(&pm, AgentKind::Claude) == LoginState::Idle).await;
     let (bin, args) = launched.lock().unwrap()[0].clone();
-    assert!(bin.is_absolute() && bin.ends_with("node"), "{bin:?}");
+    // `file_stem`: the program is `node.exe` on Windows.
+    assert!(bin.is_absolute() && bin.file_stem().is_some_and(|n| n == "node"), "{bin:?}");
     assert_eq!(&args[1..], ["auth", "login", "--claudeai"], "the same command runs in the terminal");
 }
 
