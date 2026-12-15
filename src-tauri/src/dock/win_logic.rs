@@ -260,7 +260,8 @@ mod tests {
         assert_eq!(decide(0x007E, 0, 0, tc), Action::Recompute);
         assert_eq!(decide(0x02E0, 0, 0, tc), Action::Recompute);
         assert_eq!(decide(0x007C, (-20isize) as usize, 0, tc), Action::FixExStyle);
-        assert_eq!(decide(0x007C, (-16isize) as usize, 0, tc), Action::Ignore);
+        assert_eq!(decide(0x007C, (-16isize) as usize, 0, tc), Action::FixStyle);
+        assert_eq!(decide(0x007C, (-21isize) as usize, 0, tc), Action::Ignore);
         assert_eq!(decide(0x0016, 1, 0, tc), Action::RemoveSync);
         assert_eq!(decide(0x0016, 0, 0, tc), Action::Ignore);
         assert_eq!(decide(0x0002, 0, 0, tc), Action::RemoveAndUnsubclass);
