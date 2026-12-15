@@ -281,7 +281,10 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     const row = q(".calls .call").getBoundingClientRect();
     if (row.right > innerWidth || row.left < 0) throw Error("a call overflows the dock");
     type(box, "still typing");
+    // The focus sits on a call that the fold removes: it must land on the summary, not vanish.
+    q(".calls .call button.ch").focus();
     await press("close details", btn, () => !q(".calls") && btn.getAttribute("aria-expanded") === "false");
+    if (document.activeElement !== btn) throw Error("focus was lost when the list folded");
     if (box.value !== "still typing") throw Error("the draft changed");
     // A folder dropped on the dock is mentioned in the draft, not attached as an image.
     emit("files-dropping", { id: 99, count: 1 });

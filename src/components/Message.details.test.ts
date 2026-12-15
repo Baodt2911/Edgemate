@@ -42,6 +42,25 @@ describe("tool details", () => {
     expect(document.querySelector(".call.bad")).not.toBeNull();
     expect(document.querySelector(".call .cs")!.textContent).toContain("1");
   });
+  it("keep the focus on the summary when it folds the list around the focused call", () => {
+    render({ text: "done", tools, activity: { commands: 1, files: 1, others: 1 } });
+    const btn = document.querySelector("button.act") as HTMLButtonElement;
+    click(btn);
+    (document.querySelector(".calls .call button.ch") as HTMLButtonElement).focus();
+    expect(document.activeElement?.closest(".calls")).not.toBeNull();
+    click(btn);
+    expect(document.querySelector(".calls")).toBeNull();
+    expect(document.activeElement).toBe(btn);
+  });
+  it("let a call with several paths and no output show its whole title", () => {
+    render({ text: "x", tools: [{ id: "a", kind: "file_edit", title: "a.rs\nb.rs\nc.rs\nd.rs", ok: true }], activity: { commands: 0, files: 1, others: 0 } });
+    click(document.querySelector("button.act"));
+    const ch = document.querySelector(".calls .call button.ch") as HTMLButtonElement;
+    expect(ch.disabled).toBe(false);
+    expect(document.querySelector(".call .ct.full")).toBeNull();
+    click(ch);
+    expect(document.querySelector(".call .ct.full")).not.toBeNull();
+  });
   it("show no summary button when nothing was used", () => {
     render({ text: "hi", tools: [], activity: { commands: 0, files: 0, others: 0 } });
     expect(document.querySelector("button.act")).toBeNull();

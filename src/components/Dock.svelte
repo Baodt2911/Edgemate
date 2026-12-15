@@ -1205,7 +1205,7 @@
         {/if}
       </div>
     {/if}
-    {#each collapseSwitchNotices(chat.messages) as { m, i } (i)}
+    {#each collapseSwitchNotices(chat.messages) as { m, i } (chat.convId + ":" + i)}
       <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} tools={m.tools} startedAt={m.startedAt} elapsedMs={m.elapsedMs} thinking={m.thinking ?? false} now={nowMs} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} />
     {/each}
     {#if chat.error}

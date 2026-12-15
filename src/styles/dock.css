@@ -55,6 +55,7 @@ button{font:inherit;color:inherit}
 .call .ch{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%;text-align:left;font:12px/1.45 "JetBrains Mono",ui-monospace,monospace;color:var(--txt);background:none;border:0;padding:6px 9px;cursor:pointer}
 .call .ch:disabled{cursor:default;opacity:.9}
 .call .ct{min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.call .ct.full{display:block;-webkit-line-clamp:unset;overflow:visible}
 .call .cs{flex:none;color:var(--mut)}.call.bad .cs{color:#ff8b84}
 .call pre{margin:0;padding:8px 9px;max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:rgba(6,8,11,.55);border-top:1px solid rgba(255,255,255,.06);border-radius:0 0 9px 9px;font:11.5px/1.5 "JetBrains Mono",ui-monospace,monospace;color:#dfe3ea}
 .call .cut{font-size:11.5px;color:var(--mut);padding:0 9px 7px}

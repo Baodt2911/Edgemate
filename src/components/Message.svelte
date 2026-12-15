@@ -18,6 +18,14 @@
   } = $props();
 
   let open = $state(false);
+  /** Folding the list removes the focused call: the focus moves to the summary first (a removed
+   *  focused button would crash WebKitGTK's accessibility layer). */
+  function toggle(e: MouseEvent) {
+    if (open && document.activeElement?.closest(".calls")) (e.currentTarget as HTMLElement).focus({ preventScroll: true });
+    open = !open;
+  }
+  /** A call has something to show when it has output, or a title longer than the folded row. */
+  const expandable = (c: ToolCall) => !!c.output || c.title.includes("\n") || c.title.length > 80;
   let openCalls = $state<Record<number, boolean>>({});
   const timeLabel = $derived(turnTimeLabel({ running, startedAt, elapsedMs, status }, now, lang));
   const live = $derived(running ? liveActivity({ thinking, text, tools }) : null);
@@ -108,13 +116,13 @@
     {#if liveText}<div class="live" aria-live="polite"><span class="pulse" aria-hidden="true"></span>{liveText}</div>{/if}
     {#if text}<div class="md" use:codeButtons={html}>{@html html}</div>{/if}
     {#if act}
-      <button type="button" class="act" aria-expanded={open} onclick={() => (open = !open)}>{act}<span class="chev" aria-hidden="true">{open ? "▾" : "▸"}</span></button>
+      <button type="button" class="act" aria-expanded={open} onclick={toggle}>{act}<span class="chev" aria-hidden="true">{open ? "▾" : "▸"}</span></button>
       {#if open}
         <div class="calls">
           {#each tools as c, i (i)}
             <div class="call" class:bad={c.ok === false}>
-              <button type="button" class="ch" aria-expanded={!!openCalls[i]} disabled={!c.output} onclick={() => (openCalls[i] = !openCalls[i])}>
-                <span class="ct">{c.title || c.kind}</span><span class="cs">{mark(c)}</span>
+              <button type="button" class="ch" aria-expanded={!!openCalls[i]} disabled={!expandable(c)} onclick={() => (openCalls[i] = !openCalls[i])}>
+                <span class="ct" class:full={openCalls[i]}>{c.title || c.kind}</span><span class="cs">{mark(c)}</span>
               </button>
               {#if openCalls[i] && c.output}<pre>{c.output}</pre>{#if c.cut}<div class="cut">{t("outputCut", lang)}</div>{/if}{/if}
             </div>
