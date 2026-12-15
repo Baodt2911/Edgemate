@@ -56,6 +56,7 @@ def check(home, wm_proc=None):
         wait_for(lambda: strut() == SAVED, f"expanded strip, cycle {cycle}")
         g = window.get_geometry()
         assert g.x + g.width == 1920, f"expanded dock is not on the right edge: x={g.x} w={g.width}"
+        time.sleep(.6)  # the content is still sliding in; a click during the move is ignored on purpose
         print(f"cycle {cycle}: rail {RAIL}px and back to {SAVED}px, strip followed", flush=True)
     # The seeded file must still be there and still say the same: nothing in the cycles saved a width.
     assert config.exists(), "the seeded config disappeared"

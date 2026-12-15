@@ -342,7 +342,7 @@ button{font:inherit;color:inherit}
 
 /* Collapsed: a thin rail. The page stays mounted underneath, only hidden. */
 .dock.collapsed>*:not(.rail){visibility:hidden;pointer-events:none}
-.dock>.rail{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 0}
+.dock>.rail{position:absolute;top:0;bottom:0;right:0;width:52px;display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 0}
 .rail .ib{width:36px;height:36px}
 .rail .railagent{margin-top:auto;display:grid;place-items:center;width:32px;height:32px;border-radius:10px;position:relative}
 .rail .railagent .agico{width:18px;height:18px}

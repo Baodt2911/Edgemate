@@ -988,6 +988,26 @@
   /** The rail is drawn a moment before the content hides, so the keyboard has somewhere visible to go. */
   let railShown = $state(false);
   let collapsing = false;
+  /** The dock's own content (everything but the rail) moves while the window keeps its width:
+   *  the window only changes before it appears or after it has gone, so nothing flashes. */
+  async function glide(into: boolean): Promise<() => void> {
+    if (!dockEl) return () => {};
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const shift = reduced ? "none" : "translateX(28px)";
+    const visible = { opacity: 1, transform: "none" }, gone = { opacity: 0, transform: shift };
+    const easing = "cubic-bezier(.2,.8,.2,1)";
+    const running: Animation[] = [];
+    for (const el of Array.from(dockEl.children) as HTMLElement[]) {
+      if (el.classList.contains("rail") || el.classList.contains("rhandle") || el.classList.contains("rlabel")) continue;
+      running.push(el.animate(into ? [gone, visible] : [visible, gone], { duration: reduced ? 1 : 200, easing, fill: "both" }));
+    }
+    const rail = dockEl.querySelector<HTMLElement>(".rail");
+    if (rail) running.push(rail.animate(into ? [{ opacity: 1 }, { opacity: 0 }] : [{ opacity: 0 }, { opacity: 1 }], { duration: reduced ? 1 : 160, delay: into ? 0 : 60, easing, fill: "both" }));
+    await Promise.all(running.map((a) => a.finished)).catch(() => {});
+    // The held end state must not outlive the move: it would override the stylesheet (the "away"
+    // opacity, the hidden rail). The caller cancels once the class that keeps it right is in place.
+    return () => running.forEach((a) => a.cancel());
+  }
   async function setCollapsed(on: boolean): Promise<boolean> {
     if (collapsed === on) return true;
     if (collapsing) return false;
@@ -1001,17 +1021,29 @@
         railShown = true;
         await tick();
         dockEl.querySelector<HTMLElement>(".rail")?.focus(); // the rail itself: a button would show a focus ring
+        const settle = await glide(false); // the content fades out inside the still-wide window
         collapsed = true;
+        await tick();
+        settle(); // `.collapsed` now keeps the content hidden
         const ok = await api.setDockCollapsed(true).then(() => true, () => false);
-        if (!ok) { collapsed = false; await tick(); composer?.focus(); railShown = false; showToast(t("saveFailed", lang), 3000); }
+        if (!ok) {
+          collapsed = false;
+          await tick();
+          composer?.focus();
+          showToast(t("saveFailed", lang), 3000);
+          (await glide(true))();
+          railShown = false;
+        }
         return ok;
       }
       // Wider first, then the content shows again.
       const ok = await api.setDockCollapsed(false).then(() => true, () => false);
       if (!ok) { showToast(t("saveFailed", lang), 3000); return false; }
+      // The rail stays at the right edge of the wide window while the content slides in over it.
       collapsed = false;
       await tick();
       composer?.focus();
+      (await glide(true))(); // its end state is the normal look
       railShown = false;
       return true;
     } finally {

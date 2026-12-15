@@ -1330,3 +1330,51 @@ describe("review fixes for the rail and sending", () => {
     expect(el.scrollTop).toBe(100)
   })
 })
+
+describe("collapse and expand are animated", () => {
+  type Call = { el: Element; keyframes: unknown; done: () => void };
+  let calls: Call[];
+  const original = Element.prototype.animate;
+  const slow = () => {
+    calls = [];
+    Element.prototype.animate = function (this: Element, keyframes: unknown) {
+      let done!: () => void;
+      const finished = new Promise<void>((resolve) => { done = resolve; });
+      calls.push({ el: this, keyframes, done });
+      return { cancel() {}, finished } as unknown as Animation;
+    } as typeof Element.prototype.animate;
+  };
+  const finishAll = async () => { for (const c of calls.splice(0)) c.done(); await settle(); };
+  afterEach(() => { Element.prototype.animate = original; });
+
+  it("collapse: the content fades out first, the window shrinks only afterwards", async () => {
+    await launch();
+    await settle();
+    slow();
+    btn("Collapse dock").click();
+    await settle();
+    expect(calls.length).toBeGreaterThan(0);
+    expect(fake.collapse).not.toHaveBeenCalled(); // the window stays wide while the content moves
+    expect(document.querySelector(".dock.collapsed")).toBeNull();
+    await finishAll();
+    expect(fake.collapse).toHaveBeenCalledWith(true);
+    expect(document.querySelector(".dock.collapsed")).not.toBeNull();
+  });
+
+  it("expand: the window widens first, then the content slides in and the rail goes", async () => {
+    await launch();
+    btn("Collapse dock").click();
+    await settle();
+    await settle();
+    slow();
+    document.querySelector<HTMLButtonElement>('.rail button[aria-label="Expand dock"]')!.click();
+    await settle();
+    expect(fake.collapse).toHaveBeenLastCalledWith(false); // wide before anything moves
+    expect(calls.length).toBeGreaterThan(0);
+    expect(document.querySelector(".rail")).not.toBeNull(); // still there until the content is in
+    await finishAll();
+    expect(document.querySelector(".rail")).toBeNull();
+    expect(document.querySelector(".dock.collapsed")).toBeNull();
+    expect(document.activeElement).toBe(box());
+  });
+});

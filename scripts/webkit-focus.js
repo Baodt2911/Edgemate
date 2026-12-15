@@ -107,7 +107,22 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     if (order.length !== 4 || order[0] !== "Thu gọn dock") throw Error("header order: " + order);
     type(box, "bản nháp giữ lại");
     const base = innerWidth;
+    // Watch every frame of the collapse: the content must fade (not jump), and never show in a 52px window.
+    await wait(700); // the dock's own entrance fade must be over, or it would count as the collapse
+    const frames = [];
+    let watching = true;
+    const watch = () => {
+      const head = q(".head");
+      frames.push({ w: innerWidth, o: +getComputedStyle(head).opacity, v: getComputedStyle(head).visibility });
+      if (watching) requestAnimationFrame(watch);
+    };
+    requestAnimationFrame(watch);
     await press("collapse", q(".collapse-toggle"), () => innerWidth === 52 && q(".dock.collapsed") && q(".rail"));
+    await wait(300);
+    watching = false;
+    const faded = new Set(frames.map(f => f.o.toFixed(2)));
+    if (faded.size < 4) throw Error("the content did not fade, it jumped: " + [...faded]);
+    if (frames.some(f => f.w <= 60 && f.v !== "hidden" && f.o > 0.01)) throw Error("content flashed in the narrow window");
     // Only the rail shows, and its buttons fit the 52px strip with room to hit.
     for (const sel of [".head", ".chat", ".dock-bottom", ".recent"]) {
       const el = q(sel);
@@ -132,8 +147,25 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     key("Escape");
     await until("settings closed", () => !q(".settings"));
     await press("collapse for expand", q(".collapse-toggle"), () => innerWidth === 52 && q(".rail"));
+    await wait(500);
+    const grow = [];
+    let watchingGrow = true;
+    const sample = () => { grow.push({ w: innerWidth, o: +getComputedStyle(q(".head")).opacity, v: getComputedStyle(q(".head")).visibility }); if (watchingGrow) requestAnimationFrame(sample); };
+    requestAnimationFrame(sample);
     await press("expand", q(".rail button"), () => innerWidth === base && !q(".rail") && document.activeElement === box);
+    await wait(300);
+    watchingGrow = false;
+    const shown = new Set(grow.map(f => f.o.toFixed(2)));
+    if (shown.size < 4) throw Error("the content did not slide in, it jumped: " + [...shown]);
     if (box.value !== "bản nháp giữ lại") throw Error("draft lost: " + box.value);
+    // The glide leaves nothing behind: a hidden dock is still fully transparent, a shown one fully opaque.
+    emit("dock-hidden");
+    await until("hidden", () => q(".dock.away"));
+    if (+getComputedStyle(q(".head")).opacity !== 0) throw Error("the glide's held end state overrides the hidden look");
+    emit("dock-shown");
+    await until("shown", () => !q(".dock.away") && document.activeElement === box);
+    await wait(400);
+    if (+getComputedStyle(q(".head")).opacity !== 1 || getComputedStyle(q(".head")).transform !== "none") throw Error("the content did not settle at its normal look");
     document.title = "WEBKIT PASS rail";
     return;
   }
