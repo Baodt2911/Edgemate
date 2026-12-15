@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { installFocusPolicy, clearCollapsedCaret } from "$lib/focus";
   import { onMount } from "svelte";
   import Message from "./Message.svelte";
   import Composer from "./Composer.svelte";
@@ -281,12 +282,7 @@
   const loadBounds = () => api.dockBounds().then((b) => (bounds = b)).catch(() => {});
   // WebKitGTK 2.52 can index past the AT-SPI text map when a document caret
   // outlives the picker contents. Leave text selections and the draft alone.
-  function clearDocumentCaret() {
-    const selection = window.getSelection();
-    if (selection?.isCollapsed && selection.anchorNode && dockEl.contains(selection.anchorNode)) {
-      selection.removeAllRanges();
-    }
-  }
+  const clearDocumentCaret = () => clearCollapsedCaret(dockEl);
   const onShown = () => { clearDocumentCaret(); loadBounds(); nowSec = Math.floor(Date.now() / 1000); slideIn(); away = false; glass.refresh(); composer?.focus(); };
 
   onMount(() => {
@@ -366,17 +362,8 @@
     // Clicking into the dock must give it the keyboard (the WM will not do it for a dock window).
     const grabFocus = () => { if (!document.hasFocus()) api.focusDock().catch(() => {}); };
     window.addEventListener("pointerdown", grabFocus, true);
-    // WebKitGTK 2.52 can abort in AT-SPI selectionChanged when mouse focus
-    // moves from the editor to a control after rich chat text. Keep the
-    // editor's caret on mouse down. Click and keyboard activation still work.
-    const keepEditorFocus = (event: MouseEvent) => {
-      if (event.button !== 0 || !(event.target instanceof Element)) return;
-      if (event.target.closest(".crow button, .picker button, .picker .mo, .pickback, .history-toggle, .hist button, .att, .imgbtn, .itok, .lb")) {
-        event.preventDefault();
-      }
-    };
-    dockEl.addEventListener("mousedown", keepEditorFocus, true);
-    return () => { dockEl?.removeEventListener("mousedown", keepEditorFocus, true); ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); window.removeEventListener("edgemate:close-menus", otherMenuOpened); un.forEach((p) => p.then((f) => f())); };
+    const removePolicy = installFocusPolicy(dockEl);
+    return () => { removePolicy(); ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); window.removeEventListener("edgemate:close-menus", otherMenuOpened); un.forEach((p) => p.then((f) => f())); };
   });
 
   /** What Esc closes, in order: the first open one only; none open hides the dock.
@@ -971,7 +958,7 @@
     {#if pickerOpen || ringOpen}
       <!-- Keep the backdrop and popovers in the same stacking context during slide-in. -->
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-      <div class="pickback" onclick={() => { pickerOpen = false; ringOpen = null; }}></div>
+      <div class="pickback" data-focus="keep" onclick={() => { pickerOpen = false; ringOpen = null; }}></div>
     {/if}
     {#if pickerOpen}
       <Picker {lang} {agent} catalogs={folderCatalogs} {choice} onagent={pickAgent} onmodel={pickModel} oneffort={pickEffort} {providers} tried={loginTried} onlogin={startLogin} oncancel={stopLogin} oncopy={copyHint} />
@@ -979,7 +966,7 @@
   </div>
   {#if historyOpen}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="pickback" onclick={closeHistory}></div>
+    <div class="pickback" data-focus="keep" onclick={closeHistory}></div>
     <History {lang} items={convs} current={chat.convId} query={histQuery} onquery={searchList} onopen={openConv} ondelete={removeConv} ondeleteall={removeAll} onmore={moreList} />
   {/if}
   {#if settingsOpen && cfg}

@@ -60,3 +60,14 @@ Chạy `npm run build` để cập nhật giao diện thử nghiệm. Bài kiể
 Bộ `test:plans` tự chạy năm trường hợp `saved`, `saved-outside`, `row`, `switch-chat` và `preview` sau khi build.
 
 Trên Windows và macOS, thử lại các thao tác này với Narrator hoặc VoiceOver bật và tắt. Sau mỗi thao tác kiểm tra khả năng nhập tiếp, vị trí con trỏ, nội dung bản nháp và việc giao diện có tải lại ngoài ý muốn hay không. Bài kiểm tra Xvfb chỉ đại diện cho Linux.
+
+### Focus khi dùng chuột và bàn phím
+
+| Nhóm | Mousedown trái | Bàn phím |
+|---|---|---|
+| Nút trên dock, đổi agent, chọn model, mức suy nghĩ, Context, Quota, folder | Mặc định giữ caret cho button và option | Tab rồi Enter hoặc Space |
+| Lịch sử, xác nhận xoá, đăng nhập, Settings, Copy kể cả nút sinh từ Markdown | Mặc định giữ caret cho button | Tab rồi Enter hoặc Space |
+| Gợi ý | option giữ caret | Mũi tên và Enter |
+| Ảnh đính kèm, nền preview và lớp phía sau menu | keep | Tab tới nút, Escape đóng |
+| Tìm kiếm, soạn tin, slider, switch, label, liên kết, vùng chọn, kéo mép | native | Tab, phím chỉnh sửa, mũi tên hoặc Space tùy control. Có thể đổi độ rộng trong Settings |
+| Ghi phím tắt | native tường minh | Tab rồi Enter, tổ hợp mới hoặc Escape |

@@ -313,7 +313,7 @@
   {#if atts.length}
     <div class="atts has">
       {#each atts as a, i (a.id)}
-        <div class="att">
+        <div class="att" data-focus="keep">
           <button class="peek" type="button" aria-label={"[Image #" + (i + 1) + "]"} onclick={() => onimage(a.url, "[Image #" + (i + 1) + "]")}><img src={a.url} alt={"[Image #" + (i + 1) + "]"} /></button>
           <span class="no">#{i + 1}</span>
           <button class="rm" type="button" aria-label={t("removeImage", lang)} title={t("removeImage", lang)} onclick={() => remove(a.id)}>✕</button>

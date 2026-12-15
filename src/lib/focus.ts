@@ -17,3 +17,11 @@ export function clearCollapsedCaret(root: HTMLElement): void {
     selection.removeAllRanges();
   }
 }
+
+export function installFocusPolicy(root: HTMLElement): () => void {
+  const press = (event: MouseEvent) => {
+    if (shouldKeepFocus(event, root)) event.preventDefault();
+  };
+  root.addEventListener("mousedown", press, true);
+  return () => root.removeEventListener("mousedown", press, true);
+}

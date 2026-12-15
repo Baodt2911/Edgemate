@@ -1045,3 +1045,18 @@ describe("fourth review", () => {
     expect(fake.imageArgs.at(-1)).toEqual(["/d/attachments/one.png", undefined]);
   });
 });
+it("handles late controls without a selector list", async () => {
+  await launch()
+  await openRow()
+  const root = document.querySelector(".dock")!
+  const btn = document.createElement("button")
+  btn.innerHTML = "<svg></svg>"
+  root.append(btn)
+  for (const target of [btn.querySelector("svg")!, btn]) {
+    expect(target.dispatchEvent(new MouseEvent("mousedown",{bubbles:true,cancelable:true}))).toBe(false)
+  }
+  btn.className = "copy"
+  expect(btn.dispatchEvent(new MouseEvent("mousedown",{bubbles:true,cancelable:true}))).toBe(false)
+  btn.dataset.focus = "native"
+  expect(btn.dispatchEvent(new MouseEvent("mousedown",{bubbles:true,cancelable:true}))).toBe(true)
+})
