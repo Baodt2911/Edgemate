@@ -983,7 +983,7 @@
         // The rail holds the keyboard before the editor disappears; the window shrinks after.
         collapsed = true;
         await tick();
-        dockEl.querySelector<HTMLElement>(".rail button")?.focus();
+        dockEl.querySelector<HTMLElement>(".rail")?.focus(); // the rail itself, for the same reason
         const ok = await api.setDockCollapsed(true).then(() => true, () => false);
         if (!ok) { collapsed = false; await tick(); composer?.focus(); showToast(t("saveFailed", lang), 3000); }
         return ok;
@@ -1037,7 +1037,7 @@
     const generation = layerGeneration, hidden = hideTick;
     tick().then(() => {
       if (settingsOpen && generation === layerGeneration && hidden === hideTick)
-        dockEl?.querySelector<HTMLElement>(".settings button")?.focus();
+        dockEl?.querySelector<HTMLElement>(".settings")?.focus(); // the panel itself: a button would show a focus ring after a mouse click
     });
   }
   function closeSettings() {
@@ -1070,7 +1070,7 @@
     <ResizeHandle {lang} {bounds} {nativeDrag} width={cfg?.dock_width ?? 420} onpreview={(w) => { api.setDockWidth(w, false).catch(() => {}); }} oncommit={(w) => { api.setDockWidth(w, true).catch(() => showToast(t("saveFailed", lang), 3000)); }} />
   {/if}
   {#if collapsed}
-    <div class="rail" role="toolbar" aria-orientation="vertical" aria-label={t("expandDock", lang)}>
+    <div class="rail" tabindex="-1" role="toolbar" aria-orientation="vertical" aria-label={t("expandDock", lang)}>
       <button class="ib" type="button" title={t("expandDock", lang)} aria-label={t("expandDock", lang)} onclick={() => setCollapsed(false)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6l-6 6 6 6M18 6l-6 6 6 6"/></svg>
       </button>

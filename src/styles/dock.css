@@ -347,3 +347,5 @@ button{font:inherit;color:inherit}
 .rail .railagent .agico{width:18px;height:18px}
 .rail .railagent.run::after{content:"";position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:#7bd88f;animation:pulse 1.2s ease-in-out infinite}
 @media (prefers-reduced-motion: reduce){.rail .railagent.run::after{animation:none}}
+
+.dock>.rail:focus,.dock>.settings:focus{outline:none}

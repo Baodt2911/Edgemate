@@ -117,7 +117,8 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
       const r = b.getBoundingClientRect();
       if (r.left < 0 || r.right > innerWidth || r.width < 32 || r.height < 32) throw Error("rail button does not fit: " + b.getAttribute("aria-label"));
     }
-    if (document.activeElement !== q(".rail button")) throw Error("rail lost the keyboard");
+    if (document.activeElement !== q(".rail")) throw Error("rail lost the keyboard");
+    if ([...all(".rail button")].some(b => b.matches(":focus-visible"))) throw Error("a rail button shows a focus ring after a mouse click");
     document.title = "SNAP ov-rail";
     await wait(300);
     await press("rail history", q('.rail button[aria-label="Lịch sử hội thoại"]'), () => innerWidth === base && q(".hist input") === document.activeElement);
@@ -302,7 +303,8 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     if (!target || target === "menu") {
       box.focus();
       await press("menu", q(".menuwrap > button"), () => q(".menu"));
-      await press("settings", all(".menu button")[1], () => q(".settings"));
+      await press("settings", all(".menu button")[1], () => q(".settings") && document.activeElement === q(".settings"));
+      if (q(".sback").matches(":focus-visible")) throw Error("the back button shows a focus ring after a mouse click");
       await press("provider", all(".stabs button")[1], () => q(".pcard"));
       await press("refresh", q(".prefresh"), () => q(".plogout"));
       await press("shortcuts", all(".stabs button")[2], () => q(".hkfield"));

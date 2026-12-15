@@ -147,6 +147,13 @@ async function chooseOther(name: string) {
   await settle();
 }
 
+it("opening_settings_holds_the_keyboard_on_the_panel_not_on_a_button", async () => {
+  await launch();
+  handlers.settings(undefined);
+  await settle();
+  expect(document.activeElement).toBe(document.querySelector(".settings"));
+});
+
 const esc = () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); flushSync(); };
 
 describe("settings panel in the dock", () => {

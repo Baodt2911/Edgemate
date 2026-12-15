@@ -1191,7 +1191,8 @@ describe("collapsing the dock to a rail", () => {
     expect(fake.collapse).toHaveBeenCalledWith(true)
     expect(document.querySelector(".dock.collapsed")).not.toBeNull()
     expect(document.querySelector(".rail")).not.toBeNull()
-    expect(document.activeElement).toBe(document.querySelector(".rail button"))
+    // The rail itself holds the keyboard, so no button shows a focus ring after a mouse click.
+    expect(document.activeElement).toBe(document.querySelector(".rail"))
     expect(box().value).toBe("draft to keep")
     btn("Expand dock").click()
     await settle()

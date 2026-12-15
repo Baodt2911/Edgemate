@@ -95,7 +95,7 @@
   }
 </script>
 
-<div class="settings" role="dialog" aria-label={t("settingsTitle", lang)}>
+<div class="settings" role="dialog" tabindex="-1" aria-label={t("settingsTitle", lang)}>
   <div class="shead">
     <button class="ib sback" type="button" title={t("settingsBack", lang)} aria-label={t("settingsBack", lang)} onclick={onclose}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>
