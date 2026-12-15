@@ -13,6 +13,7 @@ function deferred<T>() {
 }
 const OLD = { id: "c-old", title: "old question", updated_at: Date.now() - 60_000, agent: "codex", running: false, unread: false };
 const fake = {
+  leaseGate: null as null | ReturnType<typeof deferred<void>>,
   lease: {epoch:1,snapshot:null} as Lease, saveRecovery: vi.fn(async (_epoch:number, _seq:number, _snapshot:import("$lib/recovery").Snapshot) => true),
   list: [] as unknown[],
   sends: [] as ReturnType<typeof deferred<number>>[],
@@ -53,7 +54,7 @@ vi.mock("$lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
   return {
     recoveryReady: async () => {},
-    beginRecovery: async () => fake.lease, saveRecovery: fake.saveRecovery,
+    beginRecovery: async () => { await fake.leaseGate?.promise; return fake.lease; }, saveRecovery: fake.saveRecovery,
     getConfig: () => Promise.resolve(config),
     defaultHotkeys: () => Promise.resolve({ toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" }),
     installHint: () => Promise.resolve({ command: null, url: null }),
@@ -147,7 +148,7 @@ async function settle() {
 let dock: ReturnType<typeof mount> | null = null;
 afterEach(() => { if (dock) unmount(dock); dock = null; document.body.innerHTML = ""; });
 beforeEach(() => {
-  fake.lease = {epoch:1,snapshot:null}; fake.saveRecovery.mockClear();
+  fake.lease = {epoch:1,snapshot:null}; fake.leaseGate = null; fake.saveRecovery.mockClear();
   for (const k of Object.keys(handlers)) delete handlers[k];
   fake.list = [OLD];
   fake.sends = [];
@@ -1121,4 +1122,37 @@ it("checkpoints only the new draft during an outstanding send", async () => {
   expect(s.pending).toBe(true)
   expect(s.drafts.find(([id]) => id === s.active)?.[1].text).toBe("later")
   expect(JSON.stringify(s)).not.toContain("submitted")
+})
+
+it("moves focus out of History before another layer replaces it", async () => {
+  await launch()
+  await openHistory()
+  const search = document.querySelector(".hist input")!
+  expect(document.activeElement).toBe(search)
+  let stillMounted = false
+  box().addEventListener("focus", () => { stillMounted = search.isConnected }, { once: true })
+  search.dispatchEvent(new KeyboardEvent("keydown", { key: "M", code: "KeyM", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))
+  await settle()
+  expect(document.querySelector(".picker")).not.toBeNull()
+  expect(stillMounted).toBe(true)
+  expect(search.isConnected).toBe(false)
+  expect(document.activeElement).toBe(box())
+})
+
+it("keeps recovered drafts when the user types before the restore finishes", async () => {
+  const draft = (text: string) => ({ text, atts: [], incomplete: false })
+  fake.lease = { epoch: 2, snapshot: { active: "c-lost", saved: false, pending: false, unsent: ["c-other"],
+    selection: [0, 0], drafts: [["c-lost", draft("recovered")], ["c-other", draft("other")]] } }
+  fake.leaseGate = deferred<void>()
+  await launch()
+  type("typed first")
+  fake.leaseGate.resolve()
+  await settle()
+  expect(box().value).toBe("typed first")
+  await settle()
+  const s = fake.saveRecovery.mock.calls.at(-1)![2]
+  const texts = Object.fromEntries(s.drafts.map(([id, d]) => [id, d.text]))
+  expect(texts["c-lost"]).toBe("recovered")
+  expect(texts["c-other"]).toBe("other")
+  expect(s.unsent).toEqual(expect.arrayContaining(["c-lost", "c-other"]))
 })

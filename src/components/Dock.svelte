@@ -208,21 +208,31 @@
   async function restoreSession({ snapshot: s, epoch }: Lease, generation: number) {
     const untouched = () => generation === leaseGeneration && openSeq === 0 && composer &&
       !composer.draft().text && !composer.draft().atts.length;
-    if (!s || !untouched()) {
+    if (!s) {
       if (!openSeq) await api.openConversation(null).catch(() => {});
       return;
     }
+    // Rust confirmed these drafts, and the next checkpoint overwrites its copy: never drop them,
+    // even when the user already typed or opened something else.
     for (const [id, d] of s.drafts) {
       lazyDrafts.set(id, d);
       drafts.set(id, { text: d.text, atts: [], ctx: d.ctx });
     }
     unsent.push(...s.unsent);
+    const keepActive = () => {
+      if (s.active && !s.saved && !s.pending && s.active !== chat.convId && !unsent.includes(s.active)) unsent.push(s.active);
+    };
+    if (!untouched()) {
+      keepActive();
+      if (!openSeq) await api.openConversation(null).catch(() => {});
+      return;
+    }
     unsavedId = null;
     if (s.pending) showToast(t("recoveryPending", lang), 6000);
     const id = s.active;
     if (!id) { startFresh(pickUnsent()); return; }
     await readDraft(id);
-    if (!untouched()) return;
+    if (!untouched()) { keepActive(); return; }
     if (s.saved || s.pending) {
       await openConv(id, generation);
       if (generation !== leaseGeneration || openSeq !== 1) return;
@@ -646,7 +656,7 @@
     if (keep !== "menu") menuOpen = false;
     if (keep !== "ring") ringOpen = null;
     if (keep !== "picker") pickerOpen = false;
-    if (keep !== "history") closeHistory(true);
+    if (keep !== "history") closeHistory();
     if (tell) window.dispatchEvent(new Event("edgemate:close-menus"));
   }
   function toggleHistory() {
@@ -655,10 +665,11 @@
     closePopovers("history");
     refreshList();
   }
-  function closeHistory(replacing = false) {
+  function closeHistory() {
     if (!historyOpen) return;
-    // Move focus before WebKit loses the focused search field on unmount.
-    if (!replacing) restore(".hist");
+    // Move focus before WebKit loses the focused search field on unmount, also when another
+    // layer replaces History (a layer that wants the keyboard takes it after it mounts).
+    restore(".hist");
     historyOpen = false;
   }
   /** Show a saved conversation (a running one keeps streaming into it). */
