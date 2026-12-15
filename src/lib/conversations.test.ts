@@ -61,6 +61,15 @@ describe("images finishing after the user left their chat", () => {
     expect(d.get("c1").atts.map((a) => a.id)).toEqual(["a"]);
     expect(placeInDrafts(d, 99, [])).toBe(null);
   });
+  it("mentions of a folder dropped in a chat the user left go into that chat's draft", () => {
+    const d = createDrafts();
+    const r = reserve("look ", 5, 8);
+    d.set("c1", { text: r.text, atts: [] });
+    d.set("c2", { text: "other", atts: [] });
+    expect(placeInDrafts(d, 8, [], ["@src/"])).toBe("c1");
+    expect(d.get("c1").text).toBe("look @src/ ");
+    expect(d.get("c2").text).toBe("other");
+  });
 });
 
 import { groupByDay } from "./conversations";

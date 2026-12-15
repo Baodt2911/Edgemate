@@ -212,6 +212,8 @@ describe("images still being read", () => {
     handlers.dropping({ id: 6, count: 1 });
     await settle();
     expect(fake.importDrop.mock.calls).toEqual([[5, 10], [6, 0]]);
+    fake.drops.get(6)!.resolve({ files: [], overflow: 1 });
+    await settle();
     expect(document.body.textContent).toContain("Up to 10 images");
   });
   it("a dropped folder is mentioned in the message and a file outside the folder by its full path", async () => {
@@ -223,6 +225,17 @@ describe("images still being read", () => {
     await settle();
     expect(box().value).toBe('look at @/srv/app/src/ @"/srv/my notes.txt" ');
     expect(document.body.textContent).not.toContain("Only PNG");
+  });
+  it("a mention lands where the drop happened, not after the words typed meanwhile", async () => {
+    await firstLaunch("codex");
+    type("see now", 3);
+    handlers.dropping({ id: 10, count: 1 });
+    await settle();
+    type(box().value + " and more", 3);
+    fake.drops.get(10)!.resolve({ files: [{ path: null, url: null, error: null, reference: { path: "/srv/x", dir: true } }], overflow: 0 });
+    await settle();
+    expect(box().value.startsWith("see @/srv/x/ ")).toBe(true);
+    expect(box().value.endsWith("now and more")).toBe(true);
   });
   it("a folder is still mentioned when the draft holds no more images", async () => {
     await firstLaunch("codex");

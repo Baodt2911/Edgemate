@@ -863,8 +863,8 @@
   }
   const answerAgent = (m: (typeof chat.messages)[number]) => (m.role === "assistant" ? (m.agent ?? agent) : null);
   /** Images finished for a chat the user left go to that chat's draft. */
-  function orphan(placeId: number, atts: Att[]) {
-    placeInDrafts(drafts, placeId, atts);
+  function orphan(placeId: number, atts: Att[], mentions: string[]) {
+    placeInDrafts(drafts, placeId, atts, mentions);
     checkpoint();
   }
   const deleteError = (e: unknown, key: MsgKey) => {

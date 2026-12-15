@@ -48,9 +48,9 @@ export function relativeTime(ts: number, now: number, lang: Lang): string {
 
 /** Images read after the user left their chat go into the draft that holds their place.
  *  Returns that chat's id, or null when no draft has the place (it was deleted: images dropped). */
-export function placeInDrafts(drafts: ReturnType<typeof createDrafts>, placeId: number, atts: Att[]): string | null {
+export function placeInDrafts(drafts: ReturnType<typeof createDrafts>, placeId: number, atts: Att[], mentions: string[] = []): string | null {
   for (const [id, d] of drafts.entries()) {
-    const r = fill(d.text, d.atts, placeId, atts);
+    const r = fill(d.text, d.atts, placeId, atts, mentions);
     if (r) {
       // That read is over: the draft no longer waits for it.
       const held = d.held?.filter(([p]) => p !== placeId);

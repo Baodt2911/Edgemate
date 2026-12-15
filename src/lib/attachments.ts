@@ -59,16 +59,22 @@ export function reserve(text: string, caret: number, id: number): { text: string
 /** Put the images of reservation "id" in its place (none: the place goes away). Null when the user
  *  deleted the place or the draft was replaced: the images are then not used. "at" is where the
  *  place was and "delta" how much the text grew, to keep the caret where it was. */
-export function fill(text: string, atts: Att[], id: number, added: Att[]): { text: string; atts: Att[]; at: number; delta: number } | null {
+export function fill(text: string, atts: Att[], id: number, added: Att[], mentions: string[] = []): { text: string; atts: Att[]; at: number; delta: number; end: number } | null {
   const m = [...text.matchAll(SLOT)].find((x) => parseInt(x[1].replaceAll(ZERO, "0").replaceAll(ONE, "1"), 2) === id);
   if (!m) return null;
   const at = m.index!;
   let end = at + m[0].length;
   const take = added.slice(0, Math.max(0, MAX_IMAGES - atts.length));
-  if (!take.length && text[end] === " ") end++;
-  const tokens = take.map((_, i) => token(atts.length + i + 1)).join(" ");
-  const r = syncTokens(text.slice(0, at) + tokens + text.slice(end), [...atts, ...take]);
-  return { text: r.text, atts: r.atts, at, delta: r.text.length - text.length };
+  const pieces = [...take.map((_, i) => token(atts.length + i + 1)), ...mentions];
+  if (!pieces.length && text[end] === " ") end++;
+  // A mention is apart from the word before it; an image token sits right against it (as before).
+  const lead = take.length === 0 && mentions.length > 0 && at > 0 && !/\s/.test(text[at - 1]) ? " " : "";
+  const insert = lead + pieces.join(" ");
+  const r = syncTokens(text.slice(0, at) + insert + text.slice(end), [...atts, ...take]);
+  // Where the caret goes: after what replaced the slot and the space that follows it.
+  const rest = text.slice(end);
+  const before = syncTokens(text.slice(0, at) + insert, [...atts, ...take]).text.length;
+  return { text: r.text, atts: r.atts, at, delta: r.text.length - text.length, end: before + (pieces.length && rest.startsWith(" ") ? 1 : 0) };
 }
 
 /** Tokens renumbered by `by` (to put the text after `by` other images). */

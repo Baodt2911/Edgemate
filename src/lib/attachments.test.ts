@@ -92,6 +92,20 @@ describe("attachments", () => {
     expect(fill("typed over", [], 7, [att("a")])).toBeNull();
     expect(fill(s.text, [], 7, [])!.text).toBe("");
   });
+  it("mentions take the slot after the images, apart from the words around it", () => {
+    const s = reserve("see now", 3, 4); // "see" + slot + " now"
+    const f = fill(s.text, [], 4, [att("a")], ["@src/", "@a.txt"])!;
+    expect(f.text).toBe("see" + T(1) + " @src/ @a.txt  now");
+    const g = fill(reserve("see", 3, 5).text, [], 5, [], ["@x"])!;
+    expect(g.text).toBe("see @x ");
+    expect(g.end).toBe(7);
+  });
+  it("a slot of mentions only (no image room) still works and keeps the caret after them", () => {
+    const s = reserve("a", 1, 9);
+    const f = fill(s.text, [], 9, [], ["@d/"])!;
+    expect(f.text).toBe("a @d/ ");
+    expect(f.end).toBe(6);
+  });
   it("the caret after a slot moves with what replaced it", () => {
     const s = reserve("xy", 1, 3);
     const f = fill(s.text, [], 3, [att("a")])!;

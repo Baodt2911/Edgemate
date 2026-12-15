@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { insertMentions, mentionFor } from "$lib/mentions";
+  import { mentionFor } from "$lib/mentions";
   import { tick, untrack } from "svelte";
   import { t, type Lang, type MsgKey } from "$lib/i18n";
   import { composerHeight } from "$lib/composerSize";
@@ -18,7 +18,7 @@
     onsend: (text: string, atts: Att[]) => boolean; onstop: () => void; onfolder: () => void;
     onerror: (key: MsgKey) => void; onimage: (url: string, label: string) => void; onlocal: (cmd: string) => void;
     /** Images whose place is no longer in this draft (the user switched chats meanwhile). */
-    onorphan?: (placeId: number, atts: Att[]) => void;
+    onorphan?: (placeId: number, atts: Att[], mentions: string[]) => void;
     /** A `/` or `$` list was opened: the agent's commands and skills are wanted. */
     onneed?: () => void;
     /** The context and quota rings, drawn between the folder chip and Send. */
@@ -194,11 +194,12 @@
   let saving = $state(0);
 
   /** Keep a place at the caret for up to `want` images; null when the draft is full. */
-  function hold(want: number): { id: number; n: number } | null {
+  function hold(want: number, drop = false): { id: number; n: number } | null {
     let used = atts.length;
     for (const n of held.values()) used += n;
-    const n = Math.min(want, MAX_IMAGES - used);
-    if (n <= 0) { onerror("tooManyImages"); return null; }
+    const n = Math.max(0, Math.min(want, MAX_IMAGES - used));
+    // A drop may hold only folders and files: it keeps its place even with no room for images.
+    if (n <= 0 && !drop) { onerror("tooManyImages"); return null; }
     const id = nextPlace++;
     held.set(id, n);
     saving = held.size;
@@ -209,45 +210,34 @@
   }
 
   /** Put what was read in its place (not if the user deleted the place), keeping the caret. */
-  /** Folders and files dropped on the dock are mentioned (`@path`) at the caret, not copied. */
-  function mention(files: api.DroppedFile[]) {
-    const refs = files.flatMap((f) => (f.reference ? [mentionFor(f.reference.path, cwd, f.reference.dir)] : []));
-    if (refs.length === 0) return;
-    const caret = ta?.selectionStart ?? text.length;
-    const r = insertMentions(text, caret, refs);
-    text = r.text;
-    caretTo(r.caret);
-  }
-
-  function place(id: number, all: api.DroppedFile[]) {
+  function place(id: number, files: api.DroppedFile[], mentions: string[] = []) {
     held.delete(id);
     saving = held.size;
-    const files = all.filter((f) => !f.reference);
     const bad = files.find((f) => f.error || !f.path || !f.url);
     if (bad) onerror(bad.error === "too_large" ? "imageTooLarge" : "imageUnsupported");
     const ok = files.filter((f) => !f.error && f.path && f.url).map((f) => ({ id: crypto.randomUUID(), path: f.path!, url: f.url! }));
     const caret = ta?.selectionStart ?? text.length;
-    const r = fill(text, atts, id, ok);
+    const r = fill(text, atts, id, ok, mentions);
     if (!r) {
       // Its place is in another chat's draft now (filled, or removed when nothing was read).
-      onorphan(id, ok);
-      mention(all);
+      onorphan(id, ok, mentions);
       return;
     }
     text = r.text;
     atts = r.atts;
-    if (document.activeElement === ta) caretTo(caret > r.at ? Math.max(r.at, caret + r.delta) : caret);
-    // After the places of the images are settled, so a place that held nothing cannot swallow the mention.
-    mention(all);
+    // The mentions went into the place itself, so the caret that was after it ends after them.
+    if (document.activeElement === ta) caretTo(caret > r.at ? Math.max(r.end, caret + r.delta) : caret);
   }
   const failed: api.DroppedFile = { path: null, url: null, error: "unsupported" };
 
   /** Files dropped on the window, announced by Rust before anything is copied. */
   export function dropStarted(dropId: number, count: number) {
-    const h = hold(count);
-    if (!h) { api.importDrop(dropId, 0).then((r) => mention(r.files), () => {}); return; }
+    // Paths are written relative to this chat's folder, whatever chat is shown when the result comes.
+    const base = cwd;
+    const h = hold(count, true)!;
     api.importDrop(dropId, h.n).then((r) => {
-      place(h.id, r.files);
+      const refs = r.files.flatMap((f) => (f.reference ? [mentionFor(f.reference.path, base, f.reference.dir)] : []));
+      place(h.id, r.files.filter((f) => !f.reference), refs);
       if (r.overflow > 0) onerror("tooManyImages");
     }, () => place(h.id, [failed]));
   }

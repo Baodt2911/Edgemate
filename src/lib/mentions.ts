@@ -9,12 +9,3 @@ export function mentionFor(path: string, cwd: string, dir: boolean): string {
   if (dir && !p.endsWith("/")) p += "/";
   return /\s/.test(p) ? `@"${p}"` : "@" + p;
 }
-
-/** Put the mentions at the caret, set apart from the words around them. */
-export function insertMentions(text: string, caret: number, mentions: string[]): { text: string; caret: number } {
-  if (mentions.length === 0) return { text, caret };
-  const before = text.slice(0, caret);
-  const lead = before === "" || /\s$/.test(before) ? "" : " ";
-  const add = lead + mentions.join(" ") + " ";
-  return { text: before + add + text.slice(caret), caret: caret + add.length };
-}
