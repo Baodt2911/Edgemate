@@ -84,11 +84,19 @@
         case "switch_agent": switches.push(args.choice.agent); return;
         case "steer_prompt": return;
         case "send_prompt":
+          window.__lastConv = args.convId;
           setTimeout(async () => {
             emit("agent-event", { conv_id: args.convId, type: "thinking" });
             emit("agent-event", { conv_id: args.convId, type: "tool", call_id: "t1", kind: "command", title: "npm test" });
             emit("agent-event", { conv_id: args.convId, type: "tool_done", call_id: "t1", output: "3 passed", exit_code: 0, ok: true });
             emit("agent-event", { conv_id: args.convId, type: "tool", call_id: "t2", kind: "other", title: "Skill: brainstorming" });
+            if (window.focusCase === "details") {
+              const task = (id, kind, title, background, state, detail = null) => emit("agent-event", { conv_id: args.convId, type: "task", id, kind, title, background, state, detail });
+              task("a1", "subagent", "general-purpose: Count files", false, "running");
+              task("a1", "subagent", "general-purpose: Count files", false, "done", "There are 0 files");
+              task("b1", "shell", "Sleep 25 then echo", true, "running");
+              emit("agent-event", { conv_id: args.convId, type: "plan", steps: [{ text: "Read", state: "done" }, { text: "Fix", state: "active" }] });
+            }
             emit("agent-event", { conv_id: args.convId, type: "tool_done", call_id: "t2", output: "", exit_code: null, ok: true });
             if (strict) emit("agent-event",{conv_id:args.convId,type:"text_delta",text:"First\n\n```js\nexample\n```\n\n"});
             emit("agent-event", { conv_id: args.convId, type: "text_delta", text: "Hello there!\n\nHow can I help?" });

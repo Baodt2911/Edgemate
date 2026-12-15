@@ -309,7 +309,7 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     const btn = q("button.act");
     if (!btn || btn.getAttribute("aria-expanded") !== "false") throw Error("no folded summary");
     await press("open details", btn, () => q(".calls .call") && btn.getAttribute("aria-expanded") === "true");
-    const titles = [...all(".calls .call .ct")].map(e => e.textContent);
+    const titles = [...all(".calls .call:not(.task) .ct")].map(e => e.textContent);
     if (titles.join("|") !== "npm test|Skill: brainstorming") throw Error("calls: " + titles);
     await press("open output", q(".calls .call button.ch:not(:disabled)"), () => q(".calls pre")?.textContent === "3 passed");
     const row = q(".calls .call").getBoundingClientRect();
@@ -320,6 +320,21 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     await press("close details", btn, () => !q(".calls") && btn.getAttribute("aria-expanded") === "false");
     if (document.activeElement !== btn) throw Error("focus was lost when the list folded");
     if (box.value !== "still typing") throw Error("the draft changed");
+    // The subagent and the plan are in the details; the background command shows above the composer.
+    await press("open again", btn, () => q(".calls"));
+    const sects = [...all(".msg.ai .sect")].map(e => e.textContent).join("|");
+    if (!sects.includes("Kế hoạch") || !sects.includes("Subagent") || !sects.includes("Tác vụ nền")) throw Error("sections: " + sects);
+    if (!q(".bgtasks") || !q(".bgtasks").textContent.includes("Sleep 25")) throw Error("no background task shown");
+    for (const el of all(".msg.ai .call, .bgtasks")) { const r = el.getBoundingClientRect(); if (r.right > innerWidth + 1 || r.left < 0) throw Error("overflow: " + el.className); }
+    // The command ends after the answer and the agent continues by itself: a new answer, marked.
+    const conv = calls("send_prompt") && window.__lastConv;
+    emit("agent-event", { conv_id: window.__lastConv, type: "task", id: "b1", kind: "shell", title: "Sleep 25 then echo", background: true, state: "done", detail: "BG_DONE" });
+    emit("agent-event", { conv_id: window.__lastConv, type: "auto_turn" });
+    emit("agent-event", { conv_id: window.__lastConv, type: "notice", code: "background_turn" });
+    emit("agent-event", { conv_id: window.__lastConv, type: "text_delta", text: "Background finished." });
+    emit("agent-event", { conv_id: window.__lastConv, type: "turn_end", stop_reason: "end_turn" });
+    await until("agent-started answer", () => !q(".bgtasks") && all(".msg.ai").length >= 2 && [...all(".msg.ai")].at(-1).textContent.includes("Background finished.") && [...all(".notice")].some(n => n.textContent.includes("tác vụ nền")));
+    await press("close again", btn, () => !q(".msg.ai .calls"));
     // A folder dropped on the dock is mentioned in the draft, not attached as an image.
     emit("files-dropping", { id: 99, count: 1 });
     await until("folder mention", () => box.value === 'still typing @"my dir/" ');
