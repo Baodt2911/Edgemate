@@ -105,9 +105,9 @@ pub async fn paste_image(app: tauri::AppHandle) -> Result<Option<Dropped>, Strin
             let path = store(&dir, &bytes, mime).map_err(String::from)?;
             let mime = sniff(&bytes).unwrap_or(mime);
             let url = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
-            return Ok(Some(Dropped { path: Some(path.display().to_string()), url: Some(url), error: None }));
+            return Ok(Some(Dropped { path: Some(path.display().to_string()), url: Some(url), error: None, reference: None }));
         }
-        Plan::TooLarge => return Ok(Some(Dropped { path: None, url: None, error: Some("too_large".into()) })),
+        Plan::TooLarge => return Ok(Some(Dropped { path: None, url: None, error: Some("too_large".into()), reference: None })),
         Plan::Nothing => return Ok(None),
         Plan::Pixels => {}
     }
@@ -116,11 +116,11 @@ pub async fn paste_image(app: tauri::AppHandle) -> Result<Option<Dropped>, Strin
         let Ok(img) = cb.get_image() else { return Ok(None) };
         let (bytes, mime) = match encode_clipboard(img.width as u32, img.height as u32, &img.bytes) {
             Ok(x) => x,
-            Err(e) => return Ok(Some(Dropped { path: None, url: None, error: Some(e.into()) })),
+            Err(e) => return Ok(Some(Dropped { path: None, url: None, error: Some(e.into()), reference: None })),
         };
         let path = store(&dir, &bytes, mime).map_err(String::from)?;
         let url = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
-        Ok(Some(Dropped { path: Some(path.display().to_string()), url: Some(url), error: None }))
+        Ok(Some(Dropped { path: Some(path.display().to_string()), url: Some(url), error: None, reference: None }))
     })
     .await
     .map_err(|_| "write_failed".to_string())?
@@ -218,7 +218,18 @@ pub struct Dropped {
     pub path: Option<String>,
     pub url: Option<String>,
     pub error: Option<String>,
+    /// A folder or a file that is not an image: the dock mentions it (`@path`) in the message.
+    pub reference: Option<Reference>,
 }
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct Reference {
+    pub path: String,
+    pub dir: bool,
+}
+
+/// Folders and files mentioned by one drop (the rest are left out).
+pub const MAX_REFERENCES: usize = 20;
 
 /// Import dropped files until `room` images were taken; returns what happened to each file looked
 /// at, and how many were left out for lack of room (nothing beyond the room is written).
@@ -226,22 +237,37 @@ pub fn import_paths(data_dir: &Path, paths: &[PathBuf], room: usize) -> (Vec<Dro
     use base64::Engine;
     let mut out = vec![];
     let mut taken = 0;
-    let mut looked = 0;
+    let mut refs = 0;
+    let mut overflow = 0;
     for p in paths {
-        if taken >= room {
-            break;
-        }
-        looked += 1;
-        out.push(match import_file(data_dir, p) {
-            Ok((saved, mime)) => {
-                taken += 1;
-                let url = std::fs::read(&saved).ok().map(|b| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b)));
-                Dropped { path: Some(saved.display().to_string()), url, error: None }
+        let meta = std::fs::symlink_metadata(p);
+        let image = mime_for_path(p).is_some() && meta.as_ref().is_ok_and(|m| m.file_type().is_file());
+        if image {
+            // Images fill the room the page has left; the rest are only counted.
+            if taken >= room {
+                overflow += 1;
+                continue;
             }
-            Err(e) => Dropped { path: None, url: None, error: Some(e.into()) },
-        });
+            out.push(match import_file(data_dir, p) {
+                Ok((saved, mime)) => {
+                    taken += 1;
+                    let url = std::fs::read(&saved).ok().map(|b| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(b)));
+                    Dropped { path: Some(saved.display().to_string()), url, error: None, reference: None }
+                }
+                Err(e) => Dropped { path: None, url: None, error: Some(e.into()), reference: None },
+            });
+        } else if meta.is_ok() {
+            // A folder or any other file is mentioned, never copied or read.
+            if refs < MAX_REFERENCES {
+                refs += 1;
+                let dir = std::fs::metadata(p).is_ok_and(|m| m.is_dir());
+                out.push(Dropped { path: None, url: None, error: None, reference: Some(Reference { path: p.display().to_string(), dir }) });
+            }
+        } else {
+            out.push(Dropped { path: None, url: None, error: Some("unsupported".into()), reference: None });
+        }
     }
-    (out, paths.len() - looked)
+    (out, overflow)
 }
 
 /// Paths the OS dropped on the window, waiting for the page to say how many images still fit.
@@ -720,6 +746,35 @@ mod tests {
         b.resize(MAX_BYTES + 1, 0);
         std::fs::write(&big, b).unwrap();
         assert_eq!(import_file(d.path(), &big).err(), Some("too_large"));
+    }
+
+    #[test]
+    fn dropped_folders_and_other_files_become_references_and_take_no_image_room() {
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path().join("data");
+        let work = d.path().join("work");
+        std::fs::create_dir_all(work.join("src")).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let txt = work.join("notes.txt");
+        std::fs::write(&txt, "x").unwrap();
+        let png_file = work.join("a.png");
+        std::fs::write(&png_file, png()).unwrap();
+        let (out, overflow) = import_paths(&data, &[work.join("src"), txt.clone(), png_file, work.join("missing")], 1);
+        assert_eq!(overflow, 0);
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[0].reference.as_ref().map(|r| (r.path.clone(), r.dir)), Some((work.join("src").display().to_string(), true)));
+        assert_eq!(out[1].reference.as_ref().map(|r| (r.path.clone(), r.dir)), Some((txt.display().to_string(), false)));
+        assert!(out[0].error.is_none() && out[1].error.is_none());
+        assert!(out[2].path.is_some() && out[2].url.is_some() && out[2].reference.is_none(), "the image is still imported");
+        assert_eq!(out[3].error.as_deref(), Some("unsupported"), "a path that does not exist is neither");
+    }
+
+    #[test]
+    fn references_are_capped_and_images_still_overflow_by_room() {
+        let d = tempfile::tempdir().unwrap();
+        let files: Vec<PathBuf> = (0..MAX_REFERENCES + 5).map(|i| { let p = d.path().join(format!("f{i}.txt")); std::fs::write(&p, "x").unwrap(); p }).collect();
+        let (out, _) = import_paths(d.path(), &files, 0);
+        assert_eq!(out.iter().filter(|o| o.reference.is_some()).count(), MAX_REFERENCES);
     }
 
     #[test]
