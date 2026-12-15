@@ -15,6 +15,7 @@ Items for a tester with real hardware. Each phase 5 task appends `- [ ]` items b
 - [ ] Sign-in opens Windows Terminal (or `cmd`), including a CLI path with spaces; the terminal survives Edgemate quitting.
 - [ ] No console window flashes for any CLI; every CLI answers one prompt including `agy`.
 - [ ] The dock window has no title bar or border, is transparent where the glass shows, and is not resizable by the OS frame.
+- [ ] After the maintainer creates the repo: CI green on all three OSes; run Release via `workflow_dispatch` and confirm six packages in the artifacts; only then a real tag (`v<version>`); the draft has six packages and `SHA256SUMS.txt`.
 
 ## macOS
 
@@ -30,3 +31,4 @@ Items for a tester with real hardware. Each phase 5 task appends `- [ ]` items b
 - [ ] Record whether showing the dock pulls the user out of a full-screen Space; try the `tauri-nspanel` experiment of spec 6.1 and report.
 - [ ] Intel `.dmg`: ad-hoc signed app opens after download (Open Anyway flow).
 - [ ] The dock window has no title bar or border, is transparent where the glass shows, and is not resizable by the OS frame.
+- [ ] After the maintainer creates the repo: CI green on all three OSes; run Release via `workflow_dispatch` and confirm six packages in the artifacts; only then a real tag (`v<version>`); the draft has six packages and `SHA256SUMS.txt`.
