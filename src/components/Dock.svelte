@@ -385,8 +385,10 @@
     slideIn();
     away = false;
     glass.refresh();
-    if (railShown) dockEl?.querySelector<HTMLElement>(".rail")?.focus();
-    else composer?.focus();
+    const focus = () => (railShown ? dockEl?.querySelector<HTMLElement>(".rail")?.focus() : composer?.focus());
+    // After the flush: a collapsed editor is still `visibility:hidden` until the class is gone.
+    if (shownAgain) void tick().then(focus);
+    else focus();
   };
 
   onMount(() => {
