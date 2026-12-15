@@ -31,7 +31,7 @@ test("tool events counted on the message", () => {
   let s = userMessage(createChat("c1"), "hi");
   s = applyEvent(s, { type: "tool", conv_id: "c1", kind: "command", title: "ls" });
   s = applyEvent(s, { type: "tool", conv_id: "c1", kind: "command", title: "pwd" });
-  expect(summarizeActivity(s.messages.at(-1)!.tools)).toEqual({ commands: 2, files: 0 });
+  expect(summarizeActivity(s.messages.at(-1)!.tools)).toEqual({ commands: 2, files: 0, others: 0 });
 });
 
 test("events for another conversation are ignored", () => {

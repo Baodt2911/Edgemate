@@ -28,6 +28,7 @@ const MESSAGES = {
   workedFor: { vi: "Đã làm trong {t}", en: "Worked for {t}" },
   failedAfter: { vi: "Lỗi sau {t}", en: "Failed after {t}" },
   interruptedAfter: { vi: "Bị ngắt sau {t}", en: "Interrupted after {t}" },
+  outputCut: { vi: "Chỉ hiện phần cuối của đầu ra.", en: "Only the end of the output is shown." },
   thinking: { vi: "Đang suy nghĩ…", en: "Thinking…" },
   working: { vi: "Đang xử lý…", en: "Working…" },
   usingTool: { vi: "Đang dùng {name}", en: "Using {name}" },

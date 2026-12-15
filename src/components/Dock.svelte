@@ -77,6 +77,9 @@
   let loginTried = $state<api.AgentKind | null>(null);
   const putBy = <T extends { agent: api.AgentKind }>(list: T[], x: T): T[] => [...list.filter((y) => y.agent !== x.agent), x];
   const ticker = createTicker(() => (nowSec = Math.floor(Date.now() / 1000)));
+  /** The clock of a running turn ("Working for 7s"): once a second, only while it is on screen. */
+  let nowMs = $state(Date.now());
+  const turnTicker = createTicker(() => (nowMs = Date.now()), 1000);
   /** The folder probes and @ search use: the chat's folder, else the default one. */
   const workDir = () => folder ?? cfg?.default_cwd ?? null;
   const keepCatalog = (c: api.Catalog) => {
@@ -294,6 +297,11 @@
     // The stored reading only fills an empty ring: a `context-updated` that came while it was read is newer.
     api.contextOf(id, a).then((c) => { if (c && ctxKey === id + "|" + a && ctxState === null) ctxState = c; }).catch(() => {});
   });
+  $effect(() => {
+    const on = !away && chat.running;
+    if (on) nowMs = Date.now();
+    turnTicker.setActive(on);
+  });
   // The clock runs only while the dock is on screen and a popover shows times.
   $effect(() => {
     const on = !away && (ringOpen !== null || bandOn);
@@ -493,7 +501,7 @@
     const grabFocus = () => { if (!document.hasFocus()) api.focusDock().catch(() => {}); };
     window.addEventListener("pointerdown", grabFocus, true);
     const removePolicy = installFocusPolicy(dockEl);
-    return () => { leaseGeneration++; writer?.dispose(); removePolicy(); ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); window.removeEventListener("edgemate:close-menus", otherMenuOpened); un.forEach((p) => p.then((f) => f())); };
+    return () => { leaseGeneration++; writer?.dispose(); removePolicy(); turnTicker.setActive(false); ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); window.removeEventListener("edgemate:close-menus", otherMenuOpened); un.forEach((p) => p.then((f) => f())); };
   });
 
   let layerGeneration = 0;
@@ -1198,7 +1206,7 @@
       </div>
     {/if}
     {#each collapseSwitchNotices(chat.messages) as { m, i } (i)}
-      <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} />
+      <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} tools={m.tools} startedAt={m.startedAt} elapsedMs={m.elapsedMs} thinking={m.thinking ?? false} now={nowMs} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} />
     {/each}
     {#if chat.error}
       <div class="err">

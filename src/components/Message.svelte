@@ -5,11 +5,32 @@
   import { splitTokens } from "$lib/attachments";
   import { agentMeta } from "$lib/agents";
   import type { AgentKind, MsgStatus } from "$lib/api";
+  import type { ToolCall } from "$lib/chatStore";
+  import { liveActivity, turnTimeLabel } from "$lib/turnStatus";
 
-  let { role, text, agentName = "", agent = null, modelName = "", status = "done", activity = { commands: 0, files: 0 }, running = false, lang, images = [], paths = [], onimage }: {
+  let { role, text, agentName = "", agent = null, modelName = "", status = "done", activity = { commands: 0, files: 0, others: 0 }, running = false, lang, images = [], paths = [], onimage, tools = [], startedAt, elapsedMs, thinking = false, now = Date.now() }: {
     role: "user" | "assistant" | "notice"; text: string; agentName?: string; agent?: AgentKind | null; modelName?: string; status?: MsgStatus; activity?: ActivitySummary; running?: boolean; lang: Lang;
     images?: string[]; paths?: string[]; onimage?: (url: string, label: string, path?: string) => void;
+    /** The answer's tool calls, shown only when its summary is pressed. */
+    tools?: ToolCall[]; startedAt?: number; elapsedMs?: number; thinking?: boolean;
+    /** The clock of a running turn (the dock ticks it once a second). */
+    now?: number;
   } = $props();
+
+  let open = $state(false);
+  let openCalls = $state<Record<number, boolean>>({});
+  const timeLabel = $derived(turnTimeLabel({ running, startedAt, elapsedMs, status }, now, lang));
+  const live = $derived(running ? liveActivity({ thinking, text, tools }) : null);
+  const liveText = $derived.by(() => {
+    if (!live) return "";
+    if (live.mode === "thinking") return t("thinking", lang);
+    if (live.mode === "tool") {
+      const name = live.title || "…";
+      return t(live.kind === "command" ? "runningCmd" : live.kind === "file_edit" ? "editingFile" : "usingTool", lang, { name });
+    }
+    return text ? "" : t("working", lang);
+  });
+  const mark = (c: ToolCall) => (c.ok === false ? "✕" + (c.exitCode != null ? " " + c.exitCode : "") : c.ok ? "✓" : "…");
 
   /** The user's text split around its image tokens (chips with a hover preview); a typed
    *  "[Image #1]" is only text. */
@@ -83,9 +104,24 @@
       {#if agent}{@const a = agentMeta(agent)}<img class="agico" class:inv={a.invert} src={a.icon} alt="" />{/if}
       <span>{agentName}</span>{#if modelName}{" "}<span class="mdl">· {modelName}</span>{/if}
     </div>
+    {#if timeLabel}<div class="turn">{#if running && !liveText}<span class="pulse" aria-hidden="true"></span>{/if}{timeLabel}</div>{/if}
+    {#if liveText}<div class="live" aria-live="polite"><span class="pulse" aria-hidden="true"></span>{liveText}</div>{/if}
     {#if text}<div class="md" use:codeButtons={html}>{@html html}</div>{/if}
-    {#if act}<div class="act">{act}</div>{/if}
-    {#if status === "interrupted"}<div class="act">{t("interrupted", lang)}</div>{:else if status === "error"}<div class="act">{t("answerFailed", lang)}</div>{/if}
-    {#if running && !text}<div class="typing">{t("replying", lang)}</div>{/if}
+    {#if act}
+      <button type="button" class="act" aria-expanded={open} onclick={() => (open = !open)}>{act}<span class="chev" aria-hidden="true">{open ? "▾" : "▸"}</span></button>
+      {#if open}
+        <div class="calls">
+          {#each tools as c, i (i)}
+            <div class="call" class:bad={c.ok === false}>
+              <button type="button" class="ch" aria-expanded={!!openCalls[i]} disabled={!c.output} onclick={() => (openCalls[i] = !openCalls[i])}>
+                <span class="ct">{c.title || c.kind}</span><span class="cs">{mark(c)}</span>
+              </button>
+              {#if openCalls[i] && c.output}<pre>{c.output}</pre>{#if c.cut}<div class="cut">{t("outputCut", lang)}</div>{/if}{/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+    {/if}
+    {#if status === "interrupted"}<div class="note">{t("interrupted", lang)}</div>{:else if status === "error"}<div class="note">{t("answerFailed", lang)}</div>{/if}
   </div>
 {/if}
