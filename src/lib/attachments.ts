@@ -37,6 +37,7 @@ export function splitTokens(text: string, images: string[]): { text: string; img
 const ZERO = "\u{200c}";
 const ONE = "\u{200d}";
 const SLOT = new RegExp(String.raw`\[Image …${MARK}([${ZERO}${ONE}]+)\]`, "g");
+export const stripPlaces = (text: string) => text.replace(SLOT, "");
 const slot = (id: number) => "[Image …" + MARK + id.toString(2).replaceAll("0", ZERO).replaceAll("1", ONE) + "]";
 
 /** Whether the text still holds a place an image is being read into. */

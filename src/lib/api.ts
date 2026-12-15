@@ -194,3 +194,8 @@ export const setDockWidth = (width: number, commit: boolean) => invoke<number>("
 export type DockDrag = [width: number, y: number] | "end" | "failed";
 export const onDockDrag = (f: (drag: DockDrag) => void) => listen<DockDrag>("dock-drag", e => f(e.payload));
 export const onDockResized = (f: () => void): Promise<UnlistenFn> => listen("dock-resized", () => f());
+
+import type { Lease, Snapshot } from "./recovery";
+export const beginRecovery = () => invoke<Lease>("begin_recovery");
+export const saveRecovery = (epoch: number, seq: number, snapshot: Snapshot) =>
+  invoke<boolean>("save_recovery", { epoch, seq, snapshot });
