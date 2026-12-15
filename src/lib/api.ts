@@ -40,6 +40,8 @@ export const hideDock = () => invoke<void>("hide_dock");
 export const focusDock = () => invoke<void>("focus_dock");
 export const hotkeyError = () => invoke<string | null>("hotkey_error");
 export const glassBackground = () => invoke<string | null>("glass_background");
+export interface InstallHint { command: string | null; url: string | null }
+export const installHint = (agent: AgentKind) => invoke<InstallHint>("install_hint", { agent });
 
 export interface SendOptions {
   /** The text with its image markers, kept for the transcript (the agent gets `text`). */

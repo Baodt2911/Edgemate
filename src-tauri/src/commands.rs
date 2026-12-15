@@ -1232,6 +1232,11 @@ pub fn start_reaper(mgr: Arc<SessionManager>) {
     });
 }
 
+#[tauri::command]
+pub fn install_hint(agent: AgentKind) -> crate::agent::InstallHint {
+    crate::agent::install_hint(agent)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

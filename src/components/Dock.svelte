@@ -10,6 +10,7 @@
   import { applyEvent, canChangeFolder, chatFromStored, createChat, removeTurn, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
   import { createFrameBatcher } from "$lib/markdown";
   import * as api from "$lib/api";
+  import { installLine } from "$lib/install";
   import { createGlass, overlayAlpha } from "$lib/glass";
   import { whenSubscribed } from "$lib/ready";
   import Picker from "./Picker.svelte";
@@ -35,6 +36,7 @@
   let cfg = $state<api.AppConfig | null>(null);
   let bg = $state<string | null>(null);
   let toast = $state<string | null>(null);
+  let installInfo = $state<api.InstallHint | null>(null);
   let lightbox = $state<{ url: string; label: string } | null>(null);
   /** Catalogs by agent and folder ("codex|/w"): another project's commands, skills and models never apply. */
   let catalogs = $state<Record<string, api.Catalog>>({});
@@ -806,6 +808,17 @@
   async function copyHint(h: string) {
     try { await navigator.clipboard.writeText(h); showToast(t("copied", lang), 1200); } catch { showToast(t("copyFailed", lang), 2000); }
   }
+  $effect(() => {
+    if (chat.error?.code !== "not_found") {
+      installInfo = null;
+      return;
+    }
+    const forAgent = agent;
+    let stale = false;
+    installInfo = null;
+    api.installHint?.(forAgent)?.then((h) => { if (!stale) installInfo = h; }).catch(() => {});
+    return () => { stale = true; };
+  });
 </script>
 
 <div class="dock" class:away bind:this={dockEl} style={(bg ? `background-image:url(${bg});` : "") + `--ov:${overlayAlpha(cfg?.glass_opacity ?? 100).toFixed(3)}`}>
@@ -867,6 +880,10 @@
         {#if chat.error.hint}
           <div style="margin-top:6px">{t("runThis", lang)}</div>
           <button type="button" class="hintcmd" title={t("copy", lang)} onclick={() => copyHint(chat.error!.hint!)}><code>{chat.error.hint}</code></button>
+        {/if}
+        {#if chat.error.code === "not_found" && installInfo && installLine(installInfo, lang)}
+          <div style="margin-top:6px">{t(installInfo.command ? "installVia" : "installPage", lang)}</div>
+          <button type="button" class="hintcmd" title={t("copy", lang)} onclick={() => copyHint((installInfo!.command ?? installInfo!.url)!)}><code>{installInfo.command ?? installInfo.url}</code></button>
         {/if}
         {#if chat.error.code === "quota_exceeded"}
           <div class="erract"><SwitchAgent {lang} {agent} {quotas} {providers} catalogs={folderCatalogs} now={nowSec} running={chat.running} onswitch={useOtherAgent} /></div>

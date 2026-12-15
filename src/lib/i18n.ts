@@ -160,6 +160,8 @@ const MESSAGES = {
   notSignedIn: { vi: "{agent} chưa đăng nhập", en: "{agent} is not signed in" },
   loginManual: { vi: "Không mở được trình duyệt hay terminal. Chạy lệnh này để đăng nhập:", en: "Couldn't open a browser or terminal. Run this to sign in:" },
   loginFailed: { vi: "Đăng nhập chưa xong. Thử lại.", en: "Sign-in did not finish. Try again." },
+  installVia: { vi: "Cài bằng npm (cần Node.js):", en: "Install with npm (needs Node.js):" },
+  installPage: { vi: "Trang tải chính chủ:", en: "Official download page:" },
 } as const;
 
 /** Text for a notice code (unknown codes fall back to the restart notice). */

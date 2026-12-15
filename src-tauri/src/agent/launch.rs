@@ -1,7 +1,8 @@
 //! How an agent CLI is launched (shared by every backend).
 use super::acp::StartError;
 use crate::config::AgentKind;
-use std::path::PathBuf;
+use crate::platform::Os;
+use std::path::{Path, PathBuf};
 
 /// The CLI to start for an agent: program (looked up like a shell would), arguments, extra env.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,19 +26,155 @@ pub fn default_spec(kind: AgentKind) -> LaunchSpec {
     LaunchSpec { kind, program: program.into(), args: args.iter().map(|s| s.to_string()).collect(), envs: vec![] }
 }
 
+/// Candidate file names for a CLI on `os` (Windows checks `.exe`, `.cmd`, `.bat` in order).
+pub fn program_names(os: Os, name: &str) -> Vec<String> {
+    match os {
+        Os::Windows => {
+            let lower = name.to_ascii_lowercase();
+            if lower.ends_with(".exe") || lower.ends_with(".cmd") || lower.ends_with(".bat") {
+                vec![name.to_string()]
+            } else {
+                vec![format!("{name}.exe"), format!("{name}.cmd"), format!("{name}.bat")]
+            }
+        }
+        Os::Linux | Os::MacOs => vec![name.to_string()],
+    }
+}
+
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+/// First executable match across `dirs` (in order) and `names` (in order).
+pub fn find_in(dirs: &[PathBuf], names: &[String]) -> Option<PathBuf> {
+    for d in dirs {
+        for n in names {
+            let cand = d.join(n);
+            if is_executable(&cand) {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn parse_node_version(s: &str) -> Option<(u32, u32, u32)> {
+    let trimmed = s.strip_prefix('v').or_else(|| s.strip_prefix('V')).unwrap_or(s);
+    let mut parts = trimmed.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// Sort nvm version folder names numerically by `(major, minor, patch)` descending; unparsable names are dropped.
+pub fn sort_node_versions(names: &[String]) -> Vec<String> {
+    let mut parsed: Vec<((u32, u32, u32), String)> = names
+        .iter()
+        .filter_map(|n| parse_node_version(n).map(|v| (v, n.clone())))
+        .collect();
+    parsed.sort_by(|a, b| b.0.cmp(&a.0));
+    parsed.into_iter().map(|(_, n)| n).collect()
+}
+
+/// Extra directories searched after `PATH` for `name` on `os`.
+pub fn extra_dirs(
+    os: Os,
+    env: &dyn Fn(&str) -> Option<String>,
+    home: Option<PathBuf>,
+    name: &str,
+    list: &dyn Fn(&Path) -> Vec<String>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    match os {
+        Os::Linux => {
+            if let Some(h) = home {
+                dirs.extend([h.join(".local/bin"), h.join(".cargo/bin"), h.join(".npm-global/bin"), h.join("bin")]);
+            }
+            dirs.extend([PathBuf::from("/usr/local/bin"), PathBuf::from("/opt/homebrew/bin")]);
+        }
+        Os::Windows => {
+            if let Some(v) = env("APPDATA").filter(|s| !s.is_empty()) {
+                dirs.push(PathBuf::from(v).join("npm"));
+            }
+            if let Some(v) = env("USERPROFILE").filter(|s| !s.is_empty()) {
+                dirs.push(PathBuf::from(&v).join(".local").join("bin"));
+                dirs.push(PathBuf::from(v).join("scoop").join("shims"));
+            }
+            if let Some(v) = env("LOCALAPPDATA").filter(|s| !s.is_empty()) {
+                dirs.push(PathBuf::from(&v).join("Microsoft").join("WinGet").join("Links"));
+                let programs = PathBuf::from(v).join("Programs");
+                let needle = name.to_ascii_lowercase();
+                for sub in list(&programs) {
+                    let low = sub.to_ascii_lowercase();
+                    if (!needle.is_empty() && low.contains(&needle)) || low.contains("antigravity") {
+                        dirs.push(programs.join(sub).join("bin"));
+                    }
+                }
+            }
+        }
+        Os::MacOs => {
+            if let Some(h) = home {
+                dirs.extend([h.join(".local/bin"), h.join(".cargo/bin"), h.join(".npm-global/bin"), h.join("bin")]);
+                let nvm_root = h.join(".nvm/versions/node");
+                let mut versions = sort_node_versions(&list(&nvm_root));
+                if let Ok(raw) = std::fs::read_to_string(h.join(".nvm/alias/default")) {
+                    let alias = raw.trim();
+                    if !alias.is_empty() {
+                        let with_v = if alias.starts_with('v') { alias.to_string() } else { format!("v{alias}") };
+                        let prefix = format!("{with_v}.");
+                        if let Some(pos) = versions.iter().position(|v| v == alias || v == &with_v || v.starts_with(&prefix)) {
+                            let def = versions.remove(pos);
+                            versions.insert(0, def);
+                        }
+                    }
+                }
+                for v in versions {
+                    dirs.push(nvm_root.join(v).join("bin"));
+                }
+                dirs.extend([
+                    h.join(".local/share/fnm/aliases/default/bin"),
+                    h.join(".fnm/aliases/default/bin"),
+                    h.join("Library/Application Support/fnm/aliases/default/bin"),
+                    h.join(".volta/bin"),
+                    h.join(".bun/bin"),
+                    h.join(".local/share/pnpm"),
+                    h.join("Library/pnpm"),
+                ]);
+            }
+            dirs.extend([PathBuf::from("/usr/local/bin"), PathBuf::from("/opt/homebrew/bin")]);
+        }
+    }
+    dirs
+}
+
+fn list_dir_names(dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()
+}
+
 /// Look in PATH plus the usual per-user bin dirs (apps started from the desktop menu
 /// often get a PATH without ~/.local/bin).
 pub fn find_program(p: &str) -> Option<PathBuf> {
     let path = PathBuf::from(p);
     if path.components().count() > 1 {
-        return path.is_file().then_some(path);
+        return is_executable(&path).then_some(path);
     }
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
-    if let Some(h) = dirs::home_dir() {
-        dirs.extend([h.join(".local/bin"), h.join(".cargo/bin"), h.join(".npm-global/bin"), h.join("bin")]);
-    }
-    dirs.extend([PathBuf::from("/usr/local/bin"), PathBuf::from("/opt/homebrew/bin")]);
-    dirs.into_iter().map(|d| d.join(p)).find(|f| f.is_file())
+    let os = Os::current();
+    dirs.extend(extra_dirs(os, &|k| std::env::var(k).ok(), dirs::home_dir(), p, &list_dir_names));
+    find_in(&dirs, &program_names(os, p))
 }
 
 /// Program and arguments to launch. On Linux the agent is started through `setpriv --pdeathsig KILL`
@@ -111,5 +248,133 @@ mod tests {
     fn missing_program_is_not_found() {
         let spec = LaunchSpec { kind: AgentKind::Codex, program: "codex-does-not-exist".into(), args: vec![], envs: vec![] };
         assert_eq!(resolve(&spec).err(), Some(StartError::NotFound));
+    }
+
+    #[test]
+    fn windows_tries_exe_cmd_bat_in_order() {
+        use crate::platform::Os;
+        assert_eq!(program_names(Os::Windows, "claude"), vec!["claude.exe", "claude.cmd", "claude.bat"]);
+    }
+
+    #[test]
+    fn unix_tries_the_bare_name() {
+        use crate::platform::Os;
+        assert_eq!(program_names(Os::Linux, "claude"), vec!["claude"]);
+        assert_eq!(program_names(Os::MacOs, "claude"), vec!["claude"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_in_skips_non_executable_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let first = d.path().join("first");
+        let second = d.path().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let a = first.join("claude");
+        let b = second.join("claude");
+        std::fs::write(&a, "not exec").unwrap();
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&b, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(find_in(&[first, second], &["claude".to_string()]), Some(b));
+    }
+
+    #[test]
+    fn find_in_prefers_earlier_dir_when_both_executable() {
+        let d = tempfile::tempdir().unwrap();
+        let first = d.path().join("first");
+        let second = d.path().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let a = first.join("claude");
+        let b = second.join("claude");
+        std::fs::write(&a, "#!/bin/sh\n").unwrap();
+        std::fs::write(&b, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(find_in(&[first, second], &["claude".to_string()]), Some(a));
+    }
+
+    #[test]
+    fn windows_extra_dirs_follow_the_spec() {
+        use crate::platform::Os;
+        let env = |k: &str| match k {
+            "APPDATA" => Some("C:\\Users\\u\\AppData\\Roaming".to_string()),
+            "USERPROFILE" => Some("C:\\Users\\u".to_string()),
+            "LOCALAPPDATA" => Some("C:\\Users\\u\\AppData\\Local".to_string()),
+            _ => None,
+        };
+        let list = |p: &std::path::Path| {
+            if p.to_string_lossy().ends_with("Programs") {
+                vec!["Antigravity".to_string(), "Other".to_string()]
+            } else {
+                vec![]
+            }
+        };
+        let dirs = extra_dirs(Os::Windows, &env, None, "agy", &list);
+        let strs: Vec<String> = dirs.iter().map(|d| d.to_string_lossy().replace('\\', "/")).collect();
+        assert!(strs.iter().any(|s| s.ends_with("Roaming/npm")), "{strs:?}");
+        assert!(strs.iter().any(|s| s.ends_with("Users/u/.local/bin")), "{strs:?}");
+        assert!(strs.iter().any(|s| s.ends_with("Microsoft/WinGet/Links")), "{strs:?}");
+        assert!(strs.iter().any(|s| s.ends_with("scoop/shims")), "{strs:?}");
+        assert!(strs.iter().any(|s| s.ends_with("Programs/Antigravity/bin")), "{strs:?}");
+        assert!(!strs.iter().any(|s| s.contains("Programs/Other")), "{strs:?}");
+    }
+
+    #[test]
+    fn macos_extra_dirs_put_default_alias_first() {
+        use crate::platform::Os;
+        let d = tempfile::tempdir().unwrap();
+        let alias_dir = d.path().join(".nvm/alias");
+        std::fs::create_dir_all(&alias_dir).unwrap();
+        std::fs::write(alias_dir.join("default"), "v20.0.0\n").unwrap();
+        let list = |p: &std::path::Path| {
+            if p.ends_with(".nvm/versions/node") {
+                vec!["v22.12.0".into(), "v20.0.0".into(), "v18.19.0".into()]
+            } else {
+                vec![]
+            }
+        };
+        let dirs = extra_dirs(Os::MacOs, &|_| None, Some(d.path().to_path_buf()), "claude", &list);
+        let nvm_dirs: Vec<String> = dirs
+            .iter()
+            .filter_map(|p| p.to_str())
+            .filter(|s| s.contains(".nvm/versions/node/"))
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(nvm_dirs.len(), 3, "{nvm_dirs:?}");
+        assert!(nvm_dirs[0].ends_with("v20.0.0/bin"), "{nvm_dirs:?}");
+        assert!(nvm_dirs[1].ends_with("v22.12.0/bin"), "{nvm_dirs:?}");
+        assert!(nvm_dirs[2].ends_with("v18.19.0/bin"), "{nvm_dirs:?}");
+    }
+
+    #[test]
+    fn node_versions_sort_numerically_descending() {
+        let input: Vec<String> = ["v9.11.2", "v22.3.0", "v22.12.0", "v20.0.0", "not-a-ver"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(sort_node_versions(&input), vec!["v22.12.0", "v22.3.0", "v20.0.0", "v9.11.2"]);
+    }
+
+    #[test]
+    fn linux_extra_dirs_are_the_current_list() {
+        use crate::platform::Os;
+        let h = PathBuf::from("/home/tester");
+        let dirs = extra_dirs(Os::Linux, &|_| None, Some(h.clone()), "claude", &|_| vec![]);
+        assert_eq!(
+            dirs,
+            vec![
+                h.join(".local/bin"),
+                h.join(".cargo/bin"),
+                h.join(".npm-global/bin"),
+                h.join("bin"),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+            ]
+        );
     }
 }

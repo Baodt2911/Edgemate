@@ -91,8 +91,8 @@ impl Prompt {
     }
 }
 
-/// The fixed hint shown for an error code (never derived from CLI output).
-pub fn hint_for(agent: AgentKind, code: ErrorCode) -> Option<String> {
+/// The fixed hint shown for an error code on `os` (never derived from CLI output).
+pub fn hint_for_os(os: crate::platform::Os, agent: AgentKind, code: ErrorCode) -> Option<String> {
     let cli = match agent {
         AgentKind::Agy => "agy",
         AgentKind::Codex => "codex",
@@ -107,8 +107,31 @@ pub fn hint_for(agent: AgentKind, code: ErrorCode) -> Option<String> {
             }
             .into(),
         ),
-        ErrorCode::NotFound => Some(format!("which {cli}")),
+        ErrorCode::NotFound => Some(match os {
+            crate::platform::Os::Windows => format!("where {cli}"),
+            crate::platform::Os::Linux | crate::platform::Os::MacOs => format!("which {cli}"),
+        }),
         _ => None,
+    }
+}
+
+/// The fixed hint shown for an error code (never derived from CLI output).
+pub fn hint_for(agent: AgentKind, code: ErrorCode) -> Option<String> {
+    hint_for_os(crate::platform::Os::current(), agent, code)
+}
+
+/// Official install instruction for a missing CLI (fixed table, never from CLI output).
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct InstallHint {
+    pub command: Option<String>,
+    pub url: Option<String>,
+}
+
+pub fn install_hint(agent: AgentKind) -> InstallHint {
+    match agent {
+        AgentKind::Claude => InstallHint { command: Some("npm install -g @anthropic-ai/claude-code".into()), url: None },
+        AgentKind::Codex => InstallHint { command: Some("npm install -g @openai/codex".into()), url: None },
+        AgentKind::Agy => InstallHint { command: None, url: Some("https://antigravity.google/product/antigravity-cli".into()) },
     }
 }
 
@@ -136,5 +159,37 @@ mod tests {
         assert_eq!(hint_for(AgentKind::Agy, ErrorCode::AuthRequired).as_deref(), Some("agy login"));
         assert_eq!(hint_for(AgentKind::Codex, ErrorCode::AuthRequired).as_deref(), Some("codex login"));
         assert_eq!(hint_for(AgentKind::Claude, ErrorCode::AuthRequired).as_deref(), Some("claude auth login"));
+    }
+
+    #[test]
+    fn not_found_hint_is_where_on_windows() {
+        use crate::platform::Os;
+        assert_eq!(hint_for_os(Os::Windows, AgentKind::Claude, ErrorCode::NotFound).as_deref(), Some("where claude"));
+        assert_eq!(hint_for_os(Os::Windows, AgentKind::Codex, ErrorCode::NotFound).as_deref(), Some("where codex"));
+        assert_eq!(hint_for_os(Os::Windows, AgentKind::Agy, ErrorCode::NotFound).as_deref(), Some("where agy"));
+    }
+
+    #[test]
+    fn not_found_hint_is_which_elsewhere() {
+        use crate::platform::Os;
+        assert_eq!(hint_for_os(Os::Linux, AgentKind::Claude, ErrorCode::NotFound).as_deref(), Some("which claude"));
+        assert_eq!(hint_for_os(Os::MacOs, AgentKind::Claude, ErrorCode::NotFound).as_deref(), Some("which claude"));
+    }
+
+    #[test]
+    fn install_commands_are_the_fixed_table() {
+        let claude = install_hint(AgentKind::Claude);
+        assert_eq!(claude.command.as_deref(), Some("npm install -g @anthropic-ai/claude-code"));
+        assert_eq!(claude.url, None);
+
+        let codex = install_hint(AgentKind::Codex);
+        assert_eq!(codex.command.as_deref(), Some("npm install -g @openai/codex"));
+        assert_eq!(codex.url, None);
+
+        let agy = install_hint(AgentKind::Agy);
+        assert_eq!(agy.command, None);
+        let url = agy.url.expect("agy has an official url");
+        assert!(url.starts_with("https://"), "{url}");
+        assert!(!url.chars().any(char::is_whitespace), "{url}");
     }
 }
