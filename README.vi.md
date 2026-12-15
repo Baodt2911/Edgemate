@@ -20,7 +20,7 @@ Cài đặt và đăng nhập ít nhất một trong các CLI chính chủ trư�
 
 Mỗi bản phát hành gồm sáu gói cài chưa ký và tệp kiểm tra `SHA256SUMS.txt`.
 
-> **Nền tảng thử nghiệm:** Windows và macOS được kiểm tự động trên CI và tạm gắn nhãn **thử nghiệm** cho tới khi có người thử trên máy thật. Xem [docs/hardware-test-checklist.md](docs/hardware-test-checklist.md) nếu bạn muốn hỗ trợ kiểm thử.
+> **Nền tảng thử nghiệm:** Windows và macOS được kiểm tự động trên CI và tạm gắn nhãn **thử nghiệm** cho tới khi có người thử trên máy thật. Xem [docs/testing/hardware-checklist.md](docs/testing/hardware-checklist.md) nếu bạn muốn hỗ trợ kiểm thử.
 
 ### Kiểm tra mã băm (checksum)
 
@@ -105,7 +105,7 @@ npm ci
 npm run tauri build
 ```
 
-Trên Linux, chạy các nhóm kiểm tra của đợt 4 và 5 bằng `npm run test:plans`. Dùng `npm run test:plans -- ui` để kiểm tra riêng giao diện và khôi phục WebKitGTK. Xem [hướng dẫn kiểm thử](docs/test-plans.vi.md) để biết các gói cần cài và phần cần thử trên máy thật.
+Trên Linux, chạy các nhóm kiểm tra của đợt 4 và 5 bằng `npm run test:plans`. Dùng `npm run test:plans -- ui` để kiểm tra riêng giao diện và khôi phục WebKitGTK. Xem [hướng dẫn kiểm thử](docs/testing/linux-test-runner.vi.md) để biết các gói cần cài và phần cần thử trên máy thật.
 
 ## Giấy phép
 

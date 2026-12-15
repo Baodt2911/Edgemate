@@ -70,7 +70,7 @@ def check_ci() -> None:
         for step in job.get("steps", []):
             if "webkit" in str(step.get("run", "")).lower() or "EDGE_CASE" in str(step.get("run", "")):
                 assert "ubuntu" in str(step.get("if", "")), f"WebKitGTK step must be Linux only: {step.get('name')}"
-    qa = (ROOT / "docs/hardware-test-checklist.md").read_text(encoding="utf-8")
+    qa = (ROOT / "docs/testing/hardware-checklist.md").read_text(encoding="utf-8")
     for runtime in ["WebKitGTK", "WebView2", "WKWebView"]:
         assert any(runtime in line and "NOT RUN" in line for line in qa.splitlines()), f"checklist lacks NOT RUN row for {runtime}"
     assert "SIMULATED PASS" in qa

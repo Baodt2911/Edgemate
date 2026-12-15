@@ -20,7 +20,7 @@ Install and sign in to at least one of the official agent CLIs before using Edge
 
 Each release provides six unsigned packages and a `SHA256SUMS.txt` checksum file.
 
-> **Experimental platforms:** Windows and macOS support is verified in CI and currently marked **experimental** until tested on real hardware. See [docs/hardware-test-checklist.md](docs/hardware-test-checklist.md) to help test.
+> **Experimental platforms:** Windows and macOS support is verified in CI and currently marked **experimental** until tested on real hardware. See [docs/testing/hardware-checklist.md](docs/testing/hardware-checklist.md) to help test.
 
 ### Verify checksums
 
@@ -105,7 +105,7 @@ npm ci
 npm run tauri build
 ```
 
-On Linux, run `npm run test:plans` for phases 4 and 5 or `npm run test:plans -- ui` for the dock and WebKitGTK recovery checks. These use simulated agents. See the [test guide in Vietnamese](docs/test-plans.vi.md) for prerequisites and [hardware checks](docs/hardware-test-checklist.md) for native desktop behavior.
+On Linux, run `npm run test:plans` for phases 4 and 5 or `npm run test:plans -- ui` for the dock and WebKitGTK recovery checks. These use simulated agents. See the [test guide in Vietnamese](docs/testing/linux-test-runner.vi.md) for prerequisites and [hardware checks](docs/testing/hardware-checklist.md) for native desktop behavior.
 
 ## License
 

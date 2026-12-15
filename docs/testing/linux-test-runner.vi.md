@@ -12,7 +12,7 @@ Từ thư mục gốc trên Linux, chạy `npm run test:plans` trước khi bàn
 
 ## Chuẩn bị và đọc kết quả
 
-Cài phụ thuộc [build Linux](../README.vi.md), chạy `npm ci` khi mới lấy mã nguồn. Ngoài ra cần Bash, util-linux, procps, Xvfb, xauth, dbus-run-session và Python hệ thống có PyGObject với Gtk 3, WebKit2 4.1. Trên Ubuntu, các gói tương ứng gồm `xvfb xauth dbus-daemon python3-gi python3-xlib gir1.2-atspi-2.0 at-spi2-core gir1.2-gtk-3.0 gir1.2-webkit2-4.1`. Đợt 5 cần thêm PyYAML và `actionlint` trong PATH.
+Cài phụ thuộc [build Linux](../../README.vi.md), chạy `npm ci` khi mới lấy mã nguồn. Ngoài ra cần Bash, util-linux, procps, Xvfb, xauth, dbus-run-session và Python hệ thống có PyGObject với Gtk 3, WebKit2 4.1. Trên Ubuntu, các gói tương ứng gồm `xvfb xauth dbus-daemon python3-gi python3-xlib gir1.2-atspi-2.0 at-spi2-core gir1.2-gtk-3.0 gir1.2-webkit2-4.1`. Đợt 5 cần thêm PyYAML và `actionlint` trong PATH.
 
 Script in thư mục log ở dòng `Logs`. Mở `summary.txt` để xem các bước đã qua. Nếu một bước lỗi, script dừng với mã khác 0, in cuối log và giữ toàn bộ log của bước đó trong cùng thư mục. Chỉ coi lượt chạy hoàn thành khi có dòng `Local checks passed`. Nếu hiện `Waiting for machine capacity`, script đang chờ đủ 6 GiB RAM khả dụng, tải thấp hơn số lõi và không có Jest/Vitest khác chạy.
 
@@ -22,7 +22,7 @@ Các bài test dùng CLI giả. Không đăng nhập, gửi prompt thật, sửa
 
 - Thiếu thiết bị, phiên bản runtime, phím tắt thật hoặc kết quả thật thì ghi **NOT RUN**.
 - Bài chạy trên Xvfb, IPC giả hoặc CI chỉ được ghi **SIMULATED PASS** và ghi rõ runtime là WebKitGTK. Không dùng làm kết quả cho WebView2 hay WKWebView.
-- Ba dòng Linux X11 (WebKitGTK), Windows (WebView2), macOS (WKWebView) trong [checklist](hardware-test-checklist.md) mặc định NOT RUN. Ghi kết quả từng lượt vào bản sao, không sửa mẫu.
+- Ba dòng Linux X11 (WebKitGTK), Windows (WebView2), macOS (WKWebView) trong [checklist](hardware-checklist.md) mặc định NOT RUN. Ghi kết quả từng lượt vào bản sao, không sửa mẫu.
 - `npm run test:workflows` kiểm tra workflow CI (worker giới hạn, bước WebKit chỉ chạy trên Linux) và các dòng NOT RUN trong checklist.
 
 ## Kiểm tra nền ô nhập khi cuộn
@@ -51,7 +51,7 @@ Chạy riêng `npm run test:resize` sau khi build bằng `cargo build --manifest
 
 ### Đợt 5
 
-Theo [checklist Windows và macOS](hardware-test-checklist.md) để kiểm tra phím tắt, focus, vùng màn hình, độ mờ, clipboard, terminal, thoát ứng dụng và trình cài đặt. Cần kết quả CI trên cả ba hệ điều hành. Trước khi phát hành, chạy thử workflow Release thủ công để kiểm tra sáu gói. Kiểm tra checksum ở bản nháp khi được phép tạo tag.
+Theo [checklist Windows và macOS](hardware-checklist.md) để kiểm tra phím tắt, focus, vùng màn hình, độ mờ, clipboard, terminal, thoát ứng dụng và trình cài đặt. Cần kết quả CI trên cả ba hệ điều hành. Trước khi phát hành, chạy thử workflow Release thủ công để kiểm tra sáu gói. Kiểm tra checksum ở bản nháp khi được phép tạo tag.
 
 ## Kiểm tra focus sau câu trả lời trên Linux
 

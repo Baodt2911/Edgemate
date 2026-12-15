@@ -77,9 +77,45 @@ fn readme_states_the_agent_switch_privacy_rule() {
 
 #[test]
 fn checklist_covers_the_spec_acceptance_list() {
-    let cl = repo_file("docs/hardware-test-checklist.md");
+    let cl = repo_file("docs/testing/hardware-checklist.md");
     for needle in ["Task Manager", "kill -9", "Cmd+Q", "agy", "Acrylic", "Open Anyway", "SmartScreen", "Space"] {
         assert!(cl.contains(needle), "hardware checklist missing {needle}");
     }
     assert!(cl.contains("Explorer") || cl.contains("explorer.exe"), "hardware checklist missing Explorer");
+}
+
+fn files_under(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        out.push(path.clone());
+        if path.is_dir() {
+            files_under(&path, out);
+        }
+    }
+}
+
+#[test]
+fn docs_follow_the_documented_structure() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    // Plans and specs of the superpowers workflow are local only: they live in `.superpowers/`.
+    assert!(!root.join("docs/superpowers").exists(), "plans and specs belong in .superpowers/, not in docs/");
+    let ignore = repo_file(".gitignore");
+    assert!(ignore.lines().any(|l| l.trim() == ".superpowers/"), ".gitignore must keep .superpowers/ out of git");
+    // docs/README.md defines the structure.
+    let index = repo_file("docs/README.md");
+    for part in ["docs/testing/", "docs/design/", ".superpowers/plans/", ".superpowers/specs/", "kebab-case", ".vi.md"] {
+        assert!(index.contains(part), "docs/README.md must define {part}");
+    }
+    // Names: lower-case kebab-case, an optional `.vi` language mark, nothing else.
+    let mut all = Vec::new();
+    files_under(&root.join("docs"), &mut all);
+    for path in all {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if name == "README.md" {
+            continue;
+        }
+        let stem = if path.is_dir() { name.clone() } else { name.split('.').next().unwrap().to_string() };
+        let ok = !stem.is_empty() && stem.split('-').all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+        assert!(ok, "docs name must be kebab-case: {}", path.display());
+    }
 }
