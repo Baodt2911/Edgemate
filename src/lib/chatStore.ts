@@ -5,15 +5,25 @@ export type ErrorCode = "not_found" | "auth_required" | "start_timeout" | "start
 
 export type AgentEvent =
   | { type: "text_delta"; conv_id: string; text: string }
+  | { type: "thinking"; conv_id: string }
   | { type: "tool"; conv_id: string; kind: ToolKind; title: string; call_id?: string }
+  | { type: "tool_done"; conv_id: string; call_id: string; output: string; exit_code: number | null; ok: boolean }
   | { type: "turn_end"; conv_id: string; stop_reason: string }
   | { type: "error"; conv_id: string; code: ErrorCode; hint?: string | null }
   | { type: "notice"; conv_id: string; code: string };
 
+/** A tool call of an answer; `output`, `exitCode` and `ok` arrive when it ends (`cut`: the output is only its end). */
+export interface ToolCall { id?: string; kind: ToolKind; title: string; output?: string; cut?: boolean; exitCode?: number | null; ok?: boolean | null }
+
 export interface Msg {
   role: "user" | "assistant" | "notice";
   text: string;
-  tools: { kind: ToolKind; title: string }[];
+  tools: ToolCall[];
+  /** When the turn started (a live answer) and how long it ran (once it ended or when saved). */
+  startedAt?: number;
+  elapsedMs?: number;
+  /** The model is reasoning and has shown nothing yet. */
+  thinking?: boolean;
   /** Image URLs of a user message, in [Image #n] order. */
   images?: string[];
   /** Saved image files of a reopened message (their URLs are loaded when shown). */
@@ -47,12 +57,12 @@ export function canStartNewChat(s: ChatState): boolean {
 }
 
 /** Add the user's message and an empty assistant message (by `by`) that events will fill. */
-export function userMessage(s: ChatState, text: string, images: string[] = [], by: { agent: AgentKind; model: string | null } | null = null): ChatState {
+export function userMessage(s: ChatState, text: string, images: string[] = [], by: { agent: AgentKind; model: string | null } | null = null, now = Date.now()): ChatState {
   return {
     ...s,
     running: true,
     error: undefined,
-    messages: [...s.messages, { role: "user", text, tools: [], images }, { role: "assistant", text: "", tools: [], agent: by?.agent ?? null, model: by?.model ?? null }],
+    messages: [...s.messages, { role: "user", text, tools: [], images }, { role: "assistant", text: "", tools: [], agent: by?.agent ?? null, model: by?.model ?? null, startedAt: now }],
   };
 }
 
@@ -64,7 +74,8 @@ export function chatFromStored(c: Conversation): ChatState {
     messages: c.messages.map((m) => ({
       role: m.role,
       text: m.text,
-      tools: m.tools.map((t) => ({ kind: t.kind, title: "" })),
+      tools: m.tools.map((t) => ({ kind: t.kind, title: t.title, output: t.output, cut: t.cut, exitCode: t.exit_code, ok: t.ok })),
+      elapsedMs: m.elapsed_ms ?? undefined,
       images: [],
       imagePaths: m.images,
       agent: m.agent,
@@ -101,17 +112,34 @@ function patchLast(s: ChatState, f: (m: Msg) => Msg): Msg[] {
   return msgs;
 }
 
-export function applyEvent(s: ChatState, ev: AgentEvent): ChatState {
+/** The answer ended now: its duration and no more thinking. */
+function ended(m: Msg, now: number): Msg {
+  return { ...m, thinking: false, elapsedMs: m.startedAt === undefined ? m.elapsedMs : Math.max(0, now - m.startedAt) };
+}
+
+export function applyEvent(s: ChatState, ev: AgentEvent, now = Date.now()): ChatState {
   if (ev.conv_id !== s.convId) return s;
   switch (ev.type) {
     case "text_delta":
-      return { ...s, messages: patchLast(s, (m) => ({ ...m, text: m.text + ev.text })) };
+      return { ...s, messages: patchLast(s, (m) => ({ ...m, text: m.text + ev.text, thinking: false })) };
+    case "thinking":
+      return { ...s, messages: patchLast(s, (m) => ({ ...m, thinking: true })) };
     case "tool":
-      return { ...s, messages: patchLast(s, (m) => ({ ...m, tools: [...m.tools, { kind: ev.kind, title: ev.title }] })) };
+      return {
+        ...s,
+        messages: patchLast(s, (m) => {
+          const at = ev.call_id ? m.tools.findIndex((t) => t.id === ev.call_id) : -1;
+          // The same call again is a relabel (a file change learns all its paths when it ends).
+          const tools = at >= 0 ? m.tools.map((t, i) => (i === at ? { ...t, kind: ev.kind, title: ev.title } : t)) : [...m.tools, { id: ev.call_id, kind: ev.kind, title: ev.title }];
+          return { ...m, tools, thinking: false };
+        }),
+      };
+    case "tool_done":
+      return { ...s, messages: patchLast(s, (m) => ({ ...m, tools: m.tools.map((t) => (t.id === ev.call_id ? { ...t, output: ev.output, exitCode: ev.exit_code, ok: ev.ok } : t)) })) };
     case "turn_end":
-      return { ...s, running: false };
+      return { ...s, running: false, messages: patchLast(s, (m) => ended(m, now)) };
     case "error":
-      return { ...s, running: false, error: { code: ev.code, hint: ev.hint } };
+      return { ...s, running: false, messages: patchLast(s, (m) => ended(m, now)), error: { code: ev.code, hint: ev.hint } };
     case "notice": {
       // Insert just before the in-progress assistant message of this turn.
       const msgs = s.messages.slice();

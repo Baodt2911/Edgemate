@@ -87,7 +87,7 @@ test("a stored conversation becomes the chat state", () => {
     choice: { agent: "claude", model: "opus", effort: null },
     messages: [
       { seq: 1, role: "user", text: "look", agent: null, model: null, status: "done", images: ["/d/a.png"], tools: [] },
-      { seq: 2, role: "assistant", text: "partial", agent: "codex", model: "gpt", status: "interrupted", images: [], tools: [{ kind: "command" }] },
+      { seq: 2, role: "assistant", text: "partial", agent: "codex", model: "gpt", status: "interrupted", images: [], tools: [{ kind: "command", title: "make", output: "", cut: false, exit_code: null, ok: null }] },
       { seq: 3, role: "notice", text: "switched:claude", agent: "claude", model: null, status: "done", images: [], tools: [] },
     ],
   });
@@ -95,7 +95,7 @@ test("a stored conversation becomes the chat state", () => {
   expect(s.running).toBe(false);
   expect(s.messages[0]).toMatchObject({ role: "user", text: "look", imagePaths: ["/d/a.png"], images: [] });
   expect(s.messages[1]).toMatchObject({ role: "assistant", text: "partial", agent: "codex", model: "gpt", status: "interrupted" });
-  expect(s.messages[1].tools).toEqual([{ kind: "command", title: "" }]);
+  expect(s.messages[1].tools).toMatchObject([{ kind: "command", title: "make" }]);
   expect(s.messages[2]).toMatchObject({ role: "notice", text: "switched:claude" });
 });
 
@@ -123,5 +123,72 @@ describe("collapseSwitchNotices", () => {
     const list: Msg[] = [user(), ai("codex"), { role: "notice", text: "context_moved", tools: [] }, sw("claude"), sw("agy")];
     const out = collapseSwitchNotices(list);
     expect(out.map((x) => x.i)).toEqual([0, 1, 2, 4]);
+  });
+});
+
+describe("how long a turn ran", () => {
+  const end = { type: "turn_end", conv_id: "c1", stop_reason: "end_turn" } as const;
+  it("starts counting when the question is sent and stops at the turn's end", () => {
+    let s = userMessage(createChat("c1"), "hi", [], null, 1000);
+    expect(s.messages.at(-1)?.startedAt).toBe(1000);
+    expect(s.messages.at(-1)?.elapsedMs).toBeUndefined();
+    s = applyEvent(s, end, 8500);
+    expect(s.messages.at(-1)?.elapsedMs).toBe(7500);
+  });
+  it("also stops at an error", () => {
+    let s = userMessage(createChat("c1"), "hi", [], null, 1000);
+    s = applyEvent(s, { type: "error", conv_id: "c1", code: "crashed" }, 3000);
+    expect(s.messages.at(-1)?.elapsedMs).toBe(2000);
+  });
+  it("is read from a saved answer", () => {
+    const c = chatFromStored({ id: "c1", folder: "/w", running: false, choice: { agent: "codex", model: null, effort: null }, messages: [
+      { seq: 1, role: "assistant", text: "x", agent: "codex", model: null, status: "done", images: [], tools: [], elapsed_ms: 4200 },
+      { seq: 2, role: "assistant", text: "y", agent: "codex", model: null, status: "done", images: [], tools: [] },
+    ] });
+    expect(c.messages.map((m) => m.elapsedMs)).toEqual([4200, undefined]);
+  });
+});
+
+describe("tool details", () => {
+  const tool = (id: string, title: string, kind: "command" | "file_edit" | "other" = "command") => ({ type: "tool", conv_id: "c1", call_id: id, kind, title }) as const;
+  it("keeps the title and takes the result by call id", () => {
+    let s = userMessage(createChat("c1"), "hi");
+    s = applyEvent(s, tool("a", "ls -la"));
+    s = applyEvent(s, tool("b", "pwd"));
+    s = applyEvent(s, { type: "tool_done", conv_id: "c1", call_id: "a", output: "x\ny", exit_code: 0, ok: true });
+    const t = s.messages.at(-1)!.tools;
+    expect(t.map((x) => [x.title, x.output, x.exitCode, x.ok])).toEqual([["ls -la", "x\ny", 0, true], ["pwd", undefined, undefined, undefined]]);
+  });
+  it("updates a relabelled call instead of adding another", () => {
+    let s = userMessage(createChat("c1"), "hi");
+    s = applyEvent(s, tool("f", "/a", "file_edit"));
+    s = applyEvent(s, tool("f", "/a\n/b", "file_edit"));
+    expect(s.messages.at(-1)!.tools).toHaveLength(1);
+    expect(s.messages.at(-1)!.tools[0].title).toBe("/a\n/b");
+  });
+  it("is read from a saved answer", () => {
+    const c = chatFromStored({ id: "c1", folder: "/w", running: false, choice: { agent: "codex", model: null, effort: null }, messages: [
+      { seq: 1, role: "assistant", text: "x", agent: "codex", model: null, status: "done", images: [], tools: [{ kind: "command", title: "ls", output: "a", cut: true, exit_code: 2, ok: false }] },
+    ] });
+    expect(c.messages[0].tools[0]).toMatchObject({ kind: "command", title: "ls", output: "a", cut: true, exitCode: 2, ok: false });
+  });
+});
+
+describe("thinking", () => {
+  it("shows from the first thinking event until text or a tool arrives", () => {
+    let s = userMessage(createChat("c1"), "hi");
+    s = applyEvent(s, { type: "thinking", conv_id: "c1" });
+    expect(s.messages.at(-1)?.thinking).toBe(true);
+    s = applyEvent(s, d("ok"));
+    expect(s.messages.at(-1)?.thinking).toBe(false);
+    s = applyEvent(s, { type: "thinking", conv_id: "c1" });
+    s = applyEvent(s, { type: "tool", conv_id: "c1", call_id: "a", kind: "command", title: "ls" });
+    expect(s.messages.at(-1)?.thinking).toBe(false);
+  });
+  it("ends with the turn", () => {
+    let s = userMessage(createChat("c1"), "hi");
+    s = applyEvent(s, { type: "thinking", conv_id: "c1" });
+    s = applyEvent(s, { type: "turn_end", conv_id: "c1", stop_reason: "end_turn" });
+    expect(s.messages.at(-1)?.thinking).toBe(false);
   });
 });

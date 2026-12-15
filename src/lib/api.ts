@@ -114,7 +114,9 @@ export interface StoredMessage {
   model: string | null;
   status: MsgStatus;
   images: string[];
-  tools: { kind: import("./activity").ToolKind }[];
+  tools: { kind: import("./activity").ToolKind; title: string; output: string; cut: boolean; exit_code: number | null; ok: boolean | null }[];
+  /** How long the answer ran (absent while it runs or when saved before this was kept). */
+  elapsed_ms?: number | null;
 }
 /** `turn`: the turn writing into it now (Stop quotes it). `unsaved`: some of it is not written to the history file yet (shown from memory). */
 export interface Conversation { id: string; folder: string; running: boolean; turn?: number | null; unsaved?: boolean; choice: ConvChoice; messages: StoredMessage[] }
