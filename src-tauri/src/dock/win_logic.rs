@@ -12,6 +12,7 @@ const WM_ACTIVATE: u32 = 0x0006;
 const WM_ENDSESSION: u32 = 0x0016;
 const WM_WINDOWPOSCHANGED: u32 = 0x0047;
 const WM_STYLECHANGING: u32 = 0x007C;
+const WM_NCCALCSIZE: u32 = 0x0083;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
 const WM_DPICHANGED: u32 = 0x02E0;
 
@@ -98,6 +99,8 @@ pub enum Action {
     FullScreen(bool),
     FixExStyle,
     FixStyle,
+    /// The client area is the whole window rect: no frame, caption or invisible resize border.
+    NoFrame,
     RemoveSync,
     RemoveAndUnsubclass,
 }
@@ -117,6 +120,7 @@ pub fn decide(msg: u32, wparam: usize, lparam: isize, taskbar_created: u32) -> A
         WM_DISPLAYCHANGE | WM_DPICHANGED => Action::Recompute,
         WM_STYLECHANGING if wparam == GWL_EXSTYLE_WPARAM => Action::FixExStyle,
         WM_STYLECHANGING if wparam == GWL_STYLE_WPARAM => Action::FixStyle,
+        WM_NCCALCSIZE if wparam != 0 => Action::NoFrame,
         WM_ENDSESSION if wparam != 0 => Action::RemoveSync,
         WM_DESTROY => Action::RemoveAndUnsubclass,
         _ => Action::Ignore,
@@ -262,6 +266,8 @@ mod tests {
         assert_eq!(decide(0x007C, (-20isize) as usize, 0, tc), Action::FixExStyle);
         assert_eq!(decide(0x007C, (-16isize) as usize, 0, tc), Action::FixStyle);
         assert_eq!(decide(0x007C, (-21isize) as usize, 0, tc), Action::Ignore);
+        assert_eq!(decide(0x0083, 1, 0, tc), Action::NoFrame);
+        assert_eq!(decide(0x0083, 0, 0, tc), Action::Ignore);
         assert_eq!(decide(0x0016, 1, 0, tc), Action::RemoveSync);
         assert_eq!(decide(0x0016, 0, 0, tc), Action::Ignore);
         assert_eq!(decide(0x0002, 0, 0, tc), Action::RemoveAndUnsubclass);

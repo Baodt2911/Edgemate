@@ -28,7 +28,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetWindowLongPtrW, RegisterWindowMessageW, SetWindowLongPtrW, SetWindowPos,
-    GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, HWND_TOPMOST, STYLESTRUCT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, HWND_TOPMOST, STYLESTRUCT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
 };
 
 /// Blur-behind for Windows 10 1809 up to Windows 11 21H2, through the undocumented
@@ -59,6 +59,43 @@ fn enable_blur_behind(hwnd: HWND) -> bool {
         let mut policy = AccentPolicy { accent_state: ACCENT_ENABLE_BLURBEHIND, accent_flags: 2, gradient_color: 0, animation_id: 0 };
         let mut data = CompositionAttribData { attrib: WCA_ACCENT_POLICY, data: &mut policy, size: std::mem::size_of::<AccentPolicy>() };
         set(hwnd, &mut data) != 0
+    }
+}
+
+/// Tao sizes the window by its client area and adds the frame it believes the window has, but the
+/// client area is the whole window rect here (`Action::NoFrame`), so that frame would be 16 px of
+/// extra width and 8 of height and would push the dock past the edge it reserved. The dock's rect
+/// is its outer rect: place it as such.
+fn put(win: &WebviewWindow, r: Rect) {
+    let Some(hwnd) = hwnd_of(win) else {
+        let _ = win.set_size(PhysicalSize::new(r.w, r.h));
+        let _ = win.set_position(PhysicalPosition::new(r.x, r.y));
+        return;
+    };
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, r.x, r.y, r.w as i32, r.h as i32, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+fn put_pos(win: &WebviewWindow, x: i32, y: i32) {
+    match hwnd_of(win) {
+        Some(hwnd) => unsafe {
+            let _ = SetWindowPos(hwnd, None, x, y, 0, 0, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE);
+        },
+        None => {
+            let _ = win.set_position(PhysicalPosition::new(x, y));
+        }
+    }
+}
+
+fn put_size(win: &WebviewWindow, w: u32, h: u32) {
+    match hwnd_of(win) {
+        Some(hwnd) => unsafe {
+            let _ = SetWindowPos(hwnd, None, 0, 0, w as i32, h as i32, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+        },
+        None => {
+            let _ = win.set_size(PhysicalSize::new(w, h));
+        }
     }
 }
 
@@ -222,8 +259,7 @@ fn recompute_from_subclass(hwnd: HWND) {
     let w = physical_width(width_logical, scale, monitor.w);
     let rect = apply_appbar_position(hwnd, monitor, w).unwrap_or_else(|| work_area_dock_rect(work, monitor, w));
     if let Some(win) = app.get_webview_window(crate::shell::DOCK) {
-        let _ = win.set_size(PhysicalSize::new(rect.w, rect.h));
-        let _ = win.set_position(PhysicalPosition::new(rect.x, rect.y));
+        put(&win, rect);
     }
     *LIVE.lock().unwrap() = Some(rect);
     if let Some(p) = CURRENT.lock().unwrap().as_mut() {
@@ -255,6 +291,7 @@ unsafe extern "system" fn subclass_proc(
                 s.styleNew = fix_style(s.styleNew);
             }
         }
+        Action::NoFrame => return LRESULT(0),
         Action::Recompute => {
             recompute_from_subclass(hwnd);
         }
@@ -354,8 +391,7 @@ impl DockPlatform for WindowsDock {
             (work_area_dock_rect(work, monitor, w), false)
         };
 
-        let _ = win.set_size(PhysicalSize::new(rect.w, rect.h));
-        let _ = win.set_position(PhysicalPosition::new(rect.x, rect.y));
+        put(win, rect);
         *LIVE.lock().unwrap() = Some(rect);
         let screen = (monitor.x.max(0) as u32 + monitor.w, monitor.y.max(0) as u32 + monitor.h);
         *CURRENT.lock().unwrap() = Some(Placement { rect, monitor, screen, reserved });
@@ -389,10 +425,10 @@ impl DockPlatform for WindowsDock {
             for step in steps {
                 match step {
                     Step::Move { x, y } => {
-                        let _ = win.set_position(PhysicalPosition::new(x, y));
+                        put_pos(win, x, y);
                     }
                     Step::Resize { w, h } => {
-                        let _ = win.set_size(PhysicalSize::new(w, h));
+                        put_size(win, w, h);
                     }
                 }
             }
@@ -408,8 +444,7 @@ impl DockPlatform for WindowsDock {
             new
         };
         if final_rect != new {
-            let _ = win.set_size(PhysicalSize::new(final_rect.w, final_rect.h));
-            let _ = win.set_position(PhysicalPosition::new(final_rect.x, final_rect.y));
+            put(win, final_rect);
             *LIVE.lock().unwrap() = Some(final_rect);
         }
         if let Some(p) = CURRENT.lock().unwrap().as_mut() {
