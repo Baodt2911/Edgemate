@@ -7,6 +7,7 @@ Từ thư mục gốc trên Linux, chạy `npm run test:plans` trước khi bàn
 | `npm run test:plans -- ui` | Test giao diện, kiểm tra kiểu, build frontend, chạy dock trên WebKitGTK và kiểm tra khôi phục renderer |
 | `npm run test:plans -- 4` | Nhóm UI, cấu hình, context, quota, lịch sử, provider, phím tắt, thay đổi chiều rộng, CLI giả |
 | `npm run test:plans -- 5` | Nhóm UI, tìm và quản lý tiến trình CLI, guard, logic nền tảng, cấu hình Tauri, workflow, phiên bản, tài liệu |
+| `npm run test:plans -- stress` | Build frontend, `test:counts`, rồi 100 lần đổi agent/model, 100 lần mở đóng popup, 50 lần preview ảnh, 100 chu kỳ ẩn/hiện trên WebKitGTK với IPC giả. Ghi RSS, tối đa 900 giây |
 | `npm run test:plans` | Hợp hai nhóm 4 và 5, mỗi bước chung chỉ chạy một lần |
 
 ## Chuẩn bị và đọc kết quả

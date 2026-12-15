@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-all}
-if [[ $# -gt 1 || ! $mode =~ ^(all|4|5|ui)$ ]]; then
-  echo 'Usage: npm run test:plans -- [4|5|ui|all]' >&2
+if [[ $# -gt 1 || ! $mode =~ ^(all|4|5|ui|stress)$ ]]; then
+  echo 'Usage: npm run test:plans -- [4|5|ui|stress|all]' >&2
   exit 2
 fi
 [[ $(uname -s) == Linux ]] || { echo "Use the Linux runner or the native CI matrix." >&2; exit 2; }
@@ -47,6 +47,15 @@ step() {
     exit 1
   fi
 }
+
+if [[ $mode == stress ]]; then
+  step frontend-build npm run build
+  step counts npm run test:counts
+  step stress npm run test:stress
+  grep -E '^STRESS|^MEM (startup|end)' "$report/stress.log" | tee -a "$report/summary.txt"
+  echo "Stress cycles ran against mock IPC. Real windows, hotkeys and GPU are excluded." | tee -a "$report/summary.txt"
+  exit 0
+fi
 
 cargo_args=(--locked --manifest-path src-tauri/Cargo.toml)
 if [[ $mode != ui ]]; then

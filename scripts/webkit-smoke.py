@@ -4,6 +4,7 @@ import os
 import json
 import statistics
 import threading
+import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -61,6 +62,12 @@ def main():
     if os.getenv("EDGE_LONG") or os.getenv("EDGE_CASE") == "actions":
         png = base64.b64encode((root / "src-tauri/icons/128x128.png").read_bytes()).decode("ascii")
         script = f"window.previewImage = 'data:image/png;base64,{png}';\n" + ((root / "scripts/webkit-long.js").read_text() if os.getenv("EDGE_LONG") else "") + "\n" + script
+    if os.getenv("EDGE_STRESS"):
+        source = (root / "scripts/webkit-stress.js").read_text(encoding="utf-8")
+        for prefix in ("export function ", "export async function "):
+            source = source.replace(prefix, prefix.removeprefix("export "))
+        png = base64.b64encode((root / "src-tauri/icons/128x128.png").read_bytes()).decode("ascii")
+        script = f"window.previewImage = 'data:image/png;base64,{png}';\n" + source + "\n" + script
     os.chdir(root / "build")
     manager = WebKit2.UserContentManager()
     manager.add_script(WebKit2.UserScript.new(
@@ -106,6 +113,10 @@ def main():
             print("LONG", json.dumps(data), flush=True)
             if len(metrics) == 3:
                 print("MEDIAN", {key: statistics.median(m[key] for m in metrics) for key in data})
+        if title.startswith("MEM "):
+            print(title, "rssKiB", rss_kib(os.getpid()), flush=True)
+        if title.startswith("STRESS "):
+            print(title, f"seconds={time.monotonic() - started:.0f}", flush=True)
         if title.startswith("GLASS "):
             _, stage, name, *bounds = title.split()
             pixels = Gdk.pixbuf_get_from_window(window.get_window(), *map(int, bounds)).get_pixels()
@@ -139,6 +150,12 @@ def main():
             xtest.fake_input(x, X.KeyPress, code)
             xtest.fake_input(x, X.KeyRelease, code)
             x.sync()
+        if title.startswith("TYPE "):
+            for char in title.split()[1]:
+                code = x.keysym_to_keycode(XK.string_to_keysym(char))
+                xtest.fake_input(x, X.KeyPress, code)
+                xtest.fake_input(x, X.KeyRelease, code)
+            x.sync()
         if title.startswith("CLICK "):
             _, px, py, _ = title.split()
             _, left, top = window.get_window().get_origin()
@@ -146,12 +163,17 @@ def main():
             xtest.fake_input(x, X.ButtonPress, 1)
             xtest.fake_input(x, X.ButtonRelease, 1)
             x.sync()
-        if title.startswith(("WEBKIT PASS", "WEBKIT FAIL")):
+        if title.startswith("WEBKIT PASS") and os.getenv("EDGE_STRESS"):
+            # A renderer that dies right after the last cycle must still fail the run.
+            GLib.timeout_add(1500, finish, title)
+        elif title.startswith(("WEBKIT PASS", "WEBKIT FAIL")):
             finish(title)
 
     view.connect("notify::title", on_title)
     view.connect("web-process-terminated", lambda _, reason: finish(f"CRASH {reason}"))
-    GLib.timeout_add_seconds(180 if os.getenv("EDGE_LONG") else 45, lambda: finish("TIMEOUT waiting for the dock"))
+    started = time.monotonic()
+    limit = 900 if os.getenv("EDGE_STRESS") else 180 if os.getenv("EDGE_LONG") else 45
+    GLib.timeout_add_seconds(limit, lambda: finish(f"TIMEOUT waiting for the dock at {view.get_title()}"))
     with ThreadingHTTPServer(("127.0.0.1", 0), Assets) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         port = 1420 if os.getenv("EDGE_VITE") else server.server_port
