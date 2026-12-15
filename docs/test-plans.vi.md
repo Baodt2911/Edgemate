@@ -29,6 +29,10 @@ Các bài test dùng CLI giả. Không đăng nhập, gửi prompt thật, sửa
 
 Bài WebKit so sánh các điểm ảnh bên trong ô nhập khi hiện và ẩn nội dung hội thoại đã cuộn, với cả ô nhập bình thường và nhiều dòng. Mặc định bài này chạy bản build. Để kiểm tra riêng CSS do Vite phục vụ, khi dev server đang mở ở cổng 1420, chạy `EDGE_VITE=1 EDGE_WIDTH=437 npm run test:webkit`.
 
+## Kiểm tra thu gọn dock trên Linux
+
+`npm run test:rail` mở bản debug của Edgemate trong Xvfb và bấm nút thu gọn bằng chuột X11, 3 lần. Cửa sổ phải về 52 px sát mép phải, vùng chừa của X11 đổi theo, rồi trở lại 420 px mà không đổi chiều rộng đã lưu. Cần bản build có giao diện nhúng sẵn, không cần Vite: `npm run build` rồi `cargo build --manifest-path src-tauri/Cargo.toml --locked --features tauri/custom-protocol`. Bản build dev thường chỉ nạp giao diện từ cổng 1420 nên không dùng được ở đây. Windows và macOS dùng cùng lệnh `set_dock_collapsed` nhưng chưa được thử: **NOT RUN**.
+
 ## Kiểm tra kéo mép cửa sổ Linux
 
 Chạy riêng `npm run test:resize` sau khi build bằng `cargo build --manifest-path src-tauri/Cargo.toml --locked -j 3` và mở Vite bằng `npm run dev` ở cổng 1420 nếu chưa có. Script mở bản debug của Edgemate trong Xvfb với cấu hình tạm và CLI giả. Nó kéo nhanh qua mép trái, đảo hướng, thả chuột trước khung hình tiếp theo và bấm đúp để về 420 px. Bài kiểm tra đối chiếu kích thước cửa sổ, vị trí mép phải, vùng chừa của X11 và chiều rộng đã lưu.
@@ -66,10 +70,11 @@ Chạy `npm run build` để cập nhật giao diện thử nghiệm. Bài kiể
 | `new` | Tạo chat mới từ thanh trên và từ Context |
 | `list` | Hàng hội thoại gần đây và Lịch sử có nhóm theo ngày, lọc theo agent. Mọi nút tròn phải một dòng (kiểm ở 320 và 420 px bằng `EDGE_WIDTH`), lọc rồi chọn lại Tất cả, mở một hội thoại từ hàng gần đây |
 | `overlays` | Cảnh báo phím tắt, hộp thoát khi còn tin chưa lưu, Lịch sử, Cài đặt và kéo thả ảnh cùng lúc: thông báo không đè nhau, không trong suốt, không che ô tìm kiếm, hộp thoát luôn bấm được (chạy ở 320 và 420 px) |
+| `rail` | Nút thu gọn đầu thanh tiêu đề đưa dock về thanh dọc 52 px: chỉ còn các nút của thanh dọc, bản nháp và focus còn nguyên, bấm biểu tượng đồng hồ trên thanh dọc thì mở rộng và mở Lịch sử |
 | `actions` | Lọc và xoá lịch sử (chỉ đúng hội thoại, giữ bản nháp), Copy code, dán chữ, thả và gỡ ảnh. IPC và clipboard đều giả |
 | `stream` | Khi đang trả lời: nút model bị khoá, không đổi agent hay gửi thêm. Sau đó chọn model, effort, folder (chọn, huỷ, kết quả đến trễ không đổi chat khác) |
 
-Bộ `test:plans` tự chạy tuần tự `saved`, `saved-outside`, `row`, `switch-chat`, `preview`, `actions`, `stream`, `menu`, `quota`, `dismiss`, `tab`, `new`, `list` và `overlays` sau khi build.
+Bộ `test:plans` tự chạy tuần tự `saved`, `saved-outside`, `row`, `switch-chat`, `preview`, `actions`, `stream`, `menu`, `quota`, `dismiss`, `tab`, `new`, `list`, `overlays` và `rail` sau khi build.
 
 Trên Windows và macOS, thử lại các thao tác này với Narrator hoặc VoiceOver bật và tắt. Sau mỗi thao tác kiểm tra khả năng nhập tiếp, vị trí con trỏ, nội dung bản nháp và việc giao diện có tải lại ngoài ý muốn hay không. Bài kiểm tra Xvfb chỉ đại diện cho Linux.
 

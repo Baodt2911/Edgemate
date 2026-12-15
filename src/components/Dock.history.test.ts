@@ -13,6 +13,7 @@ function deferred<T>() {
 }
 const OLD = { id: "c-old", title: "old question", updated_at: Date.now() - 60_000, agent: "codex", running: false, unread: false };
 const fake = {
+  collapse: vi.fn(async (on: boolean) => (on ? 52 : 420)),
   leaseGate: null as null | ReturnType<typeof deferred<void>>,
   lease: {epoch:1,snapshot:null} as Lease, saveRecovery: vi.fn(async (_epoch:number, _seq:number, _snapshot:import("$lib/recovery").Snapshot) => true),
   list: [] as unknown[],
@@ -54,6 +55,8 @@ vi.mock("$lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
   return {
     recoveryReady: async () => {},
+    setDockCollapsed: (on: boolean) => fake.collapse(on),
+    dockCollapsed: () => Promise.resolve(false),
     beginRecovery: async () => { await fake.leaseGate?.promise; return fake.lease; }, saveRecovery: fake.saveRecovery,
     getConfig: () => Promise.resolve(config),
     defaultHotkeys: () => Promise.resolve({ toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" }),
@@ -148,7 +151,7 @@ async function settle() {
 let dock: ReturnType<typeof mount> | null = null;
 afterEach(() => { if (dock) unmount(dock); dock = null; document.body.innerHTML = ""; });
 beforeEach(() => {
-  fake.lease = {epoch:1,snapshot:null}; fake.leaseGate = null; fake.saveRecovery.mockClear();
+  fake.lease = {epoch:1,snapshot:null}; fake.leaseGate = null; fake.saveRecovery.mockClear(); fake.collapse.mockClear();
   for (const k of Object.keys(handlers)) delete handlers[k];
   fake.list = [OLD];
   fake.sends = [];
@@ -1170,4 +1173,61 @@ it("/resume opens the history list and leaves no text behind", async () => {
   expect(document.activeElement).toBe(document.querySelector(".hist input"))
   expect(box().value).toBe("")
   expect(fake.sendPrompt).not.toHaveBeenCalled()
+})
+
+describe("collapsing the dock to a rail", () => {
+  const head = () => [...document.querySelectorAll<HTMLButtonElement>(".head button")].map((b) => b.getAttribute("aria-label"))
+  it("puts collapse first and the clock history icon beside new chat and settings", async () => {
+    await launch()
+    expect(head()).toEqual(["Collapse dock", "New chat", "Chat history", "Menu"])
+    expect(document.querySelector(".history-toggle svg circle")).not.toBeNull() // a clock, not the old menu bars
+  })
+  it("collapses without losing the draft and expands back to the same chat", async () => {
+    await launch()
+    box().focus()
+    type("draft to keep")
+    btn("Collapse dock").click()
+    await settle()
+    expect(fake.collapse).toHaveBeenCalledWith(true)
+    expect(document.querySelector(".dock.collapsed")).not.toBeNull()
+    expect(document.querySelector(".rail")).not.toBeNull()
+    expect(document.activeElement).toBe(document.querySelector(".rail button"))
+    expect(box().value).toBe("draft to keep")
+    btn("Expand dock").click()
+    await settle()
+    expect(fake.collapse).toHaveBeenLastCalledWith(false)
+    expect(document.querySelector(".dock.collapsed")).toBeNull()
+    expect(document.activeElement).toBe(box())
+    expect(box().value).toBe("draft to keep")
+  })
+  it("stays expanded when the window refuses to shrink", async () => {
+    fake.collapse.mockRejectedValueOnce("no_monitor")
+    await launch()
+    btn("Collapse dock").click()
+    await settle()
+    expect(document.querySelector(".dock.collapsed")).toBeNull()
+    expect(document.activeElement).not.toBe(document.body)
+  })
+  it("rail history button expands the dock and opens the list", async () => {
+    await launch()
+    btn("Collapse dock").click()
+    await settle()
+    document.querySelector<HTMLButtonElement>('.rail button[aria-label="Chat history"]')!.click()
+    await settle()
+    expect(document.querySelector(".dock.collapsed")).toBeNull()
+    expect(document.querySelector(".hist")).not.toBeNull()
+    expect(document.activeElement).toBe(document.querySelector(".hist input"))
+  })
+  it("rail new chat expands and starts a fresh chat", async () => {
+    await launch()
+    await openRow()
+    type("something")
+    btn("Collapse dock").click()
+    await settle()
+    document.querySelector<HTMLButtonElement>('.rail button[aria-label="New chat"]')!.click()
+    await settle()
+    expect(document.querySelector(".dock.collapsed")).toBeNull()
+    expect(box().value).toBe("")
+    expect(document.activeElement).toBe(box())
+  })
 })

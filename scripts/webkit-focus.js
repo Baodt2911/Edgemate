@@ -102,6 +102,33 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     document.title = "WEBKIT PASS history list";
     return;
   }
+  if (target === "rail") {
+    const order = [...all(".head button")].map(b => b.getAttribute("aria-label"));
+    if (order.length !== 4 || order[0] !== "Thu gọn dock") throw Error("header order: " + order);
+    type(box, "bản nháp giữ lại");
+    const base = innerWidth;
+    await press("collapse", q(".collapse-toggle"), () => innerWidth === 52 && q(".dock.collapsed") && q(".rail"));
+    // Only the rail shows, and its buttons fit the 52px strip with room to hit.
+    for (const sel of [".head", ".chat", ".dock-bottom", ".recent"]) {
+      const el = q(sel);
+      if (el && getComputedStyle(el).visibility !== "hidden") throw Error(sel + " shows in the rail");
+    }
+    for (const b of all(".rail button")) {
+      const r = b.getBoundingClientRect();
+      if (r.left < 0 || r.right > innerWidth || r.width < 32 || r.height < 32) throw Error("rail button does not fit: " + b.getAttribute("aria-label"));
+    }
+    if (document.activeElement !== q(".rail button")) throw Error("rail lost the keyboard");
+    document.title = "SNAP ov-rail";
+    await wait(300);
+    await press("rail history", q('.rail button[aria-label="Lịch sử hội thoại"]'), () => innerWidth === base && q(".hist input") === document.activeElement);
+    key("Escape");
+    await until("history closed", () => !q(".hist") && document.activeElement === box);
+    await press("collapse again", q(".collapse-toggle"), () => innerWidth === 52 && q(".rail"));
+    await press("expand", q(".rail button"), () => innerWidth === base && !q(".rail") && document.activeElement === box);
+    if (box.value !== "bản nháp giữ lại") throw Error("draft lost: " + box.value);
+    document.title = "WEBKIT PASS rail";
+    return;
+  }
   if (target === "overlays") {
     const snap = async name => { document.title = "SNAP ov-" + name; await wait(400); };
     const onTop = (el, what) => {
@@ -213,7 +240,7 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     return;
   }
   if (target === "preview") {
-    await press("history", q(".head > button"), () => all(".hist .open").length === 2);
+    await press("history", q(".history-toggle"), () => all(".hist .open").length === 2);
     await press("saved chat", all(".hist .open")[1], () => q(".ai")?.textContent.includes("Trả lời trước") && document.activeElement === box);
     box.value = "Bản nháp ";
     box.dispatchEvent(new Event("input", { bubbles: true }));
@@ -242,7 +269,7 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     box.dispatchEvent(new Event("input", { bubbles: true }));
     for (let i = 0; i < 10; i++) {
       const old = i % 2 === 0;
-      await press("history", q(".head > button"), () => q(".hist input") === document.activeElement && all(".hist .open").length === 2);
+      await press("history", q(".history-toggle"), () => q(".hist input") === document.activeElement && all(".hist .open").length === 2);
       await press("switch chat " + i, all(".hist .open")[old ? 1 : 0], () =>
         !q(".hist") && q(".ai")?.textContent.includes(old ? "Trả lời trước" : "Xin chào") &&
         document.activeElement === box && box.value === (old ? "" : "Bản nháp"));
@@ -261,7 +288,7 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
   for (let i = 0; i < 3; i++) {
     if (!target || ["history", "outside", "row", "saved", "saved-outside"].includes(target)) {
       box.focus();
-      await press("history", q(".head > button"), () => q(".hist input") === document.activeElement);
+      await press("history", q(".history-toggle"), () => q(".hist input") === document.activeElement);
       document.title = "AUDIT start close history";
       await wait(400);
       if (target === "outside" || target === "saved-outside") click(q(".pickback"));

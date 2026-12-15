@@ -45,7 +45,7 @@ def main():
     script = (root / "scripts/webkit-smoke.js").read_text(encoding="utf-8")
     if os.getenv("EDGE_FOCUS_AUDIT"):
         case = os.environ.get("EDGE_CASE", "")
-        if case not in ("", "history", "menu", "quota", "dismiss", "new", "tab", "outside", "row", "saved", "saved-outside", "switch-chat", "preview", "actions", "stream", "list", "overlays"):
+        if case not in ("", "history", "menu", "quota", "dismiss", "new", "tab", "outside", "row", "saved", "saved-outside", "switch-chat", "preview", "actions", "stream", "list", "overlays", "rail"):
             raise ValueError(case)
         if case == "preview":
             # Only populate the private Xvfb clipboard, never the desktop's.

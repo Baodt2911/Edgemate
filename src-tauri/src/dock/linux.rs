@@ -2,7 +2,7 @@
 use super::geometry::{dock_rect, strut_partial, Rect};
 use super::platform::{DockPlatform, GlassMode};
 use super::{
-    logical_screen_width, physical_width, plan_resize, primary_monitor_rect, x11, Placement, CURRENT, FOCUS, LIVE, PENDING,
+    logical_screen_width, min_width_for, physical_width, plan_resize, primary_monitor_rect, x11, Placement, CURRENT, FOCUS, LIVE, PENDING,
 };
 use crate::config::dock_bounds_for;
 use gtk::prelude::*;
@@ -88,6 +88,10 @@ fn watch_resize(view: &WebView, app: AppHandle) {
         let Some((x, y)) = event.coords() else { return Proceed };
         let Some((root_x, _)) = event.root_coords() else { return Proceed };
         if matches!(kind, ButtonPress | DoubleButtonPress) && event.button() == Some(1) && (0.0..10.0).contains(&x) {
+            // The rail has no resize edge, but Tauri's own edge handling must not get it either.
+            if super::COLLAPSED.load(std::sync::atomic::Ordering::SeqCst) {
+                return Stop;
+            }
             let mut drag = Drag { start_x: root_x as i32, width: view.allocated_width(), target: None };
             if kind == DoubleButtonPress {
                 state.set(None);
@@ -151,7 +155,7 @@ impl DockPlatform for LinuxDock {
         let w = physical_width(width_logical, scale, monitor.w);
         let b = dock_bounds_for(logical_screen_width(monitor.w, scale));
         let screen_h = (monitor.h as f64 / scale.max(0.1)).round();
-        let _ = win.set_min_size(Some(LogicalSize::new(b.min_width as f64, 200.0)));
+        let _ = win.set_min_size(Some(LogicalSize::new(min_width_for(width_logical, &b) as f64, 200.0)));
         let _ = win.set_max_size(Some(LogicalSize::new(b.max_width as f64, screen_h)));
 
         let screen = x11::screen_size();
@@ -211,6 +215,8 @@ impl DockPlatform for LinuxDock {
     fn resize(&self, app: &AppHandle, win: &WebviewWindow, width_logical: u32, final_commit: bool) -> Option<Rect> {
         let (monitor, scale) = primary_monitor_rect(app)?;
         let phys_w = physical_width(width_logical, scale, monitor.w);
+        let bounds = dock_bounds_for(logical_screen_width(monitor.w, scale));
+        let _ = win.set_min_size(Some(LogicalSize::new(min_width_for(width_logical, &bounds) as f64, 200.0)));
         let old = (*LIVE.lock().unwrap())?;
         let (_, new) = plan_resize(old, phys_w);
         if new != old {

@@ -1,0 +1,73 @@
+"""Collapse and expand a private dock on Xvfb. Needs a binary built with tauri/custom-protocol (its page is embedded, no dev server)."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+from Xlib import X, display
+from Xlib.ext import xtest
+
+RAIL = 52
+
+
+def wait_for(read, what):
+    for _ in range(550):
+        result = read()
+        if result:
+            return result
+        time.sleep(.02)
+    raise AssertionError("Timed out waiting for " + what)
+
+
+def check(home):
+    d = display.Display()
+    root = d.screen().root
+    config = Path(home, ".config/io.github.baodt2911.edgemate/config.json")
+    window = wait_for(lambda: next((w for w in root.query_tree().children
+                                    if w.get_wm_name() == "Edgemate" and w.get_geometry().width == 420), None), "dock")
+    time.sleep(4)  # the embedded page must be loaded before the first click
+
+    def strut():
+        return window.get_full_property(d.intern_atom("_NET_WM_STRUT_PARTIAL"), X.AnyPropertyType).value[1]
+
+    def click(dx, dy):
+        g = window.get_geometry()
+        xtest.fake_input(d, X.MotionNotify, x=g.x + dx, y=g.y + dy)
+        xtest.fake_input(d, X.ButtonPress, 1)
+        xtest.fake_input(d, X.ButtonRelease, 1)
+        d.sync()
+
+    for cycle in range(3):
+        click(29, 27)  # the collapse button, first in the header
+        wait_for(lambda: window.get_geometry().width == RAIL, f"rail width, cycle {cycle}")
+        wait_for(lambda: strut() == RAIL, f"rail strip, cycle {cycle}")
+        g = window.get_geometry()
+        assert g.x + g.width == 1920, g
+        # The left edge is the resize handle of an open dock; on the rail it must do nothing.
+        for _ in range(2):
+            click(3, 300)
+            time.sleep(.05)
+        time.sleep(.6)
+        assert window.get_geometry().width == RAIL and strut() == RAIL, f"the edge handle resized the rail: {window.get_geometry().width} strut {strut()} cycle {cycle}"
+        click(26, 28)  # the expand button, first in the rail
+        wait_for(lambda: window.get_geometry().width == 420, f"expanded width, cycle {cycle}")
+        wait_for(lambda: strut() == 420, f"expanded strip, cycle {cycle}")
+        print(f"cycle {cycle}: rail {RAIL}px and back to 420px, strip followed", flush=True)
+    assert json.loads(config.read_text())["dock_width"] == 420 if config.exists() else True
+    print("PASS: native collapse to the rail and back, reserved area followed, saved width untouched")
+
+
+if __name__ == "__main__":
+    assert os.environ.get("EDGE_TEST_DISPLAY") == "Xvfb"
+    with tempfile.TemporaryDirectory() as home:
+        for name in ("agy", "codex", "claude"):
+            Path(home, name).symlink_to("/usr/bin/false")
+        env = dict(os.environ, XDG_RUNTIME_DIR=home, GIO_USE_VFS="local", GTK_USE_PORTAL="0",
+                   HOME=home, PATH=home + ":/usr/bin:/bin", XDG_CONFIG_HOME=home + "/.config",
+                   XDG_CACHE_HOME=home + "/.cache", XDG_DATA_HOME=home + "/.local/share")
+        with subprocess.Popen(["src-tauri/target/debug/edgemate", "--toggle"], env=env) as app:
+            try:
+                check(home)
+            finally:
+                app.terminate()

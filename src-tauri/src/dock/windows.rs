@@ -9,7 +9,7 @@ use super::win_logic::{
     appbar_rect, decide, fix_exstyle, glass_for_build, Action, Reservation, WinGlass, WM_APP_BAR,
 };
 use super::{
-    logical_screen_width, physical_width, plan_resize, work_area_dock_rect, Placement, CURRENT, LIVE, PENDING,
+    logical_screen_width, min_width_for, physical_width, plan_resize, work_area_dock_rect, Placement, CURRENT, LIVE, PENDING,
 };
 use crate::config::dock_bounds_for;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -291,7 +291,7 @@ impl DockPlatform for WindowsDock {
         let w = physical_width(width_logical, scale, monitor.w);
         let b = dock_bounds_for(logical_screen_width(monitor.w, scale));
         let screen_h = (monitor.h as f64 / scale.max(0.1)).round();
-        let _ = win.set_min_size(Some(LogicalSize::new(b.min_width as f64, 200.0)));
+        let _ = win.set_min_size(Some(LogicalSize::new(min_width_for(width_logical, &b) as f64, 200.0)));
         let _ = win.set_max_size(Some(LogicalSize::new(b.max_width as f64, screen_h)));
 
         {
@@ -341,6 +341,8 @@ impl DockPlatform for WindowsDock {
     fn resize(&self, app: &AppHandle, win: &WebviewWindow, width_logical: u32, final_commit: bool) -> Option<Rect> {
         let (_, monitor, scale) = self.work_area(app)?;
         let phys_w = physical_width(width_logical, scale, monitor.w);
+        let bounds = dock_bounds_for(logical_screen_width(monitor.w, scale));
+        let _ = win.set_min_size(Some(LogicalSize::new(min_width_for(width_logical, &bounds) as f64, 200.0)));
         let old = (*LIVE.lock().unwrap())?;
         let (steps, new) = plan_resize(old, phys_w);
         if new != old {

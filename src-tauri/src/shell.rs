@@ -144,7 +144,8 @@ pub fn show(app: &AppHandle) {
 
 fn show_now(app: &AppHandle) {
     let Some(win) = app.get_webview_window(DOCK) else { return };
-    let width = app.state::<crate::AppState>().config.lock().unwrap().dock_width;
+    let saved = app.state::<crate::AppState>().config.lock().unwrap().dock_width;
+    let width = crate::dock::width_for(crate::dock::COLLAPSED.load(std::sync::atomic::Ordering::SeqCst), saved);
     let _ = crate::dock::platform().show(app, &win, width);
     let _ = app.emit("dock-shown", ());
 }

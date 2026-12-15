@@ -338,3 +338,12 @@ button{font:inherit;color:inherit}
 /* Notices share one column, so a warning, a toast and the quit prompt never lie on one another. */
 .toasts{position:absolute;left:10px;right:10px;top:54px;z-index:25;display:flex;flex-direction:column;gap:6px;pointer-events:none}
 .toasts>.toast{position:static;pointer-events:auto}
+
+/* Collapsed: a thin rail. The page stays mounted underneath, only hidden. */
+.dock.collapsed>*:not(.rail){visibility:hidden;pointer-events:none}
+.dock>.rail{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 0}
+.rail .ib{width:36px;height:36px}
+.rail .railagent{margin-top:auto;display:grid;place-items:center;width:32px;height:32px;border-radius:10px;position:relative}
+.rail .railagent .agico{width:18px;height:18px}
+.rail .railagent.run::after{content:"";position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:#7bd88f;animation:pulse 1.2s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce){.rail .railagent.run::after{animation:none}}

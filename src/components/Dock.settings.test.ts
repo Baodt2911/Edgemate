@@ -28,6 +28,8 @@ vi.mock("$lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
   return {
     recoveryReady: async () => {},
+    setDockCollapsed: async () => 52,
+    dockCollapsed: () => Promise.resolve(false),
     beginRecovery: async () => ({epoch:1,snapshot:null}), saveRecovery: async () => true,
     getConfig: () => Promise.resolve(config),
     defaultHotkeys: () => Promise.resolve({ toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" }),

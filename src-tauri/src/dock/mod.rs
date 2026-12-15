@@ -12,7 +12,7 @@ pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
-use crate::config::{clamp_width, dock_bounds_for, DockBounds};
+use crate::config::{clamp_width, dock_bounds_for, DockBounds, RAIL_WIDTH};
 use crate::AppState;
 use geometry::{resize_steps, Rect, Step};
 use platform::DockPlatform;
@@ -72,6 +72,44 @@ pub(crate) static LIVE: Mutex<Option<Rect>> = Mutex::new(None);
 /// whether a job for it is queued: many requests between two frames become one resize.
 pub(crate) static PENDING: AtomicU32 = AtomicU32::new(0);
 static QUEUED: AtomicBool = AtomicBool::new(false);
+
+/// The dock is collapsed to its rail (kept while the app runs, also across hide and show; the
+/// saved width is never touched, so expanding brings the old width back).
+pub(crate) static COLLAPSED: AtomicBool = AtomicBool::new(false);
+
+/// The logical width the dock should have: the rail while collapsed, else the saved width.
+pub fn width_for(collapsed: bool, saved: u32) -> u32 {
+    if collapsed { RAIL_WIDTH } else { saved }
+}
+
+/// The smallest width the window may be given: the rail's while collapsed, else the normal minimum.
+pub fn min_width_for(width_logical: u32, bounds: &DockBounds) -> u32 {
+    if width_logical == RAIL_WIDTH { RAIL_WIDTH } else { bounds.min_width }
+}
+
+/// Whether the dock is collapsed (a reloaded page asks, so it never disagrees with the window).
+#[tauri::command]
+pub fn dock_collapsed() -> bool {
+    COLLAPSED.load(Ordering::SeqCst)
+}
+
+/// Collapse the dock to its rail, or bring the saved width back. The right edge stays put and
+/// the reserved strip follows. The answer is the width now in use (logical px).
+#[tauri::command]
+pub fn set_dock_collapsed(app: AppHandle, collapsed: bool) -> Result<u32, String> {
+    COLLAPSED.store(collapsed, Ordering::SeqCst);
+    PENDING.store(0, Ordering::SeqCst); // a drag step still queued must not undo this
+    let saved = app.state::<AppState>().config.lock().unwrap().dock_width;
+    let logical = width_for(collapsed, saved);
+    let h = app.clone();
+    app.run_on_main_thread(move || {
+        if let Some(win) = h.get_webview_window(crate::shell::DOCK) {
+            let _ = platform().resize(&h, &win, logical, true);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(logical)
+}
 
 /// The monitor's width in logical px (the unit of the saved width and its limits).
 pub(crate) fn logical_screen_width(monitor_w: u32, scale: f64) -> u32 {
@@ -188,6 +226,20 @@ pub fn prepare(app: &AppHandle, win: &WebviewWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collapsing_swaps_the_width_but_never_the_saved_one() {
+        assert_eq!(width_for(false, 500), 500);
+        assert_eq!(width_for(true, 500), crate::config::RAIL_WIDTH);
+        assert_eq!(physical_width(crate::config::RAIL_WIDTH, 1.5, 1920), 78);
+    }
+
+    #[test]
+    fn the_window_may_shrink_to_the_rail_only_while_collapsed() {
+        let b = dock_bounds_for(1920);
+        assert_eq!(min_width_for(RAIL_WIDTH, &b), RAIL_WIDTH);
+        assert_eq!(min_width_for(420, &b), 320);
+    }
 
     #[test]
     fn hide_invalidates_pending_focus() {

@@ -63,6 +63,8 @@
         case "save_attachment": return "/mock/file.png";
         case "open_conversation": case "hotkey_error": case "glass_mode": case "glass_background":
         case "set_choice": case "install_hint": case "focus_dock": case "plugin:event|unlisten": return null;
+        case "set_dock_collapsed": window.dockBase ??= innerWidth; document.title = "RESIZE " + (args.collapsed ? 52 : window.dockBase); return args.collapsed ? 52 : window.dockBase;
+        case "dock_collapsed": return false;
         case "quota_states": return quotas;
         case "refresh_quota": return quotas.find(q => q.agent === args.agent);
         case "refresh_provider": return { agent: args.agent, auth_status: "signed_in", login: "idle" };

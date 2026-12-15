@@ -65,6 +65,8 @@ const MESSAGES = {
   notice_images_unsupported: { vi: "Agent này không nhận ảnh. Tin nhắn chưa được gửi.", en: "This agent doesn't accept images. The message was not sent." },
   notice_switched: { vi: "Đã chuyển sang {agent}", en: "Switched to {agent}" },
   notice_context_moved: { vi: "Agent không còn nhớ phiên cũ: đã mở phiên mới và chuyển lại phần chat trước.", en: "The agent no longer had the old session: a new session was started with the earlier chat." },
+  collapseDock: { vi: "Thu gọn dock", en: "Collapse dock" },
+  expandDock: { vi: "Mở rộng dock", en: "Expand dock" },
   history: { vi: "Lịch sử hội thoại", en: "Chat history" },
   searchHistory: { vi: "Tìm trong hội thoại…", en: "Search chats…" },
   dayToday: { vi: "Hôm nay", en: "Today" },

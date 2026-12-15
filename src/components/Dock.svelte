@@ -434,6 +434,7 @@
     un.push(api.onOpenSettings(() => openSettings()));
     api.defaultHotkeys?.()?.then((d) => { if (d) defHotkeys = d; }).catch(() => {});
     api.glassMode?.()?.then((m) => { if (m) glassKind = m; }).catch(() => {});
+    api.dockCollapsed?.()?.then((c) => { if (c) collapsed = true; }).catch(() => {});
     un.push(api.onHotkeyError((m) => (hotkeyWarn = m)));
     un.push(api.onQuitBlocked((n) => (quitBlocked = n)));
     Promise.all([configured, whenSubscribed(un, api.dockVisible, onShown)])
@@ -968,6 +969,39 @@
     else if (cmd === "resume") { if (!historyOpen) toggleHistory(); }
     else newChat();
   }
+  /** Collapsed to a thin rail: the content stays mounted (drafts, scroll, the running chat) and is only hidden. */
+  let collapsed = $state(false);
+  let collapsing = false;
+  async function setCollapsed(on: boolean): Promise<boolean> {
+    if (collapsed === on) return true;
+    if (collapsing) return false;
+    collapsing = true;
+    try {
+      closePopovers(null);
+      closeLightbox(true);
+      if (on) {
+        // The rail holds the keyboard before the editor disappears; the window shrinks after.
+        collapsed = true;
+        await tick();
+        dockEl.querySelector<HTMLElement>(".rail button")?.focus();
+        const ok = await api.setDockCollapsed(true).then(() => true, () => false);
+        if (!ok) { collapsed = false; await tick(); composer?.focus(); showToast(t("saveFailed", lang), 3000); }
+        return ok;
+      }
+      // Wider first, then the content shows again.
+      const ok = await api.setDockCollapsed(false).then(() => true, () => false);
+      if (!ok) { showToast(t("saveFailed", lang), 3000); return false; }
+      collapsed = false;
+      await tick();
+      composer?.focus();
+      return true;
+    } finally {
+      collapsing = false;
+    }
+  }
+  async function expandThen(action: () => void) {
+    if (await setCollapsed(false)) action();
+  }
   /** The picker only opens between turns (agent, model and effort are fixed while answering). */
   function openPicker() {
     if (chat.running) return;
@@ -1031,17 +1065,34 @@
   });
 </script>
 
-<div class={["dock", dockClass(glassKind), away && "away", settingsOpen && cfg && "in-settings"]} bind:this={dockEl} style={(glassKind === "image" && bg ? `background-image:url(${bg});` : "") + `--acc:${meta.accent};--ov:${overlayAlphaFor(glassKind, glassPreview ?? cfg?.glass_opacity ?? 100).toFixed(3)}`}>
-  {#if bounds}
+<div class={["dock", dockClass(glassKind), away && "away", settingsOpen && cfg && "in-settings", collapsed && "collapsed"]} bind:this={dockEl} style={(glassKind === "image" && bg ? `background-image:url(${bg});` : "") + `--acc:${meta.accent};--ov:${overlayAlphaFor(glassKind, glassPreview ?? cfg?.glass_opacity ?? 100).toFixed(3)}`}>
+  {#if bounds && !collapsed}
     <ResizeHandle {lang} {bounds} {nativeDrag} width={cfg?.dock_width ?? 420} onpreview={(w) => { api.setDockWidth(w, false).catch(() => {}); }} oncommit={(w) => { api.setDockWidth(w, true).catch(() => showToast(t("saveFailed", lang), 3000)); }} />
   {/if}
+  {#if collapsed}
+    <div class="rail" role="toolbar" aria-orientation="vertical" aria-label={t("expandDock", lang)}>
+      <button class="ib" type="button" title={t("expandDock", lang)} aria-label={t("expandDock", lang)} onclick={() => setCollapsed(false)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6l-6 6 6 6M18 6l-6 6 6 6"/></svg>
+      </button>
+      <button class="ib" type="button" title={t("newChat", lang)} aria-label={t("newChat", lang)} onclick={() => expandThen(newChat)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+      <button class="ib" type="button" title={t("history", lang)} aria-label={t("history", lang)} onclick={() => expandThen(toggleHistory)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
+      </button>
+      <span class="railagent" class:run={chat.running} title={agentName}><img class="agico" class:inv={meta.invert} src={meta.icon} alt="" /></span>
+    </div>
+  {/if}
   <div class="head">
-    <button class="ib history-toggle" type="button" title={t("history", lang)} aria-label={t("history", lang)} aria-expanded={historyOpen} onclick={toggleHistory}>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    <button class="ib collapse-toggle" type="button" title={t("collapseDock", lang)} aria-label={t("collapseDock", lang)} onclick={() => setCollapsed(true)}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l6 6-6 6M13 6l6 6-6 6"/></svg>
     </button>
     <div class="ctitle">{chat.messages[0]?.text.slice(0, 42) ?? t("newChat", lang)}</div>
     <button class="ib" type="button" title={t("newChat", lang)} aria-label={t("newChat", lang)} onclick={newChat}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <button class="ib history-toggle" type="button" title={t("history", lang)} aria-label={t("history", lang)} aria-expanded={historyOpen} onclick={toggleHistory}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
     </button>
     <div class="menuwrap">
       <button class="ib" type="button" title={t("menu", lang)} aria-label={t("menu", lang)} aria-expanded={menuOpen} onclick={() => { menuOpen = !menuOpen; if (menuOpen) closePopovers("menu"); }}>

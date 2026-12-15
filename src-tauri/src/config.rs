@@ -6,6 +6,8 @@ use std::sync::Mutex;
 
 pub const WIDTH_MIN: u32 = 320;
 pub const WIDTH_DEFAULT: u32 = 420;
+/// The collapsed dock: a thin vertical rail, narrower than any width the user can choose.
+pub const RAIL_WIDTH: u32 = 52;
 const FILE: &str = "config.json";
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -138,6 +140,9 @@ pub fn dock_bounds_for(screen_logical_w: u32) -> DockBounds {
 /// Clamp a dock width to the limits for the screen. Both are logical px (divide a monitor's
 /// physical width by its scale first).
 pub fn clamp_width(w: u32, screen_logical_w: u32) -> u32 {
+    if w == RAIL_WIDTH {
+        return w;
+    }
     let b = dock_bounds_for(screen_logical_w);
     w.clamp(b.min_width, b.max_width)
 }
@@ -290,6 +295,13 @@ mod tests {
             return; // running as a user who ignores permissions (root): nothing to assert
         }
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn the_collapsed_rail_keeps_its_own_width() {
+        assert_eq!(clamp_width(RAIL_WIDTH, 1920), RAIL_WIDTH);
+        assert_eq!(clamp_width(RAIL_WIDTH, 800), RAIL_WIDTH);
+        assert_eq!(clamp_width(RAIL_WIDTH + 1, 1920), 320); // anything else still obeys the limits
     }
 
     #[test]
