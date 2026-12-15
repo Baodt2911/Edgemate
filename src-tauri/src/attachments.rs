@@ -704,7 +704,8 @@ mod tests {
         std::fs::write(&src, &jpg).unwrap();
         let (p, mime) = import_file(d.path(), &src).unwrap();
         assert_eq!(mime, "image/jpeg");
-        assert!(p.starts_with(d.path().join("attachments")));
+        // `import_file` returns the canonical path (`\\?\` on Windows, `/private/var` on macOS).
+        assert!(p.starts_with(d.path().canonicalize().unwrap().join("attachments")), "{p:?}");
         assert_eq!(std::fs::read(p).unwrap(), jpg);
     }
 
@@ -779,7 +780,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let jpg = img(image::ImageFormat::Jpeg);
         let p = store(d.path(), &jpg, "image/jpeg").unwrap();
-        assert!(p.starts_with(d.path().join("attachments")), "{p:?}");
+        assert!(p.starts_with(d.path().canonicalize().unwrap().join("attachments")), "{p:?}");
         assert_eq!(p.extension().unwrap(), "jpg");
         assert_eq!(std::fs::read(&p).unwrap(), jpg);
         let q = store(d.path(), &png(), "image/png").unwrap();
