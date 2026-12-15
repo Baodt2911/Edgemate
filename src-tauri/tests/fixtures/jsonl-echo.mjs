@@ -8,7 +8,7 @@ if (process.env.ECHO_GARBAGE === "1") process.stdout.write("not json\n");
 if (process.env.ECHO_BADUTF8 === "1") process.stdout.write(Buffer.from([0xff, 0xfe, 0x7b, 0x0a]));
 if (process.env.ECHO_HELPER === "1") {
   // A helper in the same process group that keeps our stdout open after we exit.
-  const h = spawn("sleep", ["30"], { stdio: ["ignore", "inherit", "ignore"] });
+  const h = spawn(process.execPath, ["-e", "setTimeout(()=>{},30000)"], { stdio: ["ignore", "inherit", "ignore"] });
   out({ helper: h.pid });
   h.unref();
 }
@@ -19,7 +19,7 @@ if (process.env.ECHO_CLOSE_STDIN === "1") {
   setInterval(() => {}, 1000);
 } else if (process.env.ECHO_DETACHED_HELPER === "1") {
   // A helper in its own process group holding our stdout after we exit.
-  const h = spawn("sleep", ["30"], { stdio: ["ignore", "inherit", "ignore"], detached: true });
+  const h = spawn(process.execPath, ["-e", "setTimeout(()=>{},30000)"], { stdio: ["ignore", "inherit", "ignore"], detached: true });
   out({ helper: h.pid });
   h.unref();
   setTimeout(() => process.exit(0), 100);

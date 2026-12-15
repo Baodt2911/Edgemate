@@ -128,6 +128,7 @@ async fn a_child_that_closes_stdin_is_ended_on_the_next_write() {
     panic!("child {pid} survived a failed write");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn stream_ends_after_leader_exit_even_if_a_detached_helper_holds_stdout() {
     let (_c, mut rx, _) = start(&[("ECHO_DETACHED_HELPER", "1")]).await;

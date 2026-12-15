@@ -435,6 +435,7 @@ mod tests {
         (d, att)
     }
 
+    #[cfg(unix)]
     #[test]
     fn nothing_is_written_through_a_linked_attachments_folder() {
         let d = tempfile::tempdir().unwrap();
@@ -444,6 +445,19 @@ mod tests {
         assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn nothing_is_written_through_a_linked_attachments_folder_windows() {
+        let d = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        if std::os::windows::fs::symlink_dir(elsewhere.path(), d.path().join("attachments")).is_err() {
+            return;
+        }
+        assert_eq!(store(d.path(), &png(), "image/png"), Err("write_failed"));
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_file_that_cannot_be_checked_is_not_taken_as_gone() {
         use std::os::unix::fs::PermissionsExt;
@@ -487,11 +501,23 @@ mod tests {
         assert!(validate(&[att.join(U1)], d.path()).is_ok());
         assert_eq!(validate(&[att.join("photo.png")], d.path()), Err("bad_attachment"), "not a name Edgemate gives");
         // A linked attachments folder is never trusted.
-        let other = tempfile::tempdir().unwrap();
-        std::fs::write(other.path().join(U1), &png).unwrap();
-        let root = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(other.path(), root.path().join("attachments")).unwrap();
-        assert_eq!(validate(&[root.path().join("attachments").join(U1)], root.path()), Err("bad_attachment"));
+        #[cfg(unix)]
+        {
+            let other = tempfile::tempdir().unwrap();
+            std::fs::write(other.path().join(U1), &png).unwrap();
+            let root = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(other.path(), root.path().join("attachments")).unwrap();
+            assert_eq!(validate(&[root.path().join("attachments").join(U1)], root.path()), Err("bad_attachment"));
+        }
+        #[cfg(windows)]
+        {
+            let other = tempfile::tempdir().unwrap();
+            std::fs::write(other.path().join(U1), &png).unwrap();
+            let root = tempfile::tempdir().unwrap();
+            if std::os::windows::fs::symlink_dir(other.path(), root.path().join("attachments")).is_ok() {
+                assert_eq!(validate(&[root.path().join("attachments").join(U1)], root.path()), Err("bad_attachment"));
+            }
+        }
     }
 
     #[test]
@@ -504,6 +530,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&att).unwrap().count(), 4);
     }
 
+    #[cfg(unix)]
     #[test]
     fn sweep_never_follows_a_linked_attachments_folder() {
         let d = tempfile::tempdir().unwrap();
@@ -517,6 +544,23 @@ mod tests {
         assert!(shared.join(U1).exists());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn sweep_never_follows_a_linked_attachments_folder_windows() {
+        let d = tempfile::tempdir().unwrap();
+        let shared = d.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::write(shared.join(U1), b"x").unwrap();
+        let root = d.path().join("data");
+        std::fs::create_dir(&root).unwrap();
+        if std::os::windows::fs::symlink_dir(&shared, root.join("attachments")).is_err() {
+            return;
+        }
+        assert_eq!(sweep(&root, &Default::default(), std::time::Duration::ZERO), 0);
+        assert!(shared.join(U1).exists());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn sweep_matches_paths_through_a_linked_data_folder() {
         let d = tempfile::tempdir().unwrap();

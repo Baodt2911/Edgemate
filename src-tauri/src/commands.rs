@@ -1548,6 +1548,7 @@ mod tests {
         assert!(img.exists(), "B still uses the image");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_file_that_cannot_be_removed_is_reported() {
         use crate::agent::manager::SessionManager;
@@ -1589,6 +1590,7 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), vec!["a".to_string(), "b".to_string()]);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn images_left_after_a_delete_are_kept_on_disk_and_removed_later() {
         use crate::agent::manager::SessionManager;
@@ -1612,6 +1614,7 @@ mod tests {
         assert!(h.leftovers().unwrap().is_empty());
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_left_over_image_another_chat_took_is_never_removed() {
         use crate::agent::manager::SessionManager;
@@ -1662,7 +1665,6 @@ mod tests {
     #[test]
     fn a_shown_image_is_a_small_copy_and_errors_say_what_they_are() {
         use base64::Engine;
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let att = d.path().join("attachments");
         std::fs::create_dir(&att).unwrap();
@@ -1675,10 +1677,14 @@ mod tests {
         assert!(t.width() <= 320 && t.height() <= 320, "{}x{}", t.width(), t.height());
         assert!(small.len() < full.len());
         assert_eq!(image_url(d.path(), &att.join("6f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.png"), Some(320)), Err("not_found".to_string()));
-        std::fs::set_permissions(&img, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let r = image_url(d.path(), &img, Some(320));
-        std::fs::set_permissions(&img, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(r, Err("read_failed".to_string()), "worth trying again later");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&img, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let r = image_url(d.path(), &img, Some(320));
+            std::fs::set_permissions(&img, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(r, Err("read_failed".to_string()), "worth trying again later");
+        }
     }
 
     #[test]

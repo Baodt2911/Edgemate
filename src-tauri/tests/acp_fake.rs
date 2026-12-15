@@ -1014,6 +1014,7 @@ async fn a_turn_given_back_never_brings_its_evicted_process_back() {
     m.shutdown_all().await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn processes_never_exceed_the_cap() {
     let log = tmp();

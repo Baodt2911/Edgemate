@@ -253,6 +253,7 @@ mod tests {
         assert!(!d2.path().join("config.json.tmp").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn save_failure_is_reported() {
         use std::os::unix::fs::PermissionsExt;
