@@ -33,6 +33,9 @@
         case "plugin:event|listen":
           (events[args.event] ??= []).push(args.handler);
           return args.handler;
+        case "begin_recovery": return {epoch:1,snapshot:null};
+        case "save_recovery": return true;
+        case "recovery_ready": return;
         case "get_config": return { ...config };
         case "set_config": return { ...Object.assign(config, args.cfg) };
         case "set_agent_choice": case "set_last_agent": return { ...config, last_agent: args.agent };

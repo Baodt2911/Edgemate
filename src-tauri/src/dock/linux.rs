@@ -9,7 +9,9 @@ use gtk::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Instant;
+#[cfg(test)]
+use std::time::Duration;
 use webkit2gtk::{WebView, WebViewExt};
 use tauri::{AppHandle, Emitter, LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow};
 
@@ -20,23 +22,24 @@ pub static LINUX: LinuxDock = LinuxDock;
 // A dead renderer leaves GTK and the global shortcut alive. Recover the same
 // webview, keeping the existing Tauri IPC setup and the running Rust sessions.
 fn watch_renderer(view: &WebView) {
-    let pending = Rc::new(Cell::new(false));
-    let retry = pending.clone();
+    use crate::recovery::{Action, ReloadGate};
+    let gate = Rc::new(std::cell::RefCell::new(ReloadGate::default()));
+    let retry = gate.clone();
     view.connect_map(move |view| {
-        if retry.replace(false) {
+        let action = retry.borrow_mut().mapped();
+        if action == Action::Reload {
+            eprintln!("Dock renderer action=reload-on-map");
             view.reload();
         }
     });
-    let last = Cell::new(None::<Instant>);
+    let start = Instant::now();
     view.connect_web_process_terminated(move |view, reason| {
-        eprintln!("Dock renderer terminated: {reason:?}");
-        // If startup itself crashes, require a fresh show instead of looping.
-        if last.get().is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
-            pending.set(true);
-            return;
-        }
-        last.set(Some(Instant::now()));
-        view.reload();
+        let now = start.elapsed().as_millis() as u64;
+        let visible = view.is_mapped();
+        let elapsed_ms = gate.borrow().last.map_or(now, |t| now - t);
+        let action = gate.borrow_mut().terminated(now, visible);
+        eprintln!("Dock renderer reason={reason:?} elapsed_ms={elapsed_ms} visible={visible} action={action:?}");
+        if action == Action::Reload { view.reload(); }
     });
 }
 

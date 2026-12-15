@@ -199,3 +199,4 @@ import type { Lease, Snapshot } from "./recovery";
 export const beginRecovery = () => invoke<Lease>("begin_recovery");
 export const saveRecovery = (epoch: number, seq: number, snapshot: Snapshot) =>
   invoke<boolean>("save_recovery", { epoch, seq, snapshot });
+export const recoveryReady = (epoch: number) => invoke<void>("recovery_ready", { epoch });

@@ -71,3 +71,9 @@ Trên Windows và macOS, thử lại các thao tác này với Narrator hoặc V
 | Ảnh đính kèm, nền preview và lớp phía sau menu | keep | Tab tới nút, Escape đóng |
 | Tìm kiếm, soạn tin, slider, switch, label, liên kết, vùng chọn, kéo mép | native | Tab, phím chỉnh sửa, mũi tên hoặc Space tùy control. Có thể đổi độ rộng trong Settings |
 | Ghi phím tắt | native tường minh | Tab rồi Enter, tổ hợp mới hoặc Escape |
+
+### Phân loại sự cố và thử GPU
+
+Dùng `python3 scripts/renderer-report.py` với stdin chỉ gồm tín hiệu và tên module đã lọc, ví dụ `SIGSEGV libnvidia-eglcore.so`. Kết quả chỉ cho biết frame xuất hiện. Không gửi core, câu hỏi, đường dẫn hoặc ảnh. Log của dock cho biết lần reload, chờ map và khôi phục xong. Bản nháp chỉ phục hồi đến lần Rust xác nhận trong RAM, mất khi Quit. Kiểm tra lịch sử nếu gửi tin chưa có phản hồi.
+
+Trên cùng máy QA NVIDIA với cùng build, fixture và số vòng, chạy Edgemate mặc định rồi chạy một tiến trình riêng với `WEBKIT_DISABLE_COMPOSITING_MODE=1`. Ghi phiên bản driver, WebKitGTK, số vòng, tín hiệu, lần remap và số lần phục hồi của từng lượt. **NOT RUN** trên NVIDIA. Xvfb dùng compositing tắt chỉ kiểm tra chức năng.

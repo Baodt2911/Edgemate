@@ -52,6 +52,7 @@ function stored(id: string, running: boolean, answer: string) {
 vi.mock("$lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
   return {
+    recoveryReady: async () => {},
     beginRecovery: async () => fake.lease, saveRecovery: fake.saveRecovery,
     getConfig: () => Promise.resolve(config),
     defaultHotkeys: () => Promise.resolve({ toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" }),

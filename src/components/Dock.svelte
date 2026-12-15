@@ -205,7 +205,7 @@
     if (result.incomplete) showToast(t("recoveryIncomplete", lang), 5000);
   }
 
-  async function restoreSession({ snapshot: s }: Lease, generation: number) {
+  async function restoreSession({ snapshot: s, epoch }: Lease, generation: number) {
     const untouched = () => generation === leaseGeneration && openSeq === 0 && composer &&
       !composer.draft().text && !composer.draft().atts.length;
     if (!s || !untouched()) {
@@ -236,8 +236,10 @@
     } else startFresh(id);
     const seq = openSeq;
     await tick();
-    if (seq === openSeq && generation === leaseGeneration && chat.convId === id)
+    if (seq === openSeq && generation === leaseGeneration && chat.convId === id) {
       composer?.restoreSelection(s.selection);
+      await api.recoveryReady(epoch).catch(() => {});
+    }
   }
 
   async function acquireLease(initial: boolean) {
