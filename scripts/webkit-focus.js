@@ -268,6 +268,40 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     return;
   }
   await reply();
+  if (target === "queue") {
+    const release = deferReply();
+    type(box, "prompt");
+    await press("send", q(".send"), () => q(".ai") && box.value === "");
+    await until("running", () => box.placeholder.includes("Ctrl+Enter"));
+    // Enter while the answer runs: the message waits in the queue above the composer.
+    box.focus();
+    type(box, "queued one");
+    key("Return");
+    await until("queued", () => all(".queue .qrow").length === 1 && box.value === "");
+    type(box, "queued two");
+    key("Return");
+    await until("two queued", () => all(".queue .qrow").length === 2);
+    const qb = q(".queue").getBoundingClientRect();
+    if (qb.left < 0 || qb.right > innerWidth + 1) throw Error("the queue overflows the dock");
+    for (const r of all(".queue .qrow")) if (r.scrollWidth > r.clientWidth + 1) throw Error("a queued row overflows");
+    // Ctrl+Enter with nothing typed: the first queued message joins the running answer.
+    key("ctrl+Return");
+    await until("sent now", () => calls("steer_prompt") === 1 && all(".queue .qrow").length === 1);
+    // Removing the focused row moves the focus to the list first (never to a removed button).
+    const x = q('.queue .qrow button[aria-label="' + "Bỏ khỏi hàng chờ" + '"]');
+    x.focus();
+    await press("remove", x, () => !q(".queue") || all(".queue .qrow").length === 0);
+    if (document.activeElement === document.body || !document.activeElement?.isConnected) throw Error("focus was lost when the row went away");
+    // The next queued message goes when the turn ends.
+    type(box, "after");
+    key("Return");
+    await until("queued again", () => all(".queue .qrow").length === 1);
+    const sends = calls("send_prompt");
+    release();
+    await until("sent after the turn", () => calls("send_prompt") === sends + 1 && !q(".queue"));
+    document.title = "WEBKIT PASS queue";
+    return;
+  }
   if (target === "details") {
     // A finished answer shows how long it ran; its tool calls stay folded until pressed.
     await until("time label", () => /Đã làm trong \d+s/.test(q(".msg.ai .turn")?.textContent || ""));

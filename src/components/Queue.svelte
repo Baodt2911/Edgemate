@@ -3,8 +3,10 @@
   import { t, type Lang } from "$lib/i18n";
   import { preview, type Queue } from "$lib/queue";
 
-  let { queue, lang, onsendnow, onedit, onremove, onresume, onclear }: {
+  let { queue, lang, onsendnow, onedit, onremove, onresume, onclear, onleave }: {
     queue: Queue; lang: Lang;
+    /** The whole list is about to go: the focus must leave it first (to the composer). */
+    onleave: () => void;
     onsendnow: (id: string) => void; onedit: (id: string) => void; onremove: (id: string) => void;
     onresume: () => void; onclear: () => void;
   } = $props();
@@ -13,7 +15,10 @@
   /** A row about to go away while it holds the focus: the focus moves to the list first (a
    *  removed focused button crashes WebKitGTK's accessibility layer). */
   function act(f: (id: string) => void, id: string) {
-    if (list && list.contains(document.activeElement)) list.focus({ preventScroll: true });
+    if (list && list.contains(document.activeElement)) {
+      if (queue.items.length === 1) onleave();
+      else list.focus({ preventScroll: true });
+    }
     f(id);
   }
   function key(e: KeyboardEvent, id: string) {
@@ -27,7 +32,7 @@
       <Icon name="queue" /><span>{queue.paused ? t("queuePaused", lang) : t("queued", lang, { n: queue.items.length })}</span>
       {#if queue.paused}
         <button type="button" class="ib sm" aria-label={t("queueResume", lang)} title={t("queueResume", lang)} onclick={onresume}><Icon name="play" /></button>
-        <button type="button" class="ib sm" aria-label={t("queueClear", lang)} title={t("queueClear", lang)} onclick={() => { list?.focus({ preventScroll: true }); onclear(); }}><Icon name="trash" /></button>
+        <button type="button" class="ib sm" aria-label={t("queueClear", lang)} title={t("queueClear", lang)} onclick={() => { onleave(); onclear(); }}><Icon name="trash" /></button>
       {/if}
     </div>
     {#each queue.items as item (item.id)}

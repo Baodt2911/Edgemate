@@ -45,7 +45,7 @@ def main():
     script = (root / "scripts/webkit-smoke.js").read_text(encoding="utf-8")
     if os.getenv("EDGE_FOCUS_AUDIT"):
         case = os.environ.get("EDGE_CASE", "")
-        if case not in ("", "history", "menu", "quota", "dismiss", "new", "tab", "outside", "row", "saved", "saved-outside", "switch-chat", "preview", "actions", "stream", "list", "overlays", "rail", "details"):
+        if case not in ("", "history", "menu", "quota", "dismiss", "new", "tab", "outside", "row", "saved", "saved-outside", "switch-chat", "preview", "actions", "stream", "list", "overlays", "rail", "details", "queue"):
             raise ValueError(case)
         if case == "preview":
             # Only populate the private Xvfb clipboard, never the desktop's.
@@ -161,10 +161,16 @@ def main():
             xtest.fake_input(x, X.KeyRelease, v)
             xtest.fake_input(x, X.KeyRelease, ctrl)
             x.sync()
-        if title.startswith(("KEY Escape ", "KEY Tab ")):
-            code = x.keysym_to_keycode(XK.string_to_keysym(title.split()[1]))
+        if title.startswith(("KEY Escape ", "KEY Tab ", "KEY Return ", "KEY ctrl+Return ")):
+            name = title.split()[1]
+            ctrl = name.startswith("ctrl+")
+            code = x.keysym_to_keycode(XK.string_to_keysym(name.removeprefix("ctrl+")))
+            if ctrl:
+                xtest.fake_input(x, X.KeyPress, x.keysym_to_keycode(XK.XK_Control_L))
             xtest.fake_input(x, X.KeyPress, code)
             xtest.fake_input(x, X.KeyRelease, code)
+            if ctrl:
+                xtest.fake_input(x, X.KeyRelease, x.keysym_to_keycode(XK.XK_Control_L))
             x.sync()
         if title.startswith("TYPE "):
             for char in title.split()[1]:

@@ -172,6 +172,10 @@
     atts = images;
     ta?.focus();
   }
+  /** Take the keyboard (a list above the composer is going away). */
+  export function focusEditor() {
+    ta?.focus({ preventScroll: true });
+  }
   export function draft(): { text: string; atts: Att[]; held?: [number, number][] } {
     return held.size ? { text, atts, held: [...held.entries()] } : { text, atts };
   }

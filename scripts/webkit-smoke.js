@@ -82,6 +82,7 @@
           skills: [], commands: [], cwd: config.default_cwd, fetched_at: 1,
         };
         case "switch_agent": switches.push(args.choice.agent); return;
+        case "steer_prompt": return;
         case "send_prompt":
           setTimeout(async () => {
             emit("agent-event", { conv_id: args.convId, type: "thinking" });
