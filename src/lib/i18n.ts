@@ -50,6 +50,7 @@ const MESSAGES = {
   acNone: { vi: "Không tìm thấy", en: "No matches" },
   cmd_new: { vi: "Hội thoại mới", en: "New chat" },
   cmd_model: { vi: "Đổi model", en: "Switch model" },
+  cmd_resume: { vi: "Mở lịch sử, tiếp tục hội thoại cũ", en: "Open history and resume a chat" },
   cmd_clear: { vi: "Xoá khung chat", en: "Clear chat" },
   askPlaceholderImages: { vi: "Hỏi bất cứ điều gì… (dán hoặc kéo ảnh vào đây)", en: "Ask anything… (paste or drop images here)" },
   attachmentMissing: { vi: "Không tìm thấy một ảnh đã đính kèm. Hãy đính kèm lại.", en: "An attached image could not be found. Attach it again." },

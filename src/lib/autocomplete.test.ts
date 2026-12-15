@@ -36,3 +36,10 @@ describe("autocomplete", () => {
     expect(acceptAt("hi $de", 6, "/", "/review")).toBeNull();
   });
 });
+
+import { edgemateCommands } from "./autocomplete";
+describe("edgemate commands", () => {
+  it("offers resume next to new, model and clear", () => {
+    expect([...edgemateCommands]).toEqual(["new", "model", "clear", "resume"]);
+  });
+});

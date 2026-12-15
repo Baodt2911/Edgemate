@@ -4,7 +4,7 @@ export type Trigger = { char: TriggerChar; query: string; start: number };
 export type Item = { name: string; description?: string };
 
 /** Edgemate's own `/` commands (run locally, never sent). */
-export const edgemateCommands = ["new", "model", "clear"] as const;
+export const edgemateCommands = ["new", "model", "clear", "resume"] as const;
 export type LocalCommand = (typeof edgemateCommands)[number];
 
 /** The trigger being typed at the caret: the char starts the text or follows whitespace, and

@@ -85,6 +85,13 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     key("Escape");
     await until("closed", () => !q(".hist") && document.activeElement === box);
     await press("recent", all(".recent .chip")[1], () => q(".ai") && document.activeElement === box);
+    // /resume is the keyboard route into the same panel.
+    box.focus();
+    type(box, "/res");
+    await until("resume suggestion", () => [...all(".ac .aci")].some(e => e.textContent.includes("/resume")));
+    await press("resume", [...all(".ac .aci")].find(e => e.textContent.includes("/resume")), () => q(".hist input") === document.activeElement && box.value === "");
+    key("Escape");
+    await until("closed again", () => !q(".hist") && document.activeElement === box);
     document.title = "WEBKIT PASS history list";
     return;
   }

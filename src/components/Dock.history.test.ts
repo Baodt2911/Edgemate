@@ -1156,3 +1156,18 @@ it("keeps recovered drafts when the user types before the restore finishes", asy
   expect(texts["c-other"]).toBe("other")
   expect(s.unsent).toEqual(expect.arrayContaining(["c-lost", "c-other"]))
 })
+
+it("/resume opens the history list and leaves no text behind", async () => {
+  await launch()
+  box().focus()
+  type("/res")
+  await settle()
+  const item = [...document.querySelectorAll<HTMLElement>(".ac .aci")].find(e => e.textContent?.includes("/resume"))
+  expect(item).toBeDefined()
+  item!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))
+  await settle()
+  expect(document.querySelector(".hist")).not.toBeNull()
+  expect(document.activeElement).toBe(document.querySelector(".hist input"))
+  expect(box().value).toBe("")
+  expect(fake.sendPrompt).not.toHaveBeenCalled()
+})

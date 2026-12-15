@@ -965,6 +965,7 @@
   /** Edgemate's own / commands. */
   function local(cmd: string) {
     if (cmd === "model") openPicker();
+    else if (cmd === "resume") { if (!historyOpen) toggleHistory(); }
     else newChat();
   }
   /** The picker only opens between turns (agent, model and effort are fixed while answering). */
