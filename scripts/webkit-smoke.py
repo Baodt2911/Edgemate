@@ -1,0 +1,138 @@
+"""Run the built dock in a fresh WebKitGTK view on the runner's virtual display."""
+import base64
+import os
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from Xlib import X, XK, display
+from Xlib.ext import xtest
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("WebKit2", "4.1")
+gi.require_version("GdkX11", "3.0")
+gi.require_version("Atspi", "2.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, WebKit2, Atspi, GdkX11
+
+
+class Assets(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+def main():
+    if os.environ.get("EDGE_TEST_DISPLAY") != "Xvfb":
+        raise RuntimeError("Run through npm run test:webkit")
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "scripts/webkit-smoke.js").read_text(encoding="utf-8")
+    if os.getenv("EDGE_FOCUS_AUDIT"):
+        case = os.environ.get("EDGE_CASE", "")
+        if case not in ("", "history", "menu", "quota", "dismiss", "new", "tab", "outside", "row", "saved", "saved-outside", "switch-chat", "preview"):
+            raise ValueError(case)
+        if case == "preview":
+            # Only populate the private Xvfb clipboard, never the desktop's.
+            number = os.environ["DISPLAY"].split(":")[-1].split(".")[0]
+            pid = int(Path(f"/tmp/.X{number}-lock").read_text())
+            if Path(f"/proc/{pid}/comm").read_text().strip() != "Xvfb":
+                raise RuntimeError("Preview test requires Xvfb")
+            icon = root / "src-tauri/icons/128x128.png"
+            clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+            clipboard.set_image(GdkPixbuf.Pixbuf.new_from_file(str(icon)))
+            png = base64.b64encode(icon.read_bytes()).decode("ascii")
+            script = f"window.previewImage = 'data:image/png;base64,{png}';\n" + script
+        script = f"window.focusCase = '{case}';\n" + (root / "scripts/webkit-focus.js").read_text(encoding="utf-8") + "\n" + script
+    os.chdir(root / "build")
+    manager = WebKit2.UserContentManager()
+    manager.add_script(WebKit2.UserScript.new(
+        script, WebKit2.UserContentInjectedFrames.TOP_FRAME,
+        WebKit2.UserScriptInjectionTime.START, None, None,
+    ))
+    view = WebKit2.WebView.new_with_user_content_manager(manager)
+    window = Gtk.Window()
+    window.set_default_size(int(os.environ.get("EDGE_WIDTH", 420)), 900)
+    window.add(view)
+    window.show_all()
+    window.present()
+    view.grab_focus()
+    x = display.Display()
+    x.create_resource_object("window", window.get_window().get_xid()).set_input_focus(X.RevertToParent, X.CurrentTime)
+    # The crash depends on WebKit sending selection changes to AT-SPI.
+    Atspi.init()
+    listener = Atspi.EventListener.new(lambda *args: None)
+    listener.register("object:text-caret-moved")
+    listener.register("object:text-selection-changed")
+    listener.register("object:state-changed:focused")
+    x.sync()
+    passed = False
+    view.get_accessible()
+
+    def finish(message):
+        nonlocal passed
+        print(message, flush=True)
+        passed = message.startswith("WEBKIT PASS")
+        Gtk.main_quit()
+
+    samples = {}
+
+    def on_title(webview, _):
+        title = webview.get_title() or ""
+        if title.startswith("GLASS "):
+            _, stage, name, *bounds = title.split()
+            pixels = Gdk.pixbuf_get_from_window(window.get_window(), *map(int, bounds)).get_pixels()
+            if stage == "visible":
+                samples[name] = pixels
+            elif samples.pop(name) != pixels:
+                finish("WEBKIT FAIL transcript visible through " + name + " composer")
+        if title.startswith("RESIZE ") and title[7:].isdigit():
+            window.resize(int(title[7:]), 900)
+        if title.startswith("SNAP toolbar-") and title[13:].isdigit() and os.environ.get("EDGE_CAPTURE"):
+            path = Path(os.environ["EDGE_CAPTURE"]) / (title.split()[1] + ".png")
+            w, h = window.get_size()
+            Gdk.pixbuf_get_from_window(window.get_window(), 0, h-170, w, 170).savev(str(path), "png", [], [])
+        if title in ("SNAP floating", "SNAP scrolling", "SNAP single", "SNAP context", "SNAP quota", "SNAP picker", "SNAP picker-banner") and os.environ.get("EDGE_CAPTURE"):
+            path = Path(os.environ["EDGE_CAPTURE"]) / (title.split()[1] + ".png")
+            w, h = window.get_size()
+            height = min(h, 680 if "picker" in title else 340 if title in ("SNAP floating", "SNAP scrolling", "SNAP single") else 520)
+            Gdk.pixbuf_get_from_window(window.get_window(), 0, h-height, w, height).savev(str(path), "png", [], [])
+        if title.startswith("AUDIT "):
+            print(title, flush=True)
+        if title == "PASTE IMAGE":
+            ctrl = x.keysym_to_keycode(XK.XK_Control_L)
+            v = x.keysym_to_keycode(XK.XK_v)
+            xtest.fake_input(x, X.KeyPress, ctrl)
+            xtest.fake_input(x, X.KeyPress, v)
+            xtest.fake_input(x, X.KeyRelease, v)
+            xtest.fake_input(x, X.KeyRelease, ctrl)
+            x.sync()
+        if title.startswith(("KEY Escape ", "KEY Tab ")):
+            code = x.keysym_to_keycode(XK.string_to_keysym(title.split()[1]))
+            xtest.fake_input(x, X.KeyPress, code)
+            xtest.fake_input(x, X.KeyRelease, code)
+            x.sync()
+        if title.startswith("CLICK "):
+            _, px, py, _ = title.split()
+            _, left, top = window.get_window().get_origin()
+            xtest.fake_input(x, X.MotionNotify, x=left + int(px), y=top + int(py))
+            xtest.fake_input(x, X.ButtonPress, 1)
+            xtest.fake_input(x, X.ButtonRelease, 1)
+            x.sync()
+        if title.startswith(("WEBKIT PASS", "WEBKIT FAIL")):
+            finish(title)
+
+    view.connect("notify::title", on_title)
+    view.connect("web-process-terminated", lambda _, reason: finish(f"CRASH {reason}"))
+    GLib.timeout_add_seconds(45, lambda: finish("TIMEOUT waiting for the dock"))
+    with ThreadingHTTPServer(("127.0.0.1", 0), Assets) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = 1420 if os.getenv("EDGE_VITE") else server.server_port
+        view.load_uri(f"http://127.0.0.1:{port}/")
+        Gtk.main()
+        server.shutdown()
+    window.destroy()
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

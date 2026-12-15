@@ -105,13 +105,7 @@ npm ci
 npm run tauri build
 ```
 
-Chạy kiểm tra và test (trừ `live_cli` vì bài test đó dùng tài khoản thật):
-
-```bash
-npm run check
-npx vitest run
-cargo test --manifest-path src-tauri/Cargo.toml --lib
-```
+Trên Linux, chạy các nhóm kiểm tra của đợt 4 và 5 bằng `npm run test:plans`. Dùng `npm run test:plans -- ui` để kiểm tra riêng giao diện và khôi phục WebKitGTK. Xem [hướng dẫn kiểm thử](docs/test-plans.vi.md) để biết các gói cần cài và phần cần thử trên máy thật.
 
 ## Giấy phép
 

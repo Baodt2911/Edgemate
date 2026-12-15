@@ -1,0 +1,62 @@
+# Kiểm thử Edgemate đợt 4 và 5
+
+Từ thư mục gốc trên Linux, chạy `npm run test:plans` trước khi bàn giao. Khi chỉ sửa giao diện, chọn `npm run test:plans -- ui`.
+
+| Lệnh | Phạm vi |
+| --- | --- |
+| `npm run test:plans -- ui` | Test giao diện, kiểm tra kiểu, build frontend, chạy dock trên WebKitGTK và kiểm tra khôi phục renderer |
+| `npm run test:plans -- 4` | Nhóm UI, cấu hình, context, quota, lịch sử, provider, phím tắt, thay đổi chiều rộng, CLI giả |
+| `npm run test:plans -- 5` | Nhóm UI, tìm và quản lý tiến trình CLI, guard, logic nền tảng, cấu hình Tauri, workflow, phiên bản, tài liệu |
+| `npm run test:plans` | Hợp hai nhóm 4 và 5, mỗi bước chung chỉ chạy một lần |
+
+## Chuẩn bị và đọc kết quả
+
+Cài phụ thuộc [build Linux](../README.vi.md), chạy `npm ci` khi mới lấy mã nguồn. Ngoài ra cần Bash, util-linux, procps, Xvfb, xauth, dbus-run-session và Python hệ thống có PyGObject với Gtk 3, WebKit2 4.1. Trên Ubuntu, các gói tương ứng gồm `xvfb xauth dbus-daemon python3-gi python3-xlib gir1.2-atspi-2.0 at-spi2-core gir1.2-gtk-3.0 gir1.2-webkit2-4.1`. Đợt 5 cần thêm PyYAML và `actionlint` trong PATH.
+
+Script in thư mục log ở dòng `Logs`. Mở `summary.txt` để xem các bước đã qua. Nếu một bước lỗi, script dừng với mã khác 0, in cuối log và giữ toàn bộ log của bước đó trong cùng thư mục. Chỉ coi lượt chạy hoàn thành khi có dòng `Local checks passed`. Nếu hiện `Waiting for machine capacity`, script đang chờ đủ 6 GiB RAM khả dụng, tải thấp hơn số lõi và không có Jest/Vitest khác chạy.
+
+Các bài test dùng CLI giả. Không đăng nhập, gửi prompt thật, sửa cài đặt của ứng dụng đang chạy, tạo tag hay tải gói lên GitHub. Bài WebKit dùng bản frontend vừa build trong màn hình ảo và mô phỏng IPC. Nó kiểm tra ba tab Settings, màu công tắc quota, sự kiện kéo và lưu độ rộng, 30 lần mở context và chọn agent/model bằng chuột X11 với AT-SPI sau câu trả lời tiếng Việt của ba agent giả, cùng 10 chu kỳ ẩn/hiện và lấy lại focus. Một bài riêng dừng renderer hai lần, kiểm tra tự tải lại và chờ mở lại cửa sổ nếu lỗi lặp ngay.
+
+## Kiểm tra nền ô nhập khi cuộn
+
+Bài WebKit so sánh các điểm ảnh bên trong ô nhập khi hiện và ẩn nội dung hội thoại đã cuộn, với cả ô nhập bình thường và nhiều dòng. Mặc định bài này chạy bản build. Để kiểm tra riêng CSS do Vite phục vụ, khi dev server đang mở ở cổng 1420, chạy `EDGE_VITE=1 EDGE_WIDTH=437 npm run test:webkit`.
+
+## Kiểm tra kéo mép cửa sổ Linux
+
+Chạy riêng `npm run test:resize` sau khi build bằng `cargo build --manifest-path src-tauri/Cargo.toml --locked -j 3` và mở Vite bằng `npm run dev` ở cổng 1420 nếu chưa có. Script mở bản debug của Edgemate trong Xvfb với cấu hình tạm và CLI giả. Nó kéo nhanh qua mép trái, đảo hướng, thả chuột trước khung hình tiếp theo và bấm đúp để về 420 px. Bài kiểm tra đối chiếu kích thước cửa sổ, vị trí mép phải, vùng chừa của X11 và chiều rộng đã lưu.
+
+## Phần cần kiểm tra trên máy thật
+
+### Đợt 4 và Linux X11
+
+- [ ] Khi ứng dụng khác đang có focus, bấm phím tắt toàn cục 20 lần ẩn/hiện theo cặp. Mỗi lần mở phải gõ được ngay, không thấy dock đen. Thử thêm biểu tượng khay và lệnh `--toggle`.
+- [ ] Trong một chat thử nghiệm, đổi Claude → Antigravity → Codex nhiều lần, chọn model, ẩn rồi mở lại. Kiểm tra tin nhắn cũ, trạng thái agent, con trỏ và bản nháp. Đổi agent không tự gửi tin.
+- [ ] Kéo mép trái tới hai giới hạn, thả chuột, nhấp đúp để về 420 px. Phóng to một cửa sổ khác để kiểm tra vùng chừa bên phải. Ẩn dock phải trả lại vùng này. Kiểm tra nền kính sau đổi hình nền và sau khởi động lại.
+- [ ] Ở 320 và 420 px, kiểm tra ba tab Settings, công tắc, độ tương phản, đổi ngôn ngữ, chọn thư mục và Esc. Thử phím tắt trùng. Ghi lại cấu hình cũ, kiểm tra lưu sau khi mở lại rồi hoàn nguyên.
+- [ ] Nếu có môi trường thử riêng, kiểm tra tự khởi động sau đăng nhập hệ điều hành, luồng đăng nhập và hủy đăng nhập. Không đăng xuất tài khoản đang dùng để thử.
+
+**Đợt 4, Task 16 còn riêng.** Chỉ thu mẫu thật sau khi chủ tài khoản cho phép dùng quota. Cần ghi nhận `rate_limit_event` của Claude, `thread/tokenUsage/updated` của Codex và `UsageUpdate` của Antigravity. Loại bỏ email, tổ chức và mã định danh trước khi đưa mẫu vào fixture. Script không thực hiện bước này. Khi gửi tiếp sau khi đổi agent, lịch sử chat có thể được chuyển sang nhà cung cấp mới, nên chỉ dùng dữ liệu thử.
+
+### Đợt 5
+
+Theo [checklist Windows và macOS](hardware-test-checklist.md) để kiểm tra phím tắt, focus, vùng màn hình, độ mờ, clipboard, terminal, thoát ứng dụng và trình cài đặt. Cần kết quả CI trên cả ba hệ điều hành. Trước khi phát hành, chạy thử workflow Release thủ công để kiểm tra sáu gói. Kiểm tra checksum ở bản nháp khi được phép tạo tag.
+
+## Kiểm tra focus sau câu trả lời trên Linux
+
+Chạy `npm run build` để cập nhật giao diện thử nghiệm. Bài kiểm tra độc lập `npm run test:focus` chạy trên Xvfb, dùng WebKitGTK với AT-SPI, chuột và bàn phím X11 mô phỏng. Nếu renderer chết, bài kiểm tra dừng để giữ nguyên dấu vết lỗi. Muốn chạy riêng từng trường hợp, dùng biến môi trường, ví dụ `EDGE_CASE=saved npm run test:focus`.
+
+| EDGE_CASE | Thao tác sau câu trả lời giả |
+| --- | --- |
+| `history`, `outside` | Lịch sử trống, đóng bằng Esc hoặc bấm ra ngoài |
+| `saved`, `saved-outside` | Lịch sử có hội thoại hiện tại, đóng bằng Esc hoặc bấm ra ngoài |
+| `row` | Bấm lại hàng của hội thoại hiện tại |
+| `switch-chat` | Đổi qua lại 10 lần giữa hai hội thoại, kiểm tra nội dung, focus và bản nháp |
+| `preview` | Mở hội thoại cũ, dán PNG bằng Ctrl+V trong Xvfb, mở ảnh, thử Enter, đóng bằng Esc, nút ✕ và bấm ra ngoài, rồi gỡ ảnh |
+| `tab` | Di chuyển qua các nút bằng Tab |
+| `menu` | Mở Settings, Provider, làm mới, ghi và hủy phím tắt |
+| `quota`, `dismiss` | Mở rồi đóng menu chuyển agent hoặc ẩn cảnh báo |
+| `new` | Tạo chat mới từ thanh trên và từ Context |
+
+Bộ `test:plans` tự chạy năm trường hợp `saved`, `saved-outside`, `row`, `switch-chat` và `preview` sau khi build.
+
+Trên Windows và macOS, thử lại các thao tác này với Narrator hoặc VoiceOver bật và tắt. Sau mỗi thao tác kiểm tra khả năng nhập tiếp, vị trí con trỏ, nội dung bản nháp và việc giao diện có tải lại ngoài ý muốn hay không. Bài kiểm tra Xvfb chỉ đại diện cho Linux.

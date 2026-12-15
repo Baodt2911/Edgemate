@@ -105,13 +105,7 @@ npm ci
 npm run tauri build
 ```
 
-Run checks and tests (excluding `live_cli`, which talks to real paid accounts):
-
-```bash
-npm run check
-npx vitest run
-cargo test --manifest-path src-tauri/Cargo.toml --lib
-```
+On Linux, run `npm run test:plans` for phases 4 and 5 or `npm run test:plans -- ui` for the dock and WebKitGTK recovery checks. These use simulated agents. See the [test guide in Vietnamese](docs/test-plans.vi.md) for prerequisites and [hardware checks](docs/hardware-test-checklist.md) for native desktop behavior.
 
 ## License
 
