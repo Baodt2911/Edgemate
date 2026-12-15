@@ -343,7 +343,7 @@ async fn login_times_out_after_the_limit() {
     until("failed", || login_of(&pm, AgentKind::Codex) == LoginState::Failed).await;
     assert!(logged(&log).contains("login-cancel:"), "the pending sign-in is cancelled: {}", logged(&log));
     let pid: u32 = logged(&log).lines().find(|l| l.starts_with("pid:")).unwrap()[4..].trim().parse().unwrap();
-    until("process gone", || !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))).await;
+    until("process gone", || !edgemate_lib::agent::process::process_running(pid)).await;
 }
 
 #[tokio::test]
@@ -607,9 +607,9 @@ async fn quit_cancels_pending_login() {
     pm.login(AgentKind::Codex).unwrap();
     until("url opened", || !opened.lock().unwrap().is_empty()).await;
     let pid: u32 = logged(&log).lines().find(|l| l.starts_with("pid:")).unwrap()[4..].trim().parse().unwrap();
-    assert!(std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z ")));
+    assert!(edgemate_lib::agent::process::process_running(pid));
     tokio::time::timeout(Duration::from_secs(5), pm.shutdown()).await.expect("shutdown hung");
-    assert!(!std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z ")), "the login process outlived Quit");
+    assert!(!edgemate_lib::agent::process::process_running(pid), "the login process outlived Quit");
     assert_eq!(pm.login(AgentKind::Codex), Err("busy".to_string()), "no sign-in after Quit");
     // A Claude sign-in that waits is stopped too.
     let (pm, _, _) = login_manager(fake(&[st(&state), lg(&log), ("FAKE_HANG_LOGIN", "1".into())]), &[]);
@@ -618,7 +618,7 @@ async fn quit_cancels_pending_login() {
     let pids: Vec<u32> = logged(&log).lines().filter(|l| l.starts_with("pid:")).map(|l| l[4..].trim().parse().unwrap()).collect();
     tokio::time::timeout(Duration::from_secs(5), pm.shutdown()).await.expect("shutdown hung");
     for p in pids {
-        until("claude login gone", || !std::fs::read_to_string(format!("/proc/{p}/stat")).is_ok_and(|s| !s.contains(") Z "))).await;
+        until("claude login gone", || !edgemate_lib::agent::process::process_running(p)).await;
     }
 }
 
@@ -641,7 +641,7 @@ async fn login_never_holds_a_probe_permit() {
 // ---- a Codex server that never answers `initialize` ----
 
 fn pid_gone(pid: u32) -> bool {
-    !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+    !edgemate_lib::agent::process::process_running(pid)
 }
 
 fn logged_pids(f: &tempfile::NamedTempFile) -> Vec<u32> {

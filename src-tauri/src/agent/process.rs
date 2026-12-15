@@ -108,9 +108,84 @@ pub fn safe_arg(s: &str) -> bool {
     (1..=128).contains(&s.len()) && !s.starts_with('-') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/@+[]-".contains(&b))
 }
 
+/// The process `pid` exists and is not a zombie.
+pub fn process_running(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| proc_stat_running(&s))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: signal 0 only checks that the process exists.
+        let alive = unsafe { libc::kill(pid as i32, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        alive
+            && std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().is_ok_and(|o| ps_stat_running(&String::from_utf8_lossy(&o.stdout)))
+    }
+    #[cfg(windows)]
+    {
+        // Filled in with the Windows module (OpenProcess + GetExitCodeProcess).
+        let _ = pid;
+        false
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// `/proc/<pid>/stat`: running unless the state field (after the last `)`, the name may
+/// contain parentheses) is `Z`.
+#[allow(dead_code)]
+pub(crate) fn proc_stat_running(stat: &str) -> bool {
+    match stat.rfind(')') {
+        Some(i) => stat[i + 1..].trim_start().chars().next().is_some_and(|c| c != 'Z'),
+        None => false,
+    }
+}
+
+/// `ps -o stat= -p <pid>` output: empty means gone, a state starting with `Z` is a zombie.
+#[allow(dead_code)]
+pub(crate) fn ps_stat_running(out: &str) -> bool {
+    out.trim().chars().next().is_some_and(|c| c != 'Z')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proc_stat_zombie_is_not_running() {
+        assert!(!proc_stat_running("123 (node) Z 1 123 123 0 -1"));
+        assert!(proc_stat_running("123 (node) S 1 123 123 0 -1"));
+        // A name that itself contains ") Z " must not read as a zombie.
+        assert!(proc_stat_running("123 (a) Z b) S 1 123 123 0 -1"));
+        assert!(!proc_stat_running("123 (a) Z b) Z 1 123 123 0 -1"));
+        assert!(!proc_stat_running(""));
+    }
+
+    #[test]
+    fn ps_stat_z_is_not_running() {
+        assert!(!ps_stat_running("Z+\n"));
+        assert!(!ps_stat_running("Z\n"));
+    }
+
+    #[test]
+    fn ps_stat_s_is_running() {
+        assert!(ps_stat_running("Ss\n"));
+        assert!(ps_stat_running("R\n"));
+    }
+
+    #[test]
+    fn ps_stat_empty_means_gone() {
+        assert!(!ps_stat_running(""));
+        assert!(!ps_stat_running("\n"));
+    }
+
+    #[test]
+    fn own_pid_is_running() {
+        assert!(process_running(std::process::id()));
+    }
 
     #[test]
     fn safe_arg_accepts_real_model_ids() {
@@ -170,7 +245,7 @@ mod tests {
         let mut line = String::new();
         BufReader::new(c.stdout.take().unwrap()).read_line(&mut line).await.unwrap();
         let gpid: i32 = line.trim().parse().unwrap();
-        let alive = |p: i32| std::fs::read_to_string(format!("/proc/{p}/stat")).is_ok_and(|s| !s.contains(") Z "));
+        let alive = |p: i32| process_running(p as u32);
         assert!(alive(gpid));
         c.tree().kill();
         let _ = c.wait().await;

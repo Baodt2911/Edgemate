@@ -90,7 +90,7 @@ async fn hung_probe_times_out_and_is_killed() {
         let pid: u32 = std::fs::read_to_string(log.path()).unwrap().lines().find(|l| l.starts_with("pid:")).unwrap()[4..].trim().parse().unwrap();
         let mut gone = false;
         for _ in 0..40 {
-            if !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z ")) {
+            if !edgemate_lib::agent::process::process_running(pid) {
                 gone = true;
                 break;
             }
@@ -137,7 +137,7 @@ async fn quit_kills_a_hung_probe() {
     let pid = pid.expect("probe never started");
     tokio::time::timeout(Duration::from_secs(3), store.shutdown()).await.expect("shutdown hung");
     // Gone (not merely signalled) by the time shutdown returns.
-    let alive = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
+    let alive = edgemate_lib::agent::process::process_running(pid);
     assert!(!alive, "probe {pid} outlived Quit");
     assert!(!store.refresh(spec(AgentKind::Codex, &[]), std::env::temp_dir(), T, |_| {}), "no probe may start after Quit");
 }
@@ -336,7 +336,7 @@ async fn forget_agent_erases_only_that_agent_and_stops_its_probe() {
     }
     let pid = pid.expect("probe never started");
     store.forget_agent(AgentKind::Codex).await;
-    let alive = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
+    let alive = edgemate_lib::agent::process::process_running(pid);
     assert!(!alive, "the probe of the signed-out agent is still running");
     assert!(!store.probing(AgentKind::Codex));
     assert!(!ran.load(std::sync::atomic::Ordering::SeqCst), "a cancelled probe reports nothing");

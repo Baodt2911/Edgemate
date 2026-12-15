@@ -674,24 +674,11 @@ impl CatalogStore {
         // Aborting dropped each probe (which signals its group); wait until they are really gone.
         let pids: Vec<u32> = self.live.lock().unwrap().drain().collect();
         for _ in 0..100 {
-            if !pids.iter().any(|p| process_running(*p)) {
+            if !pids.iter().any(|p| super::process::process_running(*p)) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }
-}
-
-/// A process exists and is not a zombie (Linux /proc; elsewhere assume gone).
-pub(crate) fn process_running(pid: u32) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = pid;
-        false
     }
 }
 

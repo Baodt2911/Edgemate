@@ -91,7 +91,7 @@ impl ProbeHub {
     async fn wait_gone(&self) {
         let pids: Vec<u32> = self.live.lock().unwrap().drain().collect();
         for _ in 0..100 {
-            if !pids.iter().any(|p| super::catalog::process_running(*p)) {
+            if !pids.iter().any(|p| super::process::process_running(*p)) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -181,7 +181,7 @@ mod tests {
     }
 
     fn running(pid: u32) -> bool {
-        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+        crate::agent::process::process_running(pid)
     }
 
     async fn gone(pid: u32) -> bool {

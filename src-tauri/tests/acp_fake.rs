@@ -31,7 +31,7 @@ fn drain(rx: &mut mpsc::UnboundedReceiver<AgentEvent>) -> Vec<AgentEvent> {
 }
 
 fn running(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+    edgemate_lib::agent::process::process_running(pid)
 }
 
 /// SIGKILL is delivered asynchronously; allow the kernel a moment.

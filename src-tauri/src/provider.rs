@@ -949,7 +949,7 @@ impl ProviderManager {
         }
         let pids: Vec<u32> = self.live.lock().unwrap().drain().collect();
         for _ in 0..100 {
-            if !pids.iter().any(|p| crate::agent::catalog::process_running(*p)) {
+            if !pids.iter().any(|p| crate::agent::process::process_running(*p)) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

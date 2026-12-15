@@ -18,7 +18,7 @@ async fn start(envs: &[(&str, &str)]) -> (Child, UnboundedReceiver<Value>, u32) 
 }
 
 fn running(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+    edgemate_lib::agent::process::process_running(pid)
 }
 
 async fn next(rx: &mut UnboundedReceiver<Value>) -> Option<Value> {
