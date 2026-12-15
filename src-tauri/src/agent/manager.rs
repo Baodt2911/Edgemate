@@ -35,6 +35,22 @@ pub trait AgentBackend: Send + Sync {
     }
     /// The agent's own session id once known (Codex thread, Claude session, ACP session).
     fn native_id(&self) -> Option<String>;
+    /// Add a message to the turn that runs now ("send now"): the agent reads it inside that turn.
+    async fn steer(&self, _p: Prompt) -> Result<(), SteerError> {
+        Err(SteerError::Unsupported)
+    }
+}
+
+/// Why a message could not join the running turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SteerError {
+    /// No turn runs (it ended meanwhile): send it as a new message instead.
+    NoTurn,
+    /// This agent cannot take a message during a turn.
+    Unsupported,
+    /// The agent refused it or the message could not be written.
+    Failed,
 }
 
 pub type CommandFor = Arc<dyn Fn(AgentKind) -> LaunchSpec + Send + Sync>;

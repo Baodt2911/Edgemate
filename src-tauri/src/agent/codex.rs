@@ -18,6 +18,8 @@ enum Cmd {
     Cancel(Arc<AtomicBool>),
     /// Read the account's rate limits on this process; None when the server refuses.
     RateLimits(oneshot::Sender<Option<Value>>),
+    /// A message for the running turn (`turn/steer`); answered with the server's reply.
+    Steer(Prompt, oneshot::Sender<Result<(), super::manager::SteerError>>),
     Shutdown,
 }
 
@@ -191,6 +193,8 @@ struct Conn {
     done_ids: std::collections::HashSet<String>,
     /// Rate-limit reads waiting for their answer, by request id.
     reads: std::collections::HashMap<u64, oneshot::Sender<Option<Value>>>,
+    /// `turn/steer` requests waiting for their answer, by request id.
+    steers: std::collections::HashMap<u64, oneshot::Sender<Result<(), super::manager::SteerError>>>,
 }
 
 impl Conn {
@@ -240,6 +244,10 @@ impl Conn {
         match (method, v.get("id").cloned()) {
             // A response: the only one we track is turn/start's (it carries the turn id).
             (None, Some(id)) => {
+                if let Some(tx) = id.as_u64().and_then(|i| self.steers.remove(&i)) {
+                    let _ = tx.send(if v.get("error").is_some() { Err(super::manager::SteerError::Failed) } else { Ok(()) });
+                    return;
+                }
                 if let Some(tx) = id.as_u64().and_then(|i| self.reads.remove(&i)) {
                     let _ = tx.send(if v.get("error").is_some() { None } else { v.get("result").cloned() });
                     return;
@@ -410,6 +418,31 @@ impl Conn {
                             self.interrupt().await;
                         }
                     }
+                    Some(Cmd::Steer(p, reply)) => {
+                        // Only into a turn the server named and that is not being stopped.
+                        let tid = self.turn.as_ref().filter(|t| t.deadline.is_none() && !t.flag.load(SeqCst)).and_then(|t| t.id.clone());
+                        match tid {
+                            None => {
+                                let _ = reply.send(Err(super::manager::SteerError::NoTurn));
+                            }
+                            Some(tid) => {
+                                let id = self.next;
+                                self.next += 1;
+                                let mut params = turn_params(&self.thread_id, &p);
+                                params["expectedTurnId"] = json!(tid);
+                                // A steer takes the input only (model and effort belong to the turn).
+                                if let Some(o) = params.as_object_mut() {
+                                    o.remove("model");
+                                    o.remove("effort");
+                                }
+                                if self.child.send(&json!({ "id": id, "method": "turn/steer", "params": params })).await.is_ok() {
+                                    self.steers.insert(id, reply);
+                                } else {
+                                    let _ = reply.send(Err(super::manager::SteerError::Failed));
+                                }
+                            }
+                        }
+                    }
                     Some(Cmd::RateLimits(reply)) => {
                         let id = self.next;
                         self.next += 1;
@@ -496,7 +529,7 @@ impl CodexBackend {
         };
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
-        let conn = Conn { telemetry, current_model, child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default(), reads: Default::default() };
+        let conn = Conn { telemetry, current_model, child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default(), reads: Default::default(), steers: Default::default() };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {
@@ -538,6 +571,14 @@ impl AgentBackend for CodexBackend {
         let (tx, rx) = oneshot::channel();
         self.tx.send(Cmd::RateLimits(tx)).ok()?;
         tokio::time::timeout(Duration::from_secs(10), rx).await.ok()?.ok().flatten()
+    }
+
+    async fn steer(&self, p: Prompt) -> Result<(), super::manager::SteerError> {
+        let (tx, rx) = oneshot::channel();
+        if self.tx.send(Cmd::Steer(p, tx)).is_err() {
+            return Err(super::manager::SteerError::Failed);
+        }
+        rx.await.unwrap_or(Err(super::manager::SteerError::Failed))
     }
 
     fn is_alive(&self) -> bool {

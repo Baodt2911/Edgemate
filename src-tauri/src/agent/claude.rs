@@ -17,6 +17,8 @@ use tokio::sync::{mpsc, oneshot};
 enum Cmd {
     Prompt(Prompt, EventTx, oneshot::Sender<()>, Arc<AtomicBool>),
     Cancel(Arc<AtomicBool>),
+    /// A message for the running turn; answered once it was written (or refused).
+    Steer(Prompt, oneshot::Sender<Result<(), super::manager::SteerError>>),
     Shutdown,
 }
 
@@ -454,6 +456,20 @@ impl Conn {
                             return;
                         }
                     }
+                    Some(Cmd::Steer(p, reply)) => {
+                        use super::manager::SteerError;
+                        // Only into a turn whose own message left and that is not being stopped.
+                        let open = self.turn.as_ref().is_some_and(|t| t.queued.is_none() && t.deadline.is_none() && !t.flag.load(SeqCst));
+                        let r = if !open {
+                            Err(SteerError::NoTurn)
+                        } else {
+                            match user_message(&p) {
+                                Ok(msg) if self.child.send(&msg).await.is_ok() => Ok(()),
+                                _ => Err(SteerError::Failed),
+                            }
+                        };
+                        let _ = reply.send(r);
+                    }
                     Some(Cmd::Cancel(f)) => {
                         let Some(t) = self.turn.as_mut() else { continue };
                         if !Arc::ptr_eq(&f, &t.flag) {
@@ -588,6 +604,14 @@ impl AgentBackend for ClaudeBackend {
 
     fn native_id(&self) -> Option<String> {
         self.native.lock().unwrap().clone()
+    }
+
+    async fn steer(&self, p: Prompt) -> Result<(), super::manager::SteerError> {
+        let (tx, rx) = oneshot::channel();
+        if self.tx.send(Cmd::Steer(p, tx)).is_err() {
+            return Err(super::manager::SteerError::Failed);
+        }
+        rx.await.unwrap_or(Err(super::manager::SteerError::Failed))
     }
 }
 

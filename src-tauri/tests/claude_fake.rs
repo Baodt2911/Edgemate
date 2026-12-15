@@ -1,7 +1,7 @@
 use edgemate_lib::agent::claude::ClaudeBackend;
 use edgemate_lib::agent::acp::{SpawnOpts, StartError};
 use edgemate_lib::agent::launch::LaunchSpec;
-use edgemate_lib::agent::manager::{AgentBackend, SessionManager};
+use edgemate_lib::agent::manager::{AgentBackend, SessionManager, SteerError};
 use edgemate_lib::agent::{AgentEvent, ErrorCode, Prompt, ToolKind};
 use edgemate_lib::config::AgentKind;
 use std::path::{Path, PathBuf};
@@ -672,4 +672,26 @@ async fn quota_error_from_rejected_event() {
 async fn plain_error_stays_request_failed() {
     assert_eq!(error_code_for("plain").await, ErrorCode::RequestFailed);
     assert_eq!(error_code_for("allowed_event").await, ErrorCode::RequestFailed);
+}
+
+#[tokio::test]
+async fn a_message_sent_during_a_turn_joins_it() {
+    let b = start(&[("FAKE_STEER_WAIT", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let steer = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        b.steer(Prompt::text("also BANANA")).await
+    };
+    let (_, r) = tokio::join!(b.prompt(Prompt::text("hi"), tx, no_stop()), steer);
+    assert_eq!(r, Ok(()));
+    let text: String = drain(&mut rx).into_iter().filter_map(|e| if let AgentEvent::TextDelta { text, .. } = e { Some(text) } else { None }).collect();
+    assert_eq!(text, "Hello steered:also BANANA");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn steering_with_no_turn_running_is_refused() {
+    let b = start(&[], SpawnOpts::default()).await;
+    assert_eq!(b.steer(Prompt::text("x")).await, Err(SteerError::NoTurn));
+    b.shutdown().await;
 }

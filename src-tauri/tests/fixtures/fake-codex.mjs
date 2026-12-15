@@ -41,6 +41,11 @@ async function runTurn(id) {
   out({ method: "item/started", params: { threadId: thread, turnId: id, item: { type: "userMessage", id: "u1" } } });
   out({ method: "item/started", params: { threadId: thread, turnId: id, item: { type: "agentMessage", id: "a1" } } });
   out({ method: "item/agentMessage/delta", params: { threadId: thread, turnId: id, itemId: "a1", delta: "Hello " } });
+  if (env.FAKE_STEER_WAIT === "1") {
+    const text = await new Promise((r) => (current.steer = r));
+    out({ method: "item/agentMessage/delta", params: { threadId: thread, turnId: id, itemId: "a1", delta: "steered:" + text } });
+    return completeTurn("completed");
+  }
   if (env.FAKE_CRASH === "1") process.exit(1);
   process.stdout.write("not json at all\n");
   out({ method: "item/agentMessage/delta", params: { threadId: thread, turnId: id, itemId: "a1", delta: "world" } });
@@ -120,6 +125,15 @@ rl.on("line", (line) => {
       current = { id };
       out({ id: m.id, result: { turn: { id, items: [], status: "inProgress", error: null } } });
       runTurn(id);
+      return;
+    }
+    case "turn/steer": {
+      log("steer:" + JSON.stringify(m.params));
+      // As the real server: only into the active turn whose id the client names.
+      if (!current || m.params.expectedTurnId !== current.id || m.params.threadId !== thread) return out({ id: m.id, error: { code: -32600, message: "expected active turn id" } });
+      out({ id: m.id, result: { turnId: current.id } });
+      const text = m.params.input.map((i) => i.text ?? "").join("");
+      if (current.steer) { const r = current.steer; current.steer = null; r(text); }
       return;
     }
     case "turn/interrupt":

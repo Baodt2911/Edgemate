@@ -12,6 +12,7 @@ let sid = "s1";
 const update = (u) => send({ method: "session/update", params: { sessionId: sid, update: u } });
 const usage = (used) => update({ sessionUpdate: "usage_update", used, size: 1048576 });
 let pendingPrompt = null;
+let steerFirst = null;
 log("pid:" + process.pid);
 
 if (env.FAKE_IGNORE_EOF === "1") setInterval(() => {}, 1000);
@@ -69,6 +70,19 @@ rl.on("line", (line) => {
         options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] } });
     }
     return;
+  }
+  if (m.method === "session/prompt" && env.FAKE_STEER_WAIT === "1" && steerFirst !== null) {
+    // A second prompt while one runs is steering (as agy): the first ends, this one continues.
+    log("steer:" + (m.params.prompt.find((b) => b.type === "text")?.text ?? ""));
+    send({ id: steerFirst, result: { stopReason: "end_turn" } });
+    steerFirst = null;
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "steered:" + (m.params.prompt.find((b) => b.type === "text")?.text ?? "") } });
+    return setTimeout(() => send({ id: m.id, result: { stopReason: "end_turn" } }), 100);
+  }
+  if (m.method === "session/prompt" && env.FAKE_STEER_WAIT === "1") {
+    steerFirst = m.id;
+    log("prompt");
+    return update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello " } });
   }
   if (m.method === "session/prompt") {
     pendingPrompt = m.id;

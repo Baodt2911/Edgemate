@@ -17,6 +17,7 @@ const ok = (id, response = {}) => out({ type: "control_response", response: { su
 let busy = false;
 let turns = 0;
 let lateCtx = null;
+let steerWait = null;
 const pending = new Map();
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("close", () => { if (env.FAKE_IGNORE_EOF !== "1") process.exit(0); });
@@ -59,6 +60,12 @@ async function turn() {
     return result({ subtype: "success", is_error: false, stop_reason: "end_turn", result: "" });
   }
   delta("Hello ");
+  if (env.FAKE_STEER_WAIT === "1") {
+    // A message written while the turn runs is read inside it (as the real CLI does).
+    const text = await new Promise((r) => (steerWait = r));
+    delta("steered:" + text);
+    return result({ subtype: "success", is_error: false, stop_reason: "end_turn", result: "" });
+  }
   if (env.FAKE_CRASH === "1") process.exit(1);
   process.stdout.write("not json at all\n");
   delta("world");
@@ -140,6 +147,12 @@ rl.on("line", (line) => {
       out({ type: "system", subtype: "status", status: "idle" });
       log("status-only");
       return;
+    }
+    if (busy && steerWait) {
+      const r = steerWait;
+      steerWait = null;
+      log("steer");
+      return r(m.message.content.map((c) => c.text ?? "").join(""));
     }
     log("prompt");
     // A context answer that came too late: it arrives with the next message.
