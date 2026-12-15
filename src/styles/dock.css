@@ -317,7 +317,7 @@ button{font:inherit;color:inherit}
 .hkctl{display:flex;align-items:center;gap:6px;margin-left:auto;flex-wrap:wrap;justify-content:flex-end}
 .hkfield{min-width:112px;border:1px solid rgba(255,255,255,.12);background:var(--g3);color:var(--txt);border-radius:8px;padding:5px 10px;font:12px ui-monospace,"JetBrains Mono",monospace;text-align:center;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
 .hkfield:hover{background:rgba(255,255,255,.18)}.hkfield.rec{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 16%,transparent);color:color-mix(in srgb,var(--acc) 76%,#fff);font-family:inherit}
-.hkerr{margin:-4px 0 8px;color:#ff9b9b;font-size:12px}
+.hkerr{flex-basis:100%;color:#ff9b9b;font-size:12px;line-height:1.4}
 
 /* Drag the left edge to resize (plan 4) */
 .dock>.rhandle{position:absolute;left:-1px;top:0;bottom:0;width:10px;z-index:30;cursor:ew-resize;touch-action:none;transition:background .15s}

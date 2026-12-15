@@ -280,6 +280,17 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
       await press("refresh", q(".prefresh"), () => q(".plogout"));
       await press("shortcuts", all(".stabs button")[2], () => q(".hkfield"));
       await press("record", q(".hkfield"), () => q(".hkfield.rec"));
+      if (i === 0) {
+        // A refused shortcut shows its reason: it must sit clear of the field and the row's rule.
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", bubbles: true, cancelable: true }));
+        await until("shortcut error", () => q(".hkerr"));
+        const row = q(".hkfield").closest(".srow").getBoundingClientRect(), err = q(".hkerr").getBoundingClientRect(), fld = q(".hkfield").getBoundingClientRect();
+        if (err.top < fld.bottom + 4) throw Error("error text touches the shortcut field");
+        if (row.bottom - err.bottom < 8) throw Error("error text lies on the row's rule: " + Math.round(row.bottom - err.bottom) + "px");
+        document.title = "SNAP ov-hotkey-error";
+        await wait(300);
+        await press("record again", q(".hkfield"), () => q(".hkfield.rec"));
+      }
       key("Escape");
       await until("stop recording", () => !q(".hkfield.rec"));
       await press("back", q(".sback"), () => !q(".settings"));

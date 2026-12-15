@@ -66,5 +66,5 @@
     {#if value !== defaultValue}<button type="button" class="qa hkdefault" onclick={() => save(defaultValue)}>{t("hkDefault", lang)}</button>{/if}
     <button type="button" class="hkfield" data-focus="native" class:rec onclick={start}>{rec ? t("hkRecording", lang) : value}</button>
   </span>
+  {#if error}<div class="hkerr" role="alert">{error}</div>{/if}
 </div>
-{#if error}<div class="hkerr" role="alert">{error}</div>{/if}
