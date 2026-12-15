@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { canDismiss } from "$lib/focusReturn";
   import { installFocusPolicy, clearCollapsedCaret } from "$lib/focus";
   import { available, returnFocus } from "$lib/focusReturn";
@@ -1181,7 +1182,7 @@
   {#if hotkeyWarn}
     <div class="toast persist">
       <span>{t("hotkeyError", lang, { message: hotkeyWarn })}</span>
-      <button type="button" class="ib sm" aria-label={t("dismiss", lang)} onclick={() => (hotkeyWarn = null)}>✕</button>
+      <button type="button" class="ib sm" aria-label={t("dismiss", lang)} onclick={() => (hotkeyWarn = null)}><Icon name="x" /></button>
     </div>
   {:else if toast}<div class="toast">{toast}</div>{/if}
   {#if quitBlocked !== null}

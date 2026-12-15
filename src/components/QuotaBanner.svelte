@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { t, type Lang } from "$lib/i18n";
   import { agentMeta } from "$lib/agents";
   import type { AgentKind, QuotaState } from "$lib/api";
@@ -32,6 +33,6 @@
   <div class={"qband " + band.level} role="status">
     <span class="qt">{text}</span>
     <SwitchAgent {lang} {running} {onopen} />
-    <button type="button" class="ib sm qx" aria-label={t("dismiss", lang)} onclick={() => ondismiss(key!)}>✕</button>
+    <button type="button" class="ib sm qx" aria-label={t("dismiss", lang)} onclick={() => ondismiss(key!)}><Icon name="x" /></button>
   </div>
 {/if}

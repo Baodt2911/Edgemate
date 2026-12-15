@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { mentionFor } from "$lib/mentions";
   import { tick, untrack } from "svelte";
   import { t, type Lang, type MsgKey } from "$lib/i18n";
@@ -331,7 +332,7 @@
         <div class="att" data-focus="keep">
           <button class="peek" type="button" aria-label={"[Image #" + (i + 1) + "]"} onclick={() => onimage(a.url, "[Image #" + (i + 1) + "]")}><img src={a.url} alt={"[Image #" + (i + 1) + "]"} /></button>
           <span class="no">#{i + 1}</span>
-          <button class="rm" type="button" aria-label={t("removeImage", lang)} title={t("removeImage", lang)} onclick={() => remove(a.id)}>✕</button>
+          <button class="rm" type="button" aria-label={t("removeImage", lang)} title={t("removeImage", lang)} onclick={() => remove(a.id)}><Icon name="x" /></button>
         </div>
       {/each}
     </div>

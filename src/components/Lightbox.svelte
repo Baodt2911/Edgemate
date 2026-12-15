@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { canDismiss } from "$lib/focusReturn";
   import { t, type Lang } from "$lib/i18n";
   let { url, label = "", lang, onclose }: { url: string | null; label?: string; lang: Lang; onclose: () => void } = $props();
@@ -28,7 +29,7 @@
 {#if url}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="lb" data-focus="keep" onclick={(e) => { if (e.target === e.currentTarget) onclose(); }}>
-    <button class="x" type="button" aria-label={t("closeImage", lang)} onclick={onclose}>✕</button>
+    <button class="x" type="button" aria-label={t("closeImage", lang)} onclick={onclose}><Icon name="x" /></button>
     <img src={url} alt={label} />
     {#if label}<div class="cap">{label}</div>{/if}
   </div>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { t, type Lang } from "$lib/i18n";
   import { agentMeta } from "$lib/agents";
   import { relativeTime, groupByDay } from "$lib/conversations";
@@ -58,7 +59,7 @@
         {#if confirmId === s.id}
           <button class="del confirm" type="button" onclick={() => { confirmId = null; ondelete(s.id); }}>{t("deleteChat", lang)}</button>
         {:else}
-          <button class="del" type="button" aria-label={t("deleteChat", lang)} title={t("deleteChat", lang)} onclick={() => (confirmId = s.id)}>✕</button>
+          <button class="del" type="button" aria-label={t("deleteChat", lang)} title={t("deleteChat", lang)} onclick={() => (confirmId = s.id)}><Icon name="x" /></button>
         {/if}
       </div>
     {/each}
@@ -71,7 +72,7 @@
       {#if confirmAll}
         <span>{t("deleteAllConfirm", lang)}</span>
         <button type="button" class="danger" onclick={() => { confirmAll = false; ondeleteall(); }}>{t("deleteAll", lang)}</button>
-        <button type="button" class="ib sm" aria-label={t("dismiss", lang)} onclick={() => (confirmAll = false)}>✕</button>
+        <button type="button" class="ib sm" aria-label={t("dismiss", lang)} onclick={() => (confirmAll = false)}><Icon name="x" /></button>
       {:else}
         <button type="button" class="link" onclick={() => (confirmAll = true)}>{t("deleteAll", lang)}</button>
       {/if}

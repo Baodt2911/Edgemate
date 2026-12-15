@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { t, type Lang } from "$lib/i18n";
   import { AGENTS, agentMeta } from "$lib/agents";
   import { effortsFor, type Choice } from "$lib/picker";
@@ -41,7 +42,7 @@
       {#each cat.models as m (m.id)}
         <div class={"mo" + (choice?.model === m.id ? " on" : "")} role="option" tabindex="0" aria-selected={choice?.model === m.id}
           onclick={() => onmodel(m.id)} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onmodel(m.id); } }}>
-          <div class="n">{m.name}</div><span class="ck">✓</span>
+          <div class="n">{m.name}</div><span class="ck"><Icon name="check" /></span>
         </div>
       {/each}
     </div>

@@ -376,3 +376,5 @@ button{font:inherit;color:inherit}
 /* An agent switch is a thin rule with its text, not a boxed notice. */
 .switchline{display:flex;align-items:center;gap:10px;margin:2px 0 16px;font-size:11.5px;color:var(--mut)}
 .switchline::before,.switchline::after{content:"";flex:1;height:1px;background:rgba(255,255,255,.12)}
+.icon{width:1em;height:1em;flex:none;display:inline-block;vertical-align:-.125em}
+.call .cs{display:inline-flex;align-items:center;gap:3px}

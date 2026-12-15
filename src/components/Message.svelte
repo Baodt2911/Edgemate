@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { renderMarkdown } from "$lib/markdown";
   import { activityLabel, type ActivitySummary } from "$lib/activity";
   import { noticeText, t, type Lang } from "$lib/i18n";
@@ -38,7 +39,6 @@
     }
     return text ? "" : t("working", lang);
   });
-  const mark = (c: ToolCall) => (c.ok === false ? "✕" + (c.exitCode != null ? " " + c.exitCode : "") : c.ok ? "✓" : "…");
 
   /** The user's text split around its image tokens (chips with a hover preview); a typed
    *  "[Image #1]" is only text. */
@@ -122,7 +122,7 @@
           {#each tools as c, i (i)}
             <div class="call" class:bad={c.ok === false}>
               <button type="button" class="ch" aria-expanded={!!openCalls[i]} disabled={!expandable(c)} onclick={() => (openCalls[i] = !openCalls[i])}>
-                <span class="ct" class:full={openCalls[i]}>{c.title || c.kind}</span><span class="cs">{mark(c)}</span>
+                <span class="ct" class:full={openCalls[i]}>{c.title || c.kind}</span><span class="cs">{#if c.ok === false}<Icon name="x" />{#if c.exitCode != null}{" " + c.exitCode}{/if}{:else if c.ok}<Icon name="check" />{:else}…{/if}</span>
               </button>
               {#if openCalls[i] && c.output}<pre>{c.output}</pre>{#if c.cut}<div class="cut">{t("outputCut", lang)}</div>{/if}{/if}
             </div>
