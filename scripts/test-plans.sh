@@ -40,7 +40,7 @@ step() {
       exit 1
     fi
     echo "PASS $label" | tee -a "$report/summary.txt"
-    grep -E 'test result:|Tests +[0-9]+ passed|^PASS:|^WEBKIT PASS' "$report/$label.log" || true
+    grep -E 'test result:|Tests +[0-9]+ passed|^PASS:|^WEBKIT PASS|^RESTORE PASS' "$report/$label.log" || true
   else
     echo "FAIL $label" | tee -a "$report/summary.txt"
     tail -45 "$report/$label.log"
@@ -86,4 +86,5 @@ for scenario in saved saved-outside row switch-chat preview actions stream menu 
   step "history-$scenario" env EDGE_CASE="$scenario" npm run test:focus
 done
 step renderer npm run test:renderer
+step restore npm run test:restore
 echo "Local checks passed. Live CLI, real desktop integration, Windows/macOS and release uploads are excluded." | tee -a "$report/summary.txt"

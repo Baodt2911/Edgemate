@@ -59,7 +59,7 @@ def main():
             png = base64.b64encode(icon.read_bytes()).decode("ascii")
             script = f"window.previewImage = 'data:image/png;base64,{png}';\n" + script
         script = f"window.focusCase = '{case}';\n" + (root / "scripts/webkit-focus.js").read_text(encoding="utf-8") + "\n" + script
-    if os.getenv("EDGE_LONG") or os.getenv("EDGE_CASE") == "actions":
+    if os.getenv("EDGE_LONG") or os.getenv("EDGE_RESTORE") or os.getenv("EDGE_CASE") == "actions":
         png = base64.b64encode((root / "src-tauri/icons/128x128.png").read_bytes()).decode("ascii")
         script = f"window.previewImage = 'data:image/png;base64,{png}';\n" + ((root / "scripts/webkit-long.js").read_text() if os.getenv("EDGE_LONG") else "") + "\n" + script
     if os.getenv("EDGE_STRESS"):
@@ -68,12 +68,24 @@ def main():
             source = source.replace(prefix, prefix.removeprefix("export "))
         png = base64.b64encode((root / "src-tauri/icons/128x128.png").read_bytes()).decode("ascii")
         script = f"window.previewImage = 'data:image/png;base64,{png}';\n" + source + "\n" + script
+    restore = bool(os.getenv("EDGE_RESTORE"))
+    # Fixture state that outlives the renderer, standing in for the Rust process. Never logged.
+    bridge = {"snapshot": None, "send": 0, "cancel": 0, "ready": 0}
+    expecting, terminated = False, 0
+    if restore:
+        script += "\n" + (root / "scripts/webkit-recovery.js").read_text(encoding="utf-8")
     os.chdir(root / "build")
     manager = WebKit2.UserContentManager()
-    manager.add_script(WebKit2.UserScript.new(
-        script, WebKit2.UserContentInjectedFrames.TOP_FRAME,
-        WebKit2.UserScriptInjectionTime.START, None, None,
-    ))
+
+    def inject():
+        state = f"window.restoreState = {json.dumps(bridge)};\n" if restore else ""
+        manager.remove_all_scripts()
+        manager.add_script(WebKit2.UserScript.new(
+            state + script, WebKit2.UserContentInjectedFrames.TOP_FRAME,
+            WebKit2.UserScriptInjectionTime.START, None, None,
+        ))
+
+    inject()
     view = WebKit2.WebView.new_with_user_content_manager(manager)
     window = Gtk.Window()
     window.set_default_size(int(os.environ.get("EDGE_WIDTH", 420)), 900)
@@ -96,7 +108,7 @@ def main():
     def finish(message):
         nonlocal passed
         print(message, flush=True)
-        passed = message.startswith("WEBKIT PASS")
+        passed = message.startswith("RESTORE PASS" if restore else "WEBKIT PASS")
         Gtk.main_quit()
 
     samples = {}
@@ -166,11 +178,35 @@ def main():
         if title.startswith("WEBKIT PASS") and os.getenv("EDGE_STRESS"):
             # A renderer that dies right after the last cycle must still fail the run.
             GLib.timeout_add(1500, finish, title)
-        elif title.startswith(("WEBKIT PASS", "WEBKIT FAIL")):
+        elif title.startswith(("WEBKIT PASS", "WEBKIT FAIL", "RESTORE PASS")):
             finish(title)
 
+    def on_restore(_, result):
+        nonlocal expecting
+        data = json.loads(result.get_js_value().to_string())
+        if data["type"] == "save":
+            bridge["snapshot"] = data["snapshot"]
+        elif data["type"] == "count" and data["cmd"] in ("send", "cancel", "ready"):
+            bridge[data["cmd"]] += 1
+        elif data["type"] == "ready-to-crash" and not terminated:
+            expecting = True
+            view.terminate_web_process()
+
+    def on_terminated(_, reason):
+        nonlocal expecting, terminated
+        # Only the one termination the fixture asked for is survivable.
+        if not expecting or reason != WebKit2.WebProcessTerminationReason.TERMINATED_BY_API:
+            finish(f"CRASH {reason}")
+            return
+        expecting, terminated = False, terminated + 1
+        inject()
+        GLib.idle_add(view.reload)
+
+    if restore:
+        manager.connect("script-message-received::restore", on_restore)
+        manager.register_script_message_handler("restore")
     view.connect("notify::title", on_title)
-    view.connect("web-process-terminated", lambda _, reason: finish(f"CRASH {reason}"))
+    view.connect("web-process-terminated", on_terminated)
     started = time.monotonic()
     limit = 900 if os.getenv("EDGE_STRESS") else 180 if os.getenv("EDGE_LONG") else 45
     GLib.timeout_add_seconds(limit, lambda: finish(f"TIMEOUT waiting for the dock at {view.get_title()}"))
@@ -181,6 +217,9 @@ def main():
         Gtk.main()
         server.shutdown()
     window.destroy()
+    if restore and (terminated, bridge["send"], bridge["cancel"], bridge["ready"]) != (1, 0, 0, 1):
+        print("RESTORE FAIL", terminated, {k: bridge[k] for k in ("send", "cancel", "ready")})
+        return 1
     return 0 if passed and (not os.getenv("EDGE_LONG") or len(metrics) == 3) else 1
 
 

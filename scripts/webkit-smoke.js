@@ -162,6 +162,7 @@
     await until("dock ready", () => q("textarea") && events["open-settings"] && !q(".dock.away"));
     if (window.auditLong) return window.auditLong({ q, all, until, click, emit });
     if (window.auditFocus) return window.auditFocus({ q, all, until, click, emit, calls, deferReply, finishFolder: path => finishFolder(path) });
+    if (window.auditRecovery) return window.auditRecovery({ q, all, until, click, emit });
     if (window.auditStress) return window.auditStress({ q, all, until, click, emit, calls });
     await settings();
     await checkToolbar();

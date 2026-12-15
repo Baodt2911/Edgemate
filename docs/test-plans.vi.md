@@ -75,6 +75,18 @@ Trên Windows và macOS, thử lại các thao tác này với Narrator hoặc V
 | Tìm kiếm, soạn tin, slider, switch, label, liên kết, vùng chọn, kéo mép | native | Tab, phím chỉnh sửa, mũi tên hoặc Space tùy control. Có thể đổi độ rộng trong Settings |
 | Ghi phím tắt | native tường minh | Tab rồi Enter, tổ hợp mới hoặc Escape |
 
+### Phục hồi xuyên tiến trình
+
+Ba tầng được ghi kết quả riêng, tầng này đạt không thay cho tầng khác.
+
+| Tầng | Lệnh | Chứng minh | Không chứng minh |
+| --- | --- | --- | --- |
+| Rust thật | `npm run test:renderer` | `watch_renderer` tải lại sau khi tiến trình web chết và chờ lần hiện tiếp theo | Giao diện khôi phục bản nháp |
+| Giao diện, Rust giả | `npm run test:restore` | Trang mới lấy snapshot, giữ bản nháp và ảnh trả về trễ, không gửi hay dừng lại lượt đang chạy | Lệnh Rust và recorder thật |
+| Đầu cuối trên bản QA | Thủ công, **NOT RUN** | Cả hai cùng lúc | |
+
+Ca đầu cuối: chạy bản QA với thư mục cấu hình và recorder tạm cùng CLI giả. Mở một chat đang trả lời, nhập bản nháp, dán một ảnh, đợi 1 giây rồi `kill` đúng tiến trình `WebKitWebProcess` của bản QA đó. Kiểm tra cửa sổ tải lại một lần, bản nháp và ảnh còn nguyên, câu trả lời không nhân đôi, CLI giả không nhận thêm prompt.
+
 ### Phân loại sự cố và thử GPU
 
 Dùng `python3 scripts/renderer-report.py` với stdin chỉ gồm tín hiệu và tên module đã lọc, ví dụ `SIGSEGV libnvidia-eglcore.so`. Kết quả chỉ cho biết frame xuất hiện. Không gửi core, câu hỏi, đường dẫn hoặc ảnh. Log của dock cho biết lần reload, chờ map và khôi phục xong. Bản nháp chỉ phục hồi đến lần Rust xác nhận trong RAM, mất khi Quit. Kiểm tra lịch sử nếu gửi tin chưa có phản hồi.
