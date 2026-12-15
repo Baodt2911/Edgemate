@@ -2,6 +2,7 @@
   import { t, type Lang } from "$lib/i18n";
   import { AGENTS, agentMeta } from "$lib/agents";
   import { effortsFor, type Choice } from "$lib/picker";
+  import { checkCliCmd } from "$lib/install";
   import type { AgentKind, Catalog, ProviderStatus } from "$lib/api";
   import SignIn from "./SignIn.svelte";
 
@@ -23,14 +24,14 @@
   <div class="agents" role="tablist">
     {#each AGENTS as a (a.kind)}
       <button type="button" role="tab" class={"ag" + (a.kind === agent ? " on" : "")} aria-selected={a.kind === agent}
-        disabled={catalogs[a.kind]?.status === "not_found"} title={catalogs[a.kind]?.status === "not_found" ? t("pickNotFound", lang, { cli: a.cli }) + " which " + a.cli : a.name}
+        disabled={catalogs[a.kind]?.status === "not_found"} title={catalogs[a.kind]?.status === "not_found" ? t("pickNotFound", lang, { cli: a.cli }) + " " + checkCliCmd(a.cli) : a.name}
         onclick={() => onagent(a.kind)}><img class="agico" class:inv={a.invert} src={a.icon} alt="" />{a.name}</button>
     {/each}
   </div>
   {#if !cat || cat.status === "loading"}
     <div class="pnote">{t("pickLoading", lang)}</div>
   {:else if cat.status === "not_found"}
-    <div class="pnote">{t("pickNotFound", lang, { cli: meta.cli })} <code>which {meta.cli}</code></div>
+    <div class="pnote">{t("pickNotFound", lang, { cli: meta.cli })} <code>{checkCliCmd(meta.cli)}</code></div>
   {:else if cat.status === "signed_out"}
     <div class="pnote">{t("pickSignedOut", lang, { agent: meta.name })}<SignIn {lang} {agent} status={providers.find((p) => p.agent === agent)} tried={tried === agent} {onlogin} {oncancel} {oncopy} /></div>
   {:else if cat.status === "failed" && cat.models.length === 0}

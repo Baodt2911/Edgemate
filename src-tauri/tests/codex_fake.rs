@@ -222,7 +222,8 @@ async fn missing_codex_is_not_found() {
     let m = SessionManager::new(|_| LaunchSpec { kind: AgentKind::Codex, program: "codex-does-not-exist".into(), args: vec![], envs: vec![] });
     let (tx, mut rx) = mpsc::unbounded_channel();
     m.send("c1", AgentKind::Codex, std::env::temp_dir(), "hi".into(), tx).await;
-    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::Error { code: ErrorCode::NotFound, hint: Some(h), .. }) if h == "which codex"));
+    let expected = if cfg!(windows) { "where codex" } else { "which codex" };
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::Error { code: ErrorCode::NotFound, hint: Some(h), .. }) if h == expected));
 }
 
 #[tokio::test]

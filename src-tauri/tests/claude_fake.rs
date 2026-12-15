@@ -258,7 +258,8 @@ async fn missing_claude_is_not_found() {
     let m = SessionManager::new(|_| LaunchSpec { kind: AgentKind::Claude, program: "claude-does-not-exist".into(), args: vec![], envs: vec![] });
     let (tx, mut rx) = mpsc::unbounded_channel();
     m.send("c1", AgentKind::Claude, std::env::temp_dir(), "hi".into(), tx).await;
-    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::Error { code: ErrorCode::NotFound, hint: Some(h), .. }) if h == "which claude"));
+    let expected = if cfg!(windows) { "where claude" } else { "which claude" };
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::Error { code: ErrorCode::NotFound, hint: Some(h), .. }) if h == expected));
 }
 
 #[tokio::test]

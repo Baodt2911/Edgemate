@@ -14,7 +14,8 @@ use super::{
 use crate::config::dock_bounds_for;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSApplication, NSFloatingWindowLevel, NSNormalWindowLevel, NSWindow, NSWindowCollectionBehavior,
+    NSApplication, NSFloatingWindowLevel, NSNormalWindowLevel, NSResponder, NSWindow,
+    NSWindowCollectionBehavior,
 };
 use std::sync::atomic::Ordering;
 use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
@@ -71,6 +72,23 @@ fn activate_app() {
     }
 }
 
+/// Focus the inner `WKWebView` (not `contentView()`, which is wry's `WryWebViewParent` container).
+fn focus_webview(win: &WebviewWindow) {
+    let _ = win.with_webview(|wv| {
+        let wv_ptr = wv.inner();
+        let win_ptr = wv.ns_window();
+        if !wv_ptr.is_null() && !win_ptr.is_null() {
+            // SAFETY: called on the main thread while the webview and its NSWindow are alive;
+            // `WKWebView` inherits from `NSView -> NSResponder`.
+            unsafe {
+                let ns = &*(win_ptr as *const NSWindow);
+                let responder = &*(wv_ptr as *const NSResponder);
+                let _ = ns.makeFirstResponder(Some(responder));
+            }
+        }
+    });
+}
+
 impl DockPlatform for MacDock {
     fn prepare(&self, app: &AppHandle, win: &WebviewWindow) {
         let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -98,10 +116,8 @@ impl DockPlatform for MacDock {
         activate_app();
         if let Some(ns) = ns_window(win) {
             ns.makeKeyAndOrderFront(None);
-            if let Some(view) = ns.contentView() {
-                let _ = ns.makeFirstResponder(Some(&*view));
-            }
         }
+        focus_webview(win);
         Some(rect)
     }
 
@@ -120,10 +136,8 @@ impl DockPlatform for MacDock {
         activate_app();
         if let Some(ns) = ns_window(win) {
             ns.makeKeyWindow();
-            if let Some(view) = ns.contentView() {
-                let _ = ns.makeFirstResponder(Some(&*view));
-            }
         }
+        focus_webview(win);
     }
 
     fn resize(&self, app: &AppHandle, win: &WebviewWindow, width_logical: u32, final_commit: bool) -> Option<Rect> {

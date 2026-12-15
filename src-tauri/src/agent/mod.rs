@@ -151,7 +151,8 @@ mod tests {
     #[test]
     fn hints_are_fixed_per_code() {
         assert_eq!(hint_for(AgentKind::Agy, ErrorCode::AuthRequired).as_deref(), Some("agy login"));
-        assert_eq!(hint_for(AgentKind::Agy, ErrorCode::NotFound).as_deref(), Some("which agy"));
+        let expected_not_found = if cfg!(windows) { "where agy" } else { "which agy" };
+        assert_eq!(hint_for(AgentKind::Agy, ErrorCode::NotFound).as_deref(), Some(expected_not_found));
         assert_eq!(hint_for(AgentKind::Agy, ErrorCode::Crashed), None);
     }
 

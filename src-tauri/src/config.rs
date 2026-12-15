@@ -222,8 +222,9 @@ mod tests {
         let plan3 = r#"{"hotkey_toggle":"Ctrl+Alt+A","dock_width":420,"language":"vi","default_agent":"agy","default_cwd":"/tmp/w","last_agent":"codex","choices":{}}"#;
         std::fs::write(d.path().join("config.json"), plan3).unwrap();
         let c = load(d.path());
-        assert_eq!(c.hotkey_new_chat, "Ctrl+N");
-        assert_eq!(c.hotkey_model, "Ctrl+Shift+M");
+        let def = default_hotkeys(crate::platform::Os::current());
+        assert_eq!(c.hotkey_new_chat, def.new_chat);
+        assert_eq!(c.hotkey_model, def.model);
         assert_eq!(c.glass_opacity, 100);
         assert!(c.show_quota);
         assert!(!c.autostart);

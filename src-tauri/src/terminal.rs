@@ -94,6 +94,17 @@ pub fn candidates(bin: &Path, args: &[String]) -> Vec<(String, Vec<String>)> {
     candidates_for(Os::current(), bin, args, &|p| crate::agent::launch::find_program(p).is_some(), None)
 }
 
+/// Build an outer-quoted command payload for Windows `cmd /k`, so `cmd.exe` strips only the
+/// outer quote pair and preserves spaces/parentheses inside `bin` and `args`.
+pub fn win_cmd_k_raw_arg(bin: &Path, args: &[String]) -> String {
+    let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+    let mut parts = vec![quote(&bin.display().to_string())];
+    for a in args {
+        parts.push(quote(a));
+    }
+    format!("\"{}\"", parts.join(" "))
+}
+
 /// Start the first terminal that exists, running `bin args…`. False when none could be started.
 /// The terminal is not waited for: the caller reads the sign-in state instead.
 pub fn launch(bin: &Path, args: &[String]) -> bool {
@@ -126,14 +137,40 @@ pub fn launch(bin: &Path, args: &[String]) -> bool {
     );
     for (program, argv) in list {
         let Some(path) = crate::agent::launch::find_program(&program) else { continue };
-        let mut cmd = std::process::Command::new(path);
-        cmd.args(argv).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         #[cfg(windows)]
-        {
+        let spawned = {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0100_0000); // CREATE_BREAKAWAY_FROM_JOB
-        }
-        if let Ok(mut child) = cmd.spawn() {
+            let build_cmd = |breakaway: bool| {
+                let mut cmd = std::process::Command::new(&path);
+                if program == "cmd" {
+                    cmd.args(["/c", "start", "", "cmd", "/k"]).raw_arg(win_cmd_k_raw_arg(bin, args));
+                } else {
+                    cmd.args(&argv);
+                }
+                cmd.stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                if breakaway {
+                    cmd.creation_flags(0x0100_0000); // CREATE_BREAKAWAY_FROM_JOB
+                }
+                cmd
+            };
+            match build_cmd(true).spawn() {
+                Ok(c) => Ok(c),
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => build_cmd(false).spawn(),
+                Err(e) => Err(e),
+            }
+        };
+        #[cfg(not(windows))]
+        let spawned = {
+            let mut cmd = std::process::Command::new(path);
+            cmd.args(argv)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            cmd.spawn()
+        };
+        if let Ok(mut child) = spawned {
             // Reap it when it ends, without holding anything up.
             std::thread::spawn(move || {
                 let _ = child.wait();
@@ -259,5 +296,11 @@ mod tests {
         use crate::platform::Os;
         let c = candidates_for(Os::MacOs, Path::new("/usr/bin/agy"), &["login".into()], &|_| true, None);
         assert!(c.is_empty());
+    }
+
+    #[test]
+    fn win_cmd_k_quotes_path_with_spaces_and_parens() {
+        let raw = win_cmd_k_raw_arg(Path::new("C:\\Program Files (x86)\\Claude\\claude.cmd"), &["auth".into(), "login".into()]);
+        assert_eq!(raw, "\"\"C:\\Program Files (x86)\\Claude\\claude.cmd\" \"auth\" \"login\"\"");
     }
 }

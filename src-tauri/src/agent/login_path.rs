@@ -76,6 +76,13 @@ pub fn merge_path(login: &str, current: &str, extra: &[PathBuf]) -> OsString {
     OsString::from(parts.join(":"))
 }
 
+/// Merge login-shell PATH (when found) with current PATH and extra dirs; falls back to
+/// current + extra dirs when the login shell read timed out or returned no markers.
+pub fn resolve_or_fallback(login: Option<&str>, current: &str, extra: &[PathBuf]) -> Option<OsString> {
+    let merged = merge_path(login.unwrap_or(""), current, extra);
+    (!merged.is_empty()).then_some(merged)
+}
+
 static STARTED: AtomicBool = AtomicBool::new(false);
 static CACHE: OnceLock<Option<OsString>> = OnceLock::new();
 static DONE: OnceLock<Notify> = OnceLock::new();
@@ -111,38 +118,6 @@ async fn read_login_path() -> Option<OsString> {
     use crate::platform::Os;
     use tokio::io::AsyncReadExt;
 
-    let etc = std::fs::read_to_string("/etc/shells").unwrap_or_default();
-    let shell = pick_shell(std::env::var("SHELL").ok().as_deref(), &etc);
-    let kind = shell_kind(&shell);
-    let mut child = spawn(SpawnSpec {
-        program: PathBuf::from(&shell),
-        args: command_args(kind),
-        envs: vec![],
-        cwd: None,
-        stdin: Pipe::Null,
-        stdout: Pipe::Piped,
-        stderr: Pipe::Null,
-    })
-    .ok()?;
-    let tree = child.tree();
-    let mut stdout = child.stdout.take()?;
-
-    let read_fut = async move {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf).await;
-        let _ = child.wait().await;
-        String::from_utf8_lossy(&buf).into_owned()
-    };
-
-    let output = match tokio::time::timeout(Duration::from_secs(3), read_fut).await {
-        Ok(s) => s,
-        Err(_) => {
-            tree.kill();
-            return None;
-        }
-    };
-
-    let login = parse_marked(&output)?;
     let current = std::env::var("PATH").unwrap_or_default();
     let list_dir = |dir: &Path| -> Vec<String> {
         std::fs::read_dir(dir)
@@ -154,7 +129,41 @@ async fn read_login_path() -> Option<OsString> {
             .collect()
     };
     let extras = extra_dirs(Os::MacOs, &|k| std::env::var(k).ok(), dirs::home_dir(), "", &list_dir);
-    Some(merge_path(&login, &current, &extras))
+
+    let etc = std::fs::read_to_string("/etc/shells").unwrap_or_default();
+    let shell = pick_shell(std::env::var("SHELL").ok().as_deref(), &etc);
+    let kind = shell_kind(&shell);
+    let Ok(mut child) = spawn(SpawnSpec {
+        program: PathBuf::from(&shell),
+        args: command_args(kind),
+        envs: vec![],
+        cwd: None,
+        stdin: Pipe::Null,
+        stdout: Pipe::Piped,
+        stderr: Pipe::Null,
+    }) else {
+        return resolve_or_fallback(None, &current, &extras);
+    };
+
+    let mut stdout = child.stdout.take();
+    let read_fut = async {
+        let mut buf = Vec::new();
+        if let Some(s) = stdout.as_mut() {
+            let _ = s.read_to_end(&mut buf).await;
+        }
+        let _ = child.wait().await;
+        String::from_utf8_lossy(&buf).into_owned()
+    };
+
+    let login = match tokio::time::timeout(Duration::from_secs(3), read_fut).await {
+        Ok(s) => parse_marked(&s),
+        Err(_) => {
+            child.kill_and_wait().await;
+            None
+        }
+    };
+
+    resolve_or_fallback(login.as_deref(), &current, &extras)
 }
 
 /// Wait up to `timeout` for the background login-shell PATH read (returns immediately if never started).
@@ -236,5 +245,13 @@ mod tests {
         let res = wait(Duration::from_secs(3)).await;
         assert!(res.is_none());
         assert!(start.elapsed() < Duration::from_millis(100), "took {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn fallback_path_keeps_current_and_extra_dirs_when_login_fails() {
+        let res = resolve_or_fallback(None, "/usr/bin:/bin", &[PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/bin")]);
+        assert_eq!(res.as_deref().map(|s| s.to_string_lossy().into_owned()).as_deref(), Some("/usr/bin:/bin:/opt/homebrew/bin"));
+        let res2 = resolve_or_fallback(Some("/nvm/bin"), "/usr/bin", &[PathBuf::from("/opt/homebrew/bin")]);
+        assert_eq!(res2.as_deref().map(|s| s.to_string_lossy().into_owned()).as_deref(), Some("/nvm/bin:/usr/bin:/opt/homebrew/bin"));
     }
 }

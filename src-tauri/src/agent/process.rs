@@ -38,6 +38,7 @@ pub struct GuardedChild {
     pub stderr: Option<ChildStderr>,
     child: tokio::process::Child,
     tree: TreeHandle,
+    unregistered: bool,
 }
 
 /// Kills a command's whole process tree. Cheap to clone; safe to call more than once.
@@ -87,16 +88,45 @@ impl GuardedChild {
         self.child.id()
     }
 
+    pub fn is_unregistered(&self) -> bool {
+        self.unregistered
+    }
+
+    fn unregister_once(&mut self) {
+        if !self.unregistered {
+            self.unregistered = true;
+            if let Some(pid) = self.tree.pid {
+                guard_unregister(pid);
+            }
+        }
+    }
+
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         let res = self.child.wait().await;
-        if let Some(pid) = self.tree.pid {
-            guard_unregister(pid);
-        }
+        self.unregister_once();
         res
+    }
+
+    /// Kill the child's whole process tree, reap the leader (bounded), and unregister from the guard.
+    pub async fn kill_and_wait(&mut self) {
+        self.tree.kill();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), self.child.wait()).await;
+        self.unregister_once();
     }
 
     pub fn tree(&self) -> TreeHandle {
         self.tree.clone()
+    }
+}
+
+impl Drop for GuardedChild {
+    fn drop(&mut self) {
+        if !self.unregistered {
+            self.tree.kill();
+            if let Ok(Some(_)) = self.child.try_wait() {
+                self.unregister_once();
+            }
+        }
     }
 }
 
@@ -225,7 +255,7 @@ pub fn spawn(spec: SpawnSpec) -> io::Result<GuardedChild> {
         #[cfg(windows)]
         job,
     };
-    Ok(GuardedChild { stdin: child.stdin.take(), stdout: child.stdout.take(), stderr: child.stderr.take(), child, tree })
+    Ok(GuardedChild { stdin: child.stdin.take(), stdout: child.stdout.take(), stderr: child.stderr.take(), child, tree, unregistered: false })
 }
 
 /// An argument value that is safe to pass on any OS, `cmd.exe` shims included: only
@@ -404,5 +434,25 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         panic!("grandchild {gpid} still alive");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_and_wait_reaps_child_and_marks_unregistered() {
+        let mut c = spawn(SpawnSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "sleep 30".into()],
+            envs: vec![],
+            cwd: None,
+            stdin: Pipe::Null,
+            stdout: Pipe::Null,
+            stderr: Pipe::Null,
+        })
+        .unwrap();
+        let pid = c.id().unwrap();
+        assert!(process_running(pid));
+        c.kill_and_wait().await;
+        assert!(!process_running(pid), "child {pid} still alive after kill_and_wait");
+        assert!(c.is_unregistered(), "kill_and_wait must unregister from guard");
     }
 }

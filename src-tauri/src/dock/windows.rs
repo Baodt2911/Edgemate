@@ -96,13 +96,14 @@ fn ensure_registered(hwnd: HWND) -> bool {
     if !shell_tray_present() {
         return false;
     }
-    let mut st = STATE.lock().unwrap();
-    if st.registered {
+    if STATE.lock().unwrap().registered {
         return true;
     }
+    // Never hold STATE across SHAppBarMessage: Explorer may synchronously dispatch a Win32 message
+    // into subclass_proc on the UI thread, which would deadlock a non-reentrant Mutex.
     let mut abd = abd_for(hwnd);
     let ok = unsafe { SHAppBarMessage(ABM_NEW, &mut abd) } != 0;
-    st.registered = ok;
+    STATE.lock().unwrap().registered = ok;
     ok
 }
 

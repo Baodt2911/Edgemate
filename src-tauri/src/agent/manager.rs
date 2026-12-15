@@ -1092,7 +1092,8 @@ mod tests {
         match rx.recv().await {
             Some(AgentEvent::Error { code, hint, .. }) => {
                 assert_eq!(code, ErrorCode::NotFound);
-                assert_eq!(hint.as_deref(), Some("which agy"));
+                let expected = if cfg!(windows) { "where agy" } else { "which agy" };
+                assert_eq!(hint.as_deref(), Some(expected));
             }
             other => panic!("{other:?}"),
         }

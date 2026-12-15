@@ -5,6 +5,7 @@
   import HotkeyField from "./HotkeyField.svelte";
   import * as api from "$lib/api";
   import { planLabel } from "$lib/quota";
+  import { checkCliCmd } from "$lib/install";
   import type { AgentKind, AppConfig, ProviderStatus } from "$lib/api";
 
   /** The settings panel (over the chat). Every change is saved at once; the page shows the config Rust returns. */
@@ -149,7 +150,8 @@
           </div>
           <div class="pstatus">{statusText(p)}</div>
           {#if p?.auth_status === "not_found"}
-            <button type="button" class="hintcmd" title={t("copy", lang)} onclick={() => copy("which " + a.cli)}><code>which {a.cli}</code></button>
+            {@const checkCmd = checkCliCmd(a.cli)}
+            <button type="button" class="hintcmd" title={t("copy", lang)} onclick={() => copy(checkCmd)}><code>{checkCmd}</code></button>
           {:else if p?.login === "waiting"}
             <div class="signin"><span>{t("waitingLogin", lang)}</span><button type="button" class="qa" onclick={() => oncancel(a.kind)}>{t("cancel", lang)}</button></div>
           {:else if p?.login === "manual_required"}

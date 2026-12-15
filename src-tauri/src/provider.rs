@@ -189,24 +189,30 @@ pub async fn run_oneshot_in(spec: &LaunchSpec, timeout: Duration, want_stdout: b
     }) else {
         return OneShotResult::Failed;
     };
+    let pid = child.id();
     let _group = Group(child.tree());
-    if let (Some(l), Some(pid)) = (live, child.id()) {
-        l.lock().unwrap().insert(pid);
+    if let (Some(l), Some(p)) = (live, pid) {
+        l.lock().unwrap().insert(p);
     }
     let stdout = child.stdout.take();
-    let work = async {
-        let mut out = Vec::new();
-        let read = async {
-            if let Some(s) = stdout {
-                let _ = s.take(MAX_OUT).read_to_end(&mut out).await;
-            }
+    let ended = {
+        let work = async {
+            let mut out = Vec::new();
+            let read = async {
+                if let Some(s) = stdout {
+                    let _ = s.take(MAX_OUT).read_to_end(&mut out).await;
+                }
+            };
+            let (status, _) = tokio::join!(child.wait(), read);
+            (status, out)
         };
-        let (status, _) = tokio::join!(child.wait(), read);
-        (status, out)
+        tokio::time::timeout(timeout, work).await
     };
-    let ended = tokio::time::timeout(timeout, work).await;
-    if let (Ok(_), Some(l), Some(pid)) = (&ended, live, child.id()) {
-        l.lock().unwrap().remove(&pid);
+    if ended.is_err() {
+        child.kill_and_wait().await;
+    }
+    if let (Some(l), Some(p)) = (live, pid) {
+        l.lock().unwrap().remove(&p);
     }
     match ended {
         Err(_) => OneShotResult::TimedOut,

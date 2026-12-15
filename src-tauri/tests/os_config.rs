@@ -52,10 +52,16 @@ fn bundle_targets_per_os() {
 }
 
 #[test]
-fn macos_signs_ad_hoc_and_enables_private_api() {
+fn macos_signs_ad_hoc_and_matches_cargo_features() {
     let mac = read_json("tauri.macos.conf.json");
-    assert_eq!(mac["app"]["macOSPrivateApi"].as_bool(), Some(true));
     assert_eq!(mac["bundle"]["macOS"]["signingIdentity"].as_str(), Some("-"));
+    // tauri-build 2.8 enforces exact feature parity across Cargo.toml and config;
+    // tauri 2.13 always enables macOS private APIs natively, so macOSPrivateApi must not be set
+    // unless Cargo.toml enables `macos-private-api`.
+    let cargo = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    let has_feature = cargo.contains("macos-private-api");
+    let has_config = mac["app"].get("macOSPrivateApi").and_then(Value::as_bool) == Some(true);
+    assert_eq!(has_config, has_feature, "macOSPrivateApi in tauri.macos.conf.json must match Cargo.toml features");
 }
 
 #[test]

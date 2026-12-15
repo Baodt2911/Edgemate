@@ -1879,7 +1879,12 @@ mod tests {
 
     #[test]
     fn set_hotkey_duplicate_is_refused_and_not_saved() {
-        let cur = AppConfig::default();
+        let cur = AppConfig {
+            hotkey_toggle: "Ctrl+Alt+A".into(),
+            hotkey_new_chat: "Ctrl+N".into(),
+            hotkey_model: "Ctrl+Shift+M".into(),
+            ..AppConfig::default()
+        };
         let calls = std::cell::Cell::new(0);
         let mut replace = |_: &str, _: &str| {
             calls.set(calls.get() + 1);

@@ -7,3 +7,8 @@ export function installLine(h: InstallHint, lang: Lang): string | null {
   if (h.url) return `${t("installPage", lang)} ${h.url}`;
   return null;
 }
+
+/** Command the user runs in a terminal to check whether `cli` is on PATH (`where` on Windows, `which` elsewhere). */
+export function checkCliCmd(cli: string, userAgent = typeof navigator !== "undefined" ? navigator.userAgent : ""): string {
+  return `${/Windows/i.test(userAgent) ? "where" : "which"} ${cli}`;
+}
