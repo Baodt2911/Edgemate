@@ -63,7 +63,15 @@
         case "save_attachment": return "/mock/file.png";
         case "open_conversation": case "hotkey_error": case "glass_mode": case "glass_background":
         case "set_choice": case "install_hint": case "focus_dock": case "plugin:event|unlisten": return null;
-        case "set_dock_collapsed": window.dockBase ??= innerWidth; document.title = "RESIZE " + (args.collapsed ? 52 : window.dockBase); return args.collapsed ? 52 : window.dockBase;
+        case "set_dock_collapsed": {
+          // Like the native command: it answers once the window really has its new width.
+          window.dockBase ??= innerWidth;
+          const target = args.collapsed ? 52 : window.dockBase;
+          document.title = "RESIZE " + target;
+          const deadline = performance.now() + 3000;
+          while (innerWidth !== target && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+          return target;
+        }
         case "dock_collapsed": return false;
         case "quota_states": return quotas;
         case "refresh_quota": return quotas.find(q => q.agent === args.agent);

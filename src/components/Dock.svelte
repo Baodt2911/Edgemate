@@ -438,6 +438,7 @@
       if (!c) return;
       // A reloaded page finds the window already narrow: same order as collapsing it by hand.
       railShown = true;
+      railReady = true;
       await tick();
       dockEl?.querySelector<HTMLElement>(".rail")?.focus();
       collapsed = true;
@@ -987,27 +988,12 @@
   let collapsed = $state(false);
   /** The rail is drawn a moment before the content hides, so the keyboard has somewhere visible to go. */
   let railShown = $state(false);
+  /** The window is narrow: the rail may show (it fades in then). */
+  let railReady = $state(false);
   let collapsing = false;
-  /** The dock's own content (everything but the rail) moves while the window keeps its width:
-   *  the window only changes before it appears or after it has gone, so nothing flashes. */
-  async function glide(into: boolean): Promise<() => void> {
-    if (!dockEl) return () => {};
-    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const shift = reduced ? "none" : "translateX(28px)";
-    const visible = { opacity: 1, transform: "none" }, gone = { opacity: 0, transform: shift };
-    const easing = "cubic-bezier(.2,.8,.2,1)";
-    const running: Animation[] = [];
-    for (const el of Array.from(dockEl.children) as HTMLElement[]) {
-      if (el.classList.contains("rail") || el.classList.contains("rhandle") || el.classList.contains("rlabel")) continue;
-      running.push(el.animate(into ? [gone, visible] : [visible, gone], { duration: reduced ? 1 : 200, easing, fill: "both" }));
-    }
-    const rail = dockEl.querySelector<HTMLElement>(".rail");
-    if (rail) running.push(rail.animate(into ? [{ opacity: 1 }, { opacity: 0 }] : [{ opacity: 0 }, { opacity: 1 }], { duration: reduced ? 1 : 160, delay: into ? 0 : 60, easing, fill: "both" }));
-    await Promise.all(running.map((a) => a.finished)).catch(() => {});
-    // The held end state must not outlive the move: it would override the stylesheet (the "away"
-    // opacity, the hidden rail). The caller cancels once the class that keeps it right is in place.
-    return () => running.forEach((a) => a.cancel());
-  }
+  /** Collapsing and expanding work like hide and show: the window changes at once (its own
+   *  animation belongs to the window manager, so nothing here moves the content around it), and
+   *  what appears afterwards comes in with the same short fade as the dock does when shown. */
   async function setCollapsed(on: boolean): Promise<boolean> {
     if (collapsed === on) return true;
     if (collapsing) return false;
@@ -1016,35 +1002,33 @@
       closePopovers(null);
       closeLightbox(true);
       if (on) {
-        // Draw the rail and give it the keyboard first: hiding a focused editor loses the focus
-        // inside WebKit. Only then does the content hide and the window shrink.
+        // The rail takes the keyboard before the editor hides (a hidden focused editor loses the
+        // focus inside WebKit), but stays invisible until the window is narrow.
         railShown = true;
+        railReady = false;
         await tick();
         dockEl.querySelector<HTMLElement>(".rail")?.focus(); // the rail itself: a button would show a focus ring
-        const settle = await glide(false); // the content fades out inside the still-wide window
         collapsed = true;
-        await tick();
-        settle(); // `.collapsed` now keeps the content hidden
         const ok = await api.setDockCollapsed(true).then(() => true, () => false);
         if (!ok) {
           collapsed = false;
           await tick();
           composer?.focus();
-          showToast(t("saveFailed", lang), 3000);
-          (await glide(true))();
           railShown = false;
+          showToast(t("saveFailed", lang), 3000);
+          return false;
         }
-        return ok;
+        railReady = true; // the rail fades in (CSS) in the window that is now narrow
+        return true;
       }
-      // Wider first, then the content shows again.
       const ok = await api.setDockCollapsed(false).then(() => true, () => false);
       if (!ok) { showToast(t("saveFailed", lang), 3000); return false; }
-      // The rail stays at the right edge of the wide window while the content slides in over it.
+      railShown = false;
+      railReady = false;
       collapsed = false;
       await tick();
       composer?.focus();
-      (await glide(true))(); // its end state is the normal look
-      railShown = false;
+      slideIn(); // the same entrance as a shown dock
       return true;
     } finally {
       collapsing = false;
@@ -1123,7 +1107,7 @@
     <ResizeHandle {lang} {bounds} {nativeDrag} width={cfg?.dock_width ?? 420} onpreview={(w) => { api.setDockWidth(w, false).catch(() => {}); }} oncommit={(w) => { api.setDockWidth(w, true).catch(() => showToast(t("saveFailed", lang), 3000)); }} />
   {/if}
   {#if railShown}
-    <div class="rail" tabindex="-1" role="toolbar" aria-orientation="vertical" aria-label={t("expandDock", lang)}>
+    <div class={["rail", railReady && "ready"]} tabindex="-1" role="toolbar" aria-orientation="vertical" aria-label={t("expandDock", lang)}>
       <button class="ib" type="button" title={t("expandDock", lang)} aria-label={t("expandDock", lang)} onclick={() => setCollapsed(false)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6l-6 6 6 6M18 6l-6 6 6 6"/></svg>
       </button>

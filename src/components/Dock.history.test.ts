@@ -1331,50 +1331,43 @@ describe("review fixes for the rail and sending", () => {
   })
 })
 
-describe("collapse and expand are animated", () => {
-  type Call = { el: Element; keyframes: unknown; done: () => void };
-  let calls: Call[];
+describe("collapse and expand behave like hide and show", () => {
   const original = Element.prototype.animate;
-  const slow = () => {
-    calls = [];
-    Element.prototype.animate = function (this: Element, keyframes: unknown) {
-      let done!: () => void;
-      const finished = new Promise<void>((resolve) => { done = resolve; });
-      calls.push({ el: this, keyframes, done });
-      return { cancel() {}, finished } as unknown as Animation;
-    } as typeof Element.prototype.animate;
-  };
-  const finishAll = async () => { for (const c of calls.splice(0)) c.done(); await settle(); };
+  let animated: Element[];
+  beforeEach(() => {
+    animated = [];
+    Element.prototype.animate = function (this: Element) { animated.push(this); return { cancel() {}, finished: Promise.resolve() } as unknown as Animation; } as typeof Element.prototype.animate;
+  });
   afterEach(() => { Element.prototype.animate = original; });
 
-  it("collapse: the content fades out first, the window shrinks only afterwards", async () => {
+  it("collapse: the content goes at once, the rail shows only once the window is narrow", async () => {
     await launch();
     await settle();
-    slow();
+    let narrow!: () => void;
+    fake.collapse.mockImplementationOnce(() => new Promise<52 | 420>((resolve) => { narrow = () => resolve(52); }));
     btn("Collapse dock").click();
     await settle();
-    expect(calls.length).toBeGreaterThan(0);
-    expect(fake.collapse).not.toHaveBeenCalled(); // the window stays wide while the content moves
-    expect(document.querySelector(".dock.collapsed")).toBeNull();
-    await finishAll();
-    expect(fake.collapse).toHaveBeenCalledWith(true);
-    expect(document.querySelector(".dock.collapsed")).not.toBeNull();
+    expect(document.querySelector(".dock.collapsed")).not.toBeNull(); // no slow fade-out in a still-wide window
+    expect(document.querySelector(".rail:not(.ready)")).not.toBeNull(); // not drawn while the window is still wide
+    animated.length = 0;
+    narrow();
+    await settle();
+    expect(document.querySelector(".rail.ready")).not.toBeNull();
+    expect(document.activeElement).toBe(document.querySelector(".rail"));
   });
 
-  it("expand: the window widens first, then the content slides in and the rail goes", async () => {
+  it("expand: wide first, then the content comes in the way it does on show", async () => {
     await launch();
     btn("Collapse dock").click();
     await settle();
     await settle();
-    slow();
+    animated.length = 0;
     document.querySelector<HTMLButtonElement>('.rail button[aria-label="Expand dock"]')!.click();
     await settle();
-    expect(fake.collapse).toHaveBeenLastCalledWith(false); // wide before anything moves
-    expect(calls.length).toBeGreaterThan(0);
-    expect(document.querySelector(".rail")).not.toBeNull(); // still there until the content is in
-    await finishAll();
+    expect(fake.collapse).toHaveBeenLastCalledWith(false);
     expect(document.querySelector(".rail")).toBeNull();
     expect(document.querySelector(".dock.collapsed")).toBeNull();
+    expect(animated.some((el) => el.classList.contains("head"))).toBe(true); // the show animation
     expect(document.activeElement).toBe(box());
   });
 });

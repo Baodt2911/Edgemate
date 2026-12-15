@@ -113,15 +113,17 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     let watching = true;
     const watch = () => {
       const head = q(".head");
-      frames.push({ w: innerWidth, o: +getComputedStyle(head).opacity, v: getComputedStyle(head).visibility });
+      const rail = q(".rail");
+      frames.push({ w: innerWidth, o: +getComputedStyle(head).opacity, v: getComputedStyle(head).visibility, r: rail ? +getComputedStyle(rail).opacity : 0 });
       if (watching) requestAnimationFrame(watch);
     };
     requestAnimationFrame(watch);
     await press("collapse", q(".collapse-toggle"), () => innerWidth === 52 && q(".dock.collapsed") && q(".rail"));
     await wait(300);
     watching = false;
-    const faded = new Set(frames.map(f => f.o.toFixed(2)));
-    if (faded.size < 4) throw Error("the content did not fade, it jumped: " + [...faded]);
+    // Like hide/show: the rail is not drawn while the window is still wide, and it fades in once narrow.
+    if (frames.some(f => f.w > 60 && f.r > 0.01)) throw Error("the rail showed in the still-wide window");
+    if (!frames.some(f => f.w <= 60 && f.r > 0.9)) throw Error("the rail never appeared in the narrow window");
     if (frames.some(f => f.w <= 60 && f.v !== "hidden" && f.o > 0.01)) throw Error("content flashed in the narrow window");
     // Only the rail shows, and its buttons fit the 52px strip with room to hit.
     for (const sel of [".head", ".chat", ".dock-bottom", ".recent"]) {
