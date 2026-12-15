@@ -88,7 +88,11 @@ impl GuardedChild {
     }
 
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
-        self.child.wait().await
+        let res = self.child.wait().await;
+        if let Some(pid) = self.tree.pid {
+            guard_unregister(pid);
+        }
+        res
     }
 
     pub fn tree(&self) -> TreeHandle {
@@ -96,10 +100,100 @@ impl GuardedChild {
     }
 }
 
+/// Whether the guard process should run on `os`: always on macOS, on Linux only when `setpriv` is absent.
+pub fn guard_wanted(os: crate::platform::Os, has_setpriv: bool) -> bool {
+    match os {
+        crate::platform::Os::MacOs => true,
+        crate::platform::Os::Linux => !has_setpriv,
+        crate::platform::Os::Windows => false,
+    }
+}
+
+#[cfg(unix)]
+static GUARD: std::sync::Mutex<Option<std::process::ChildStdin>> = std::sync::Mutex::new(None);
+
+#[cfg(unix)]
+pub(crate) fn spawn_guard_with(exe: &std::path::Path, args: &[&str]) -> io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    cmd.spawn()
+}
+
+/// Register a child's process group with the guard (no-op when no guard is running).
+pub fn guard_register(pgid: u32) {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        if let Ok(mut g) = GUARD.lock() {
+            if let Some(stdin) = g.as_mut() {
+                let _ = writeln!(stdin, "+ {pgid}");
+                let _ = stdin.flush();
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pgid;
+}
+
+/// Unregister a reaped child's process group from the guard (no-op when no guard is running).
+pub fn guard_unregister(pgid: u32) {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        if let Ok(mut g) = GUARD.lock() {
+            if let Some(stdin) = g.as_mut() {
+                let _ = writeln!(stdin, "- {pgid}");
+                let _ = stdin.flush();
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pgid;
+}
+
+/// Tell the guard to exit cleanly without killing anything; closes the pipe (idempotent).
+pub fn guard_quit() {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        if let Ok(mut g) = GUARD.lock() {
+            if let Some(mut stdin) = g.take() {
+                let _ = stdin.write_all(b"Q\n");
+                let _ = stdin.flush();
+            }
+        }
+    }
+}
+
 /// Initialize per-OS process-tree protection at application startup.
 pub fn init() {
     #[cfg(windows)]
     super::process_windows::init_app_job();
+    #[cfg(unix)]
+    {
+        let has_setpriv = super::launch::find_program("setpriv").is_some();
+        if guard_wanted(crate::platform::Os::current(), has_setpriv) {
+            match std::env::current_exe().and_then(|exe| spawn_guard_with(&exe, &["--guard"])) {
+                Ok(mut child) => {
+                    if let Some(stdin) = child.stdin.take() {
+                        if let Ok(mut g) = GUARD.lock() {
+                            *g = Some(stdin);
+                        }
+                    }
+                    // Reap the guard when it exits (normally after guard_quit).
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                }
+                Err(e) => eprintln!("edgemate: could not start guard process: {e}"),
+            }
+        }
+    }
 }
 
 /// Start `spec`. The child dies with its handle (`kill_on_drop`).
@@ -115,6 +209,9 @@ pub fn spawn(spec: SpawnSpec) -> io::Result<GuardedChild> {
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = cmd.spawn()?;
     let pid = child.id();
+    if let Some(p) = pid {
+        guard_register(p);
+    }
     #[cfg(windows)]
     let job = pid.and_then(super::process_windows::assign_child_job).map(std::sync::Arc::new);
     let tree = TreeHandle {
@@ -206,6 +303,30 @@ mod tests {
     #[test]
     fn own_pid_is_running() {
         assert!(process_running(std::process::id()));
+    }
+
+    #[test]
+    fn guard_wanted_only_on_macos_or_linux_without_setpriv() {
+        use crate::platform::Os;
+        assert!(guard_wanted(Os::MacOs, true));
+        assert!(guard_wanted(Os::MacOs, false));
+        assert!(!guard_wanted(Os::Linux, true));
+        assert!(guard_wanted(Os::Linux, false));
+        assert!(!guard_wanted(Os::Windows, true));
+        assert!(!guard_wanted(Os::Windows, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn guard_pipe_is_close_on_exec() {
+        use std::os::unix::io::AsRawFd;
+        let mut child = spawn_guard_with(std::path::Path::new("/bin/cat"), &[]).unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let flags = unsafe { libc::fcntl(stdin.as_raw_fd(), libc::F_GETFD) };
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(flags >= 0 && (flags & libc::FD_CLOEXEC) != 0, "FD_CLOEXEC not set: {flags}");
     }
 
     #[test]

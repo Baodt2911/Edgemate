@@ -1230,6 +1230,7 @@ pub fn quit(app: &AppHandle, force: bool) {
         providers.shutdown().await;
         probes.shutdown().await;
         catalogs.shutdown().await;
+        crate::agent::process::guard_quit();
         // Release the dock reservation synchronously on the main thread before exiting.
         let (tx, rx) = tokio::sync::oneshot::channel();
         let dock_app = app.clone();

@@ -3,6 +3,8 @@ pub mod acp;
 pub mod catalog;
 pub mod claude;
 pub mod codex;
+#[cfg(unix)]
+pub mod guard;
 pub mod jsonl;
 pub mod launch;
 pub mod manager;
