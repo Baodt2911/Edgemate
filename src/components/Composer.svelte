@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { insertMentions, mentionFor } from "$lib/mentions";
   import { tick, untrack } from "svelte";
   import { t, type Lang, type MsgKey } from "$lib/i18n";
   import { composerHeight } from "$lib/composerSize";
@@ -208,9 +209,20 @@
   }
 
   /** Put what was read in its place (not if the user deleted the place), keeping the caret. */
-  function place(id: number, files: api.DroppedFile[]) {
+  /** Folders and files dropped on the dock are mentioned (`@path`) at the caret, not copied. */
+  function mention(files: api.DroppedFile[]) {
+    const refs = files.flatMap((f) => (f.reference ? [mentionFor(f.reference.path, cwd, f.reference.dir)] : []));
+    if (refs.length === 0) return;
+    const caret = ta?.selectionStart ?? text.length;
+    const r = insertMentions(text, caret, refs);
+    text = r.text;
+    caretTo(r.caret);
+  }
+
+  function place(id: number, all: api.DroppedFile[]) {
     held.delete(id);
     saving = held.size;
+    const files = all.filter((f) => !f.reference);
     const bad = files.find((f) => f.error || !f.path || !f.url);
     if (bad) onerror(bad.error === "too_large" ? "imageTooLarge" : "imageUnsupported");
     const ok = files.filter((f) => !f.error && f.path && f.url).map((f) => ({ id: crypto.randomUUID(), path: f.path!, url: f.url! }));
@@ -219,18 +231,21 @@
     if (!r) {
       // Its place is in another chat's draft now (filled, or removed when nothing was read).
       onorphan(id, ok);
+      mention(all);
       return;
     }
     text = r.text;
     atts = r.atts;
     if (document.activeElement === ta) caretTo(caret > r.at ? Math.max(r.at, caret + r.delta) : caret);
+    // After the places of the images are settled, so a place that held nothing cannot swallow the mention.
+    mention(all);
   }
   const failed: api.DroppedFile = { path: null, url: null, error: "unsupported" };
 
   /** Files dropped on the window, announced by Rust before anything is copied. */
   export function dropStarted(dropId: number, count: number) {
     const h = hold(count);
-    if (!h) { api.importDrop(dropId, 0).catch(() => {}); return; }
+    if (!h) { api.importDrop(dropId, 0).then((r) => mention(r.files), () => {}); return; }
     api.importDrop(dropId, h.n).then((r) => {
       place(h.id, r.files);
       if (r.overflow > 0) onerror("tooManyImages");

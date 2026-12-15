@@ -72,7 +72,7 @@ export const refreshCatalog = (agent: AgentKind, cwd: string | null = null) => i
 /** A probe finished; the payload is the stored catalog (no need to ask again). */
 export const onCatalogUpdated = (f: (c: Catalog) => void): Promise<UnlistenFn> => listen<Catalog>("catalog-updated", (e) => f(e.payload));
 export const searchFiles = (cwd: string, query: string) => invoke<{ path: string; dir: boolean }[]>("search_files", { cwd, query });
-export interface DroppedFile { path: string | null; url: string | null; error: string | null }
+export interface DroppedFile { path: string | null; url: string | null; error: string | null; reference?: { path: string; dir: boolean } | null }
 /** Files were dropped on the dock: nothing is copied until the page says how many images fit (importDrop). */
 export const onFilesDropping = (f: (d: { id: number; count: number }) => void): Promise<UnlistenFn> => listen<{ id: number; count: number }>("files-dropping", (e) => f(e.payload));
 /** Copy at most `room` images of drop `id` into the attachments folder; overflow = files left out. */

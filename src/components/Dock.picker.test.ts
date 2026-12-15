@@ -214,6 +214,26 @@ describe("images still being read", () => {
     expect(fake.importDrop.mock.calls).toEqual([[5, 10], [6, 0]]);
     expect(document.body.textContent).toContain("Up to 10 images");
   });
+  it("a dropped folder is mentioned in the message and a file outside the folder by its full path", async () => {
+    await firstLaunch("codex");
+    type("look at");
+    handlers.dropping({ id: 7, count: 2 });
+    await settle();
+    fake.drops.get(7)!.resolve({ files: [{ path: null, url: null, error: null, reference: { path: "/srv/app/src", dir: true } }, { path: null, url: null, error: null, reference: { path: "/srv/my notes.txt", dir: false } }], overflow: 0 });
+    await settle();
+    expect(box().value).toBe('look at @/srv/app/src/ @"/srv/my notes.txt" ');
+    expect(document.body.textContent).not.toContain("Only PNG");
+  });
+  it("a folder is still mentioned when the draft holds no more images", async () => {
+    await firstLaunch("codex");
+    handlers.dropping({ id: 8, count: 11 });
+    await settle();
+    handlers.dropping({ id: 9, count: 1 });
+    await settle();
+    fake.drops.get(9)!.resolve({ files: [{ path: null, url: null, error: null, reference: { path: "/srv/app", dir: true } }], overflow: 0 });
+    await settle();
+    expect(box().value).toContain("@/srv/app/ ");
+  });
   it("an image whose place was deleted is not attached", async () => {
     await firstLaunch("codex");
     pasteNative();
