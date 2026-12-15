@@ -22,6 +22,8 @@ const fake = {
   list: [] as unknown[],
   sends: [] as ReturnType<typeof deferred<number>>[],
   sendPrompt: vi.fn(),
+  steerPrompt: vi.fn(),
+  steerResult: null as null | Promise<void>,
   listConversations: vi.fn(),
   loadConversation: vi.fn(),
   openConversation: vi.fn(),
@@ -111,6 +113,7 @@ vi.mock("$lib/api", async () => {
     onConversationUpdated: listen("updated"),
     onConversationDeleted: listen("deleted"),
     sendPrompt: (...a: unknown[]) => { fake.sendPrompt(...a); const d = deferred<number>(); fake.sends.push(d); return d.promise; },
+    steerPrompt: (...a: unknown[]) => { fake.steerPrompt(...a); return fake.steerResult ?? Promise.resolve(); },
     cancelPrompt: (...a: unknown[]) => { fake.cancelPrompt(...a); return Promise.resolve(); },
     listConversations: (q: string, offset: number, limit: number) => { fake.listConversations(q, offset, limit); return Promise.resolve(fake.list.slice(offset, offset + limit)); },
     loadConversation: (id: string) => {
@@ -1430,5 +1433,96 @@ describe("collapse and expand behave like hide and show", () => {
     expect(document.querySelector(".dock.collapsed")).toBeNull();
     expect(animated.some((el) => el.classList.contains("head"))).toBe(true); // the show animation
     expect(document.activeElement).toBe(box());
+  });
+});
+
+describe("message queue", () => {
+  const conv = () => fake.sendPrompt.mock.calls[0][0] as string;
+  async function running() {
+    await launch();
+    type("first");
+    enter();
+    fake.sends[0].resolve(1);
+    await settle();
+  }
+  const ctrlEnter = () => { box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true })); flushSync(); };
+  const queued = () => [...document.querySelectorAll(".queue .qtext")].map((e) => e.textContent);
+  it("Enter while the answer runs queues the message and sends it when the turn ends", async () => {
+    await running();
+    type("second");
+    enter();
+    await settle();
+    expect(queued()).toEqual(["second"]);
+    expect(box().value).toBe("");
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+    handlers.agent({ type: "turn_end", conv_id: conv(), stop_reason: "end_turn" });
+    await wait(50);
+    await settle();
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(2);
+    expect(fake.sendPrompt.mock.calls[1][2]).toBe("second");
+    expect(queued()).toEqual([]);
+  });
+  it("a Stop or an error pauses the queue and keeps its messages", async () => {
+    await running();
+    type("second");
+    enter();
+    handlers.agent({ type: "turn_end", conv_id: conv(), stop_reason: "cancelled" });
+    await wait(50);
+    await settle();
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(queued()).toEqual(["second"]);
+    expect(document.querySelector(".queue.paused")).not.toBeNull();
+    btn("Resume").click();
+    await settle();
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(2);
+  });
+  it("Ctrl+Enter sends the typed message into the running answer", async () => {
+    await running();
+    type("also this");
+    ctrlEnter();
+    await settle();
+    expect(fake.steerPrompt).toHaveBeenCalledWith(conv(), "also this", "also this", []);
+    expect(queued()).toEqual([]);
+    const shown = [...document.querySelectorAll(".msg")].map((m) => m.textContent?.trim());
+    expect(shown.indexOf("also this")).toBeGreaterThan(shown.indexOf("first"));
+  });
+  it("Ctrl+Enter with nothing typed sends the first queued message now, and a row's button sends that one", async () => {
+    await running();
+    type("one"); enter();
+    type("two"); enter();
+    type("three"); enter();
+    await settle();
+    ctrlEnter();
+    await settle();
+    expect(fake.steerPrompt.mock.calls.map((c) => c[1])).toEqual(["one"]);
+    const rows = [...document.querySelectorAll(".queue .qrow")];
+    (rows[1].querySelector('button[aria-label^="Send now"]') as HTMLButtonElement).click();
+    await settle();
+    expect(fake.steerPrompt.mock.calls.map((c) => c[1])).toEqual(["one", "three"]);
+    expect(queued()).toEqual(["two"]);
+  });
+  it("a message the agent cannot take now goes back to the front of the queue", async () => {
+    await running();
+    type("later"); enter();
+    fake.steerResult = Promise.reject("failed");
+    type("now"); ctrlEnter();
+    await settle();
+    fake.steerResult = null;
+    expect(queued()).toEqual(["now", "later"]);
+    expect(document.body.textContent).toContain("stays queued");
+  });
+  it("edit takes a queued message back into the composer and remove drops it", async () => {
+    await running();
+    type("one"); enter();
+    type("two"); enter();
+    await settle();
+    let rows = [...document.querySelectorAll(".queue .qrow")];
+    (rows[0].querySelector('button[aria-label="Edit"]') as HTMLButtonElement).click();
+    await settle();
+    expect(box().value).toBe("one");
+    rows = [...document.querySelectorAll(".queue .qrow")];
+    (rows[0].querySelector('button[aria-label="Remove from the queue"]') as HTMLButtonElement).click();
+    await settle();
+    expect(queued()).toEqual([]);
   });
 });

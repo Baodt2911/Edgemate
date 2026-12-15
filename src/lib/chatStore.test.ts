@@ -1,5 +1,5 @@
 import { expect, test, describe, it } from "vitest";
-import { applyEvent, canChangeFolder, canStartNewChat, createChat, revertLastTurn, userMessage, chatFromStored } from "./chatStore";
+import { applyEvent, canChangeFolder, canStartNewChat, createChat, revertLastTurn, userMessage, chatFromStored, steerMessage } from "./chatStore";
 import { summarizeActivity } from "./activity";
 
 const d = (text: string) => ({ type: "text_delta", conv_id: "c1", text }) as const;
@@ -191,6 +191,21 @@ describe("tool details", () => {
       { seq: 1, role: "assistant", text: "x", agent: "codex", model: null, status: "done", images: [], tools: [{ kind: "command", title: "ls", output: "a", cut: true, exit_code: 2, ok: false }] },
     ] });
     expect(c.messages[0].tools[0]).toMatchObject({ kind: "command", title: "ls", output: "a", cut: true, exitCode: 2, ok: false });
+  });
+});
+
+describe("a message sent during the answer", () => {
+  it("sits right before the running answer, which keeps streaming", () => {
+    let s = userMessage(createChat("c1"), "q");
+    s = applyEvent(s, d("part "));
+    s = steerMessage(s, "also this", ["data:x"]);
+    s = applyEvent(s, d("more"));
+    expect(s.messages.map((m) => [m.role, m.text])).toEqual([["user", "q"], ["user", "also this"], ["assistant", "part more"]]);
+    expect(s.messages[1].images).toEqual(["data:x"]);
+  });
+  it("is not added when no answer runs", () => {
+    const s = createChat("c1");
+    expect(steerMessage(s, "x", [])).toBe(s);
   });
 });
 

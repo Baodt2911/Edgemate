@@ -80,6 +80,7 @@ vi.mock("$lib/api", async () => {
     closeConversation: (...a: unknown[]) => { fake.closeConversation(...a); return Promise.resolve(); },
     pasteImage: () => { const d = deferred<unknown>(); fake.pastes.push(d); return d.promise; },
     importDrop: (id: number, room: number) => { fake.importDrop(id, room); const d = deferred<unknown>(); fake.drops.set(id, d); return d.promise; },
+    steerPrompt: () => Promise.resolve(),
     sendPrompt: (...a: unknown[]) => { fake.sendPrompt(...a); const d = deferred<number>(); fake.sends.push(d); return d.promise; },
     searchFiles: () => new Promise(() => {}),
     cancelPrompt: () => Promise.resolve(),

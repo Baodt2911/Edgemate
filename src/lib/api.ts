@@ -123,6 +123,8 @@ export interface StoredMessage {
 /** `turn`: the turn writing into it now (Stop quotes it). `unsaved`: some of it is not written to the history file yet (shown from memory). */
 export interface Conversation { id: string; folder: string; running: boolean; turn?: number | null; unsaved?: boolean; choice: ConvChoice; messages: StoredMessage[] }
 export const listConversations = (query: string, offset: number, limit: number) => invoke<ConvSummary[]>("list_conversations", { query, offset, limit });
+/** "Send now": the message joins the turn the chat runs. Errors: no_turn, unsupported, failed. */
+export const steerPrompt = (convId: string, text: string, raw: string, images: string[]) => invoke<void>("steer_prompt", { convId, text, raw, images });
 export const loadConversation = (id: string) => invoke<Conversation | null>("load_conversation", { id });
 /** The dock now shows `id` (null: a new chat); its finished replies count as seen. */
 export const openConversation = (id: string | null) => invoke<void>("open_conversation", { id });

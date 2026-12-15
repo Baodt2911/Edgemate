@@ -10,7 +10,7 @@
   import { submitDraft } from "$lib/draft";
   import Suggest, { type SuggestItem } from "./Suggest.svelte";
 
-  let { onDraftChange = () => {}, onneed = () => {}, onorphan = () => {}, dragging = false, lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal, rings }: {
+  let { onDraftChange = () => {}, onneed = () => {}, onorphan = () => {}, dragging = false, lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal, rings, onqueue = () => false, onsendnow = () => false, onsendfirst = () => {} }: {
     onDraftChange?: () => void;
     dragging?: boolean; lang: Lang; agentName: string; chip?: string; chipLocked?: boolean; onchip?: () => void; folderLabel: string; folderLocked?: boolean; running?: boolean;
     /** The agent's `/` commands; `skills` is null for agents without `$` (all but Codex). */
@@ -19,6 +19,9 @@
     onsend: (text: string, atts: Att[]) => boolean; onstop: () => void; onfolder: () => void;
     onerror: (key: MsgKey) => void; onimage: (url: string, label: string) => void; onlocal: (cmd: string) => void;
     /** Images whose place is no longer in this draft (the user switched chats meanwhile). */
+    /** While an answer runs: Enter queues the message, Ctrl+Enter sends it into the answer, or
+     *  (with nothing typed) sends the first queued message now. */
+    onqueue?: (text: string, atts: Att[]) => boolean; onsendnow?: (text: string, atts: Att[]) => boolean; onsendfirst?: () => void;
     onorphan?: (placeId: number, atts: Att[], mentions: string[]) => void;
     /** A `/` or `$` list was opened: the agent's commands and skills are wanted. */
     onneed?: () => void;
@@ -295,11 +298,11 @@
     ta?.focus();
   }
 
-  function submit() {
-    if (running) return;
+  function submit(now = false) {
     // An image still being read (here or while this draft waited in another chat) is never sent as a placeholder.
     if (saving > 0 || hasPlaces(text)) { onerror("imagesSaving"); return; }
-    const r = submitDraft(text, atts, onsend);
+    if (running && now && !text.trim() && atts.length === 0) { onsendfirst(); return; }
+    const r = submitDraft(text, atts, running ? (now ? onsendnow : onqueue) : onsend);
     if (r.text === "" && r.atts.length === 0) closeAc();
     text = r.text;
     atts = r.atts;
@@ -320,7 +323,7 @@
       }
       if (acItems.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) { e.preventDefault(); pickAc(acSel); return; }
     }
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(e.ctrlKey || e.metaKey); }
   }
 </script>
 
@@ -340,7 +343,7 @@
   {#if trig}
     <Suggest head={acHead} items={acItems} sel={acSel} empty={acEmpty} onpick={pickAc} />
   {/if}
-  <textarea onselect={onDraftChange} onselectionchange={onDraftChange} bind:this={ta} bind:value={text} rows="2" placeholder={t("askPlaceholderImages", lang)} onkeydown={key} onkeyup={keyup} onpaste={paste} oninput={input} onclick={updateAc} onblur={() => setTimeout(closeAc, 120)}></textarea>
+  <textarea onselect={onDraftChange} onselectionchange={onDraftChange} bind:this={ta} bind:value={text} rows="2" placeholder={t(running ? "runningPlaceholder" : "askPlaceholderImages", lang)} onkeydown={key} onkeyup={keyup} onpaste={paste} oninput={input} onclick={updateAc} onblur={() => setTimeout(closeAc, 120)}></textarea>
   <div class="crow">
     <div class="choices">
       <button class="chipbtn model-chip" type="button" title={(chip || agentName) + "\n" + t("chipTitle", lang)}
@@ -363,7 +366,7 @@
         <svg viewBox="0 0 24 24" fill="currentColor"><rect x="3.5" y="3.5" width="17" height="17" rx="3.6"/></svg>
       </button>
     {:else}
-      <button class="send" type="button" aria-label={t("send", lang)} onclick={submit}>
+      <button class="send" type="button" aria-label={t("send", lang)} onclick={() => submit()}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
       </button>
     {/if}

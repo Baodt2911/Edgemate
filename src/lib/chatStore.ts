@@ -87,6 +87,15 @@ export function chatFromStored(c: Conversation): ChatState {
   };
 }
 
+/** A message the user sent into the running answer ("send now"): shown right before it. */
+export function steerMessage(s: ChatState, text: string, images: string[]): ChatState {
+  const last = s.messages.at(-1);
+  if (!s.running || last?.role !== "assistant") return s;
+  const msgs = s.messages.slice();
+  msgs.splice(msgs.length - 1, 0, { role: "user", text, tools: [], images });
+  return { ...s, messages: msgs };
+}
+
 /** Undo `userMessage` when the send was rejected before reaching the agent. */
 /** Undo a turn the agent never started; keepUser leaves the user's text in the transcript (used
  *  when it cannot go back to the composer because something newer was typed there). */

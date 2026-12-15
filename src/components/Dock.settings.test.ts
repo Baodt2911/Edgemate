@@ -85,6 +85,7 @@ vi.mock("$lib/api", async () => {
     imageData: () => Promise.resolve(""),
     pasteImage: () => new Promise(() => {}),
     importDrop: () => new Promise(() => {}),
+    steerPrompt: () => Promise.resolve(),
     sendPrompt: (...a: unknown[]) => { fake.sendPrompt(...a); return Promise.resolve(1); },
     searchFiles: () => new Promise(() => {}),
     cancelPrompt: () => Promise.resolve(),
