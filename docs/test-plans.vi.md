@@ -65,10 +65,11 @@ Chạy `npm run build` để cập nhật giao diện thử nghiệm. Bài kiể
 | `quota`, `dismiss` | Bấm "Dùng agent khác" mở bảng chọn model (cùng chỗ, cách ô chat 8 px), Esc đóng. Hoặc ẩn cảnh báo |
 | `new` | Tạo chat mới từ thanh trên và từ Context |
 | `list` | Hàng hội thoại gần đây và Lịch sử có nhóm theo ngày, lọc theo agent. Mọi nút tròn phải một dòng (kiểm ở 320 và 420 px bằng `EDGE_WIDTH`), lọc rồi chọn lại Tất cả, mở một hội thoại từ hàng gần đây |
+| `overlays` | Cảnh báo phím tắt, hộp thoát khi còn tin chưa lưu, Lịch sử, Cài đặt và kéo thả ảnh cùng lúc: thông báo không đè nhau, không trong suốt, không che ô tìm kiếm, hộp thoát luôn bấm được (chạy ở 320 và 420 px) |
 | `actions` | Lọc và xoá lịch sử (chỉ đúng hội thoại, giữ bản nháp), Copy code, dán chữ, thả và gỡ ảnh. IPC và clipboard đều giả |
 | `stream` | Khi đang trả lời: nút model bị khoá, không đổi agent hay gửi thêm. Sau đó chọn model, effort, folder (chọn, huỷ, kết quả đến trễ không đổi chat khác) |
 
-Bộ `test:plans` tự chạy tuần tự `saved`, `saved-outside`, `row`, `switch-chat`, `preview`, `actions`, `stream`, `menu`, `quota`, `dismiss`, `tab`, `new` và `list` sau khi build.
+Bộ `test:plans` tự chạy tuần tự `saved`, `saved-outside`, `row`, `switch-chat`, `preview`, `actions`, `stream`, `menu`, `quota`, `dismiss`, `tab`, `new`, `list` và `overlays` sau khi build.
 
 Trên Windows và macOS, thử lại các thao tác này với Narrator hoặc VoiceOver bật và tắt. Sau mỗi thao tác kiểm tra khả năng nhập tiếp, vị trí con trỏ, nội dung bản nháp và việc giao diện có tải lại ngoài ý muốn hay không. Bài kiểm tra Xvfb chỉ đại diện cho Linux.
 

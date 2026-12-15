@@ -26,7 +26,7 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
       return invoke(cmd, args);
     };
   }
-  if (target === "list") {
+  if (target === "list" || target === "overlays") {
     const ipc = window.__TAURI_INTERNALS__;
     const invoke = ipc.invoke.bind(ipc);
     const day = 86400000, agents = ["claude", "codex", "agy"];
@@ -100,6 +100,51 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     key("Escape");
     await until("closed again", () => !q(".hist") && document.activeElement === box);
     document.title = "WEBKIT PASS history list";
+    return;
+  }
+  if (target === "overlays") {
+    const snap = async name => { document.title = "SNAP ov-" + name; await wait(400); };
+    const onTop = (el, what) => {
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!el.contains(top)) throw Error(what + " is covered by " + (top?.className || top?.tagName));
+    };
+    await press("load", q(".history-toggle"), () => all(".hist .row").length === 7);
+    // A warning must not sit on the search box, and the quit prompt must stay reachable.
+    emit("hotkey-error", { message: "Ctrl+Alt+A đang được ứng dụng khác dùng" });
+    await until("warning", () => q(".toast"));
+    const search = q(".hist input").getBoundingClientRect(), warn = q(".toast").getBoundingClientRect();
+    await snap("history-warning");
+    onTop(q(".hist input"), "history search box");
+    const chips = q(".recent .chip").getBoundingClientRect();
+    const alpha = getComputedStyle(q(".toast")).backgroundColor.match(/[\d.]+/g)[3]; // absent: opaque
+    if (alpha !== undefined && alpha < 0.99) throw Error("warning is see-through: the chips below show in it");
+    emit("quit-blocked", 2);
+    await until("quit prompt", () => q(".quitask"));
+    await snap("history-quit");
+    onTop(q(".quitask .qa"), "quit retry over history");
+    const boxes = all(".toast.persist:not(.unsaved)");
+    if (boxes.length !== 2) throw Error("expected the warning and the quit prompt, got " + boxes.length);
+    const [a, b] = [...boxes].map(e => e.getBoundingClientRect());
+    if (a.bottom > b.top + 1 && b.bottom > a.top + 1) throw Error("two notices lie on top of each other");
+    key("Escape");
+    await until("quit closed", () => !q(".quitask"));
+    key("Escape");
+    await until("history closed", () => !q(".hist") && document.activeElement === box);
+    emit("open-settings");
+    await until("settings", () => q(".settings"));
+    emit("quit-blocked", 2);
+    await until("quit prompt 2", () => q(".quitask"));
+    await snap("settings-quit");
+    onTop(q(".quitask .qa"), "quit retry over settings");
+    key("Escape");
+    await until("quit closed 2", () => !q(".quitask"));
+    await press("back", q(".sback"), () => !q(".settings"));
+    emit("drag-state", true);
+    await until("drag", () => q(".comp.dragging"));
+    await snap("drag");
+    emit("drag-state", false);
+    document.title = "WEBKIT PASS overlays";
     return;
   }
   if (target === "stream") {

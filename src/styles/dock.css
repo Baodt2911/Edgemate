@@ -82,9 +82,9 @@ button{font:inherit;color:inherit}
 .ib.sm{width:28px;height:28px;font-size:12px}.ib.sm svg{width:15px;height:15px}.ib:disabled{opacity:.4;cursor:default;transform:none}
 .hintcmd{display:block;width:100%;text-align:left;border:0;padding:0;background:none;cursor:pointer;margin-top:6px}
 .hintcmd code{display:block;background:rgba(0,0,0,.3);padding:6px 9px;border-radius:8px;font:12.5px ui-monospace,monospace}
-.toast{position:absolute;left:10px;right:10px;top:54px;padding:9px 12px;border-radius:12px;background:rgba(229,179,57,.18);border:1px solid rgba(229,179,57,.4);font-size:12.5px;z-index:25}
+.toast{position:absolute;left:10px;right:10px;top:54px;padding:9px 12px;border-radius:12px;background:linear-gradient(rgba(229,179,57,.18),rgba(229,179,57,.18)),#14171c;border:1px solid rgba(229,179,57,.4);font-size:12.5px;z-index:25}
 .toast.unsaved{position:static;margin:4px 10px 0}
-.toast.quitask{z-index:6;background:rgba(60,45,12,.92)}
+.toast.quitask{background:linear-gradient(rgba(229,179,57,.2),rgba(229,179,57,.2)),#14171c}
 .toast .qa{border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:inherit;border-radius:8px;padding:4px 9px;font:inherit;cursor:pointer}
 
 /* Images: composer strip, sent-message strip, token chips, lightbox (mockup v7) */
@@ -334,3 +334,7 @@ button{font:inherit;color:inherit}
 .recent .chiplabel{min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* With the recent row under the header, History opens below it instead of covering half of it. */
 .dock:has(.recent) .hist{top:96px;max-height:min(70vh,520px)}
+
+/* Notices share one column, so a warning, a toast and the quit prompt never lie on one another. */
+.toasts{position:absolute;left:10px;right:10px;top:54px;z-index:25;display:flex;flex-direction:column;gap:6px;pointer-events:none}
+.toasts>.toast{position:static;pointer-events:auto}

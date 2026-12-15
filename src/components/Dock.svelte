@@ -1056,6 +1056,7 @@
       {/if}
     </div>
   </div>
+  <div class="toasts">
   {#if hotkeyWarn}
     <div class="toast persist">
       <span>{t("hotkeyError", lang, { message: hotkeyWarn })}</span>
@@ -1070,6 +1071,7 @@
       <button type="button" class="qa" aria-label={t("quit_anyway", lang)} onclick={() => { quitBlocked = null; api.quitApp(true); }}>{t("quit_anyway", lang)}</button>
     </div>
   {/if}
+  </div>
   {#if unsavedChats.includes(chat.convId)}
     <div class="toast persist unsaved" role="status">{t("history_unsaved", lang)}</div>
   {/if}
