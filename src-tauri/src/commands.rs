@@ -416,7 +416,9 @@ pub async fn steer_prompt(app: AppHandle, conv_id: String, text: String, raw: Op
     let raw = raw.unwrap_or(text);
     let prompt = Prompt { text: plain_text(&raw), images: images.clone(), ..Prompt::default() };
     let mgr = app.state::<Agents>().0.clone();
-    mgr.steer(&conv_id, prompt).await.map_err(|e| match e {
+    // Never waits long (the images lock is held meanwhile): an agent that does not answer failed.
+    let r = tokio::time::timeout(std::time::Duration::from_secs(10), mgr.steer(&conv_id, prompt)).await.unwrap_or(Err(crate::agent::manager::SteerError::Failed));
+    r.map_err(|e| match e {
         crate::agent::manager::SteerError::NoTurn => "no_turn".to_string(),
         crate::agent::manager::SteerError::Unsupported => "unsupported".to_string(),
         crate::agent::manager::SteerError::Failed => "failed".to_string(),
@@ -595,36 +597,78 @@ fn emit_context(app: &AppHandle, recorder: &Recorder) {
     }
 }
 
+/// One event that came while no turn of the manager's ran (see `telemetry_sink`).
+async fn on_idle(app: &AppHandle, recorder: &Recorder, dropped: &mut HashSet<String>, agent: AgentKind, ev: AgentEvent) {
+    let conv = match &ev {
+        AgentEvent::AutoTurn { conv_id } | AgentEvent::TurnEnd { conv_id, .. } | AgentEvent::Error { conv_id, .. } | AgentEvent::TextDelta { conv_id, .. } => conv_id.clone(),
+        _ => String::new(),
+    };
+    if let AgentEvent::AutoTurn { conv_id } = &ev {
+        // The previous turn's end may still be on its way to the history: wait for it (bounded).
+        let mgr = app.state::<Agents>().0.clone();
+        let mut opened = false;
+        for _ in 0..40 {
+            if !recorder.has_turn(conv_id) && mgr.begin_auto(conv_id, agent) {
+                opened = recorder.begin_auto_turn(conv_id, agent, now_ms()).is_some();
+                if !opened {
+                    mgr.end_auto(conv_id);
+                }
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        if !opened {
+            dropped.insert(conv_id.clone());
+            return;
+        }
+    } else if !conv.is_empty() && dropped.contains(&conv) {
+        // A turn that could not be opened: nothing of it may land in another answer.
+        if matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. }) {
+            dropped.remove(&conv);
+        }
+        return;
+    } else if let Some(s) = recorder.on_event(&ev, now_ms()) {
+        let _ = app.emit("conversation-updated", s);
+    }
+    let ends = matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. });
+    let changes_running = ends || matches!(ev, AgentEvent::AutoTurn { .. });
+    if let Some(e) = ui_event(ev) {
+        let _ = app.emit("agent-event", e);
+    }
+    // The notice goes after the event that opened the answer (the dock puts it before it).
+    for n in recorder.take_live() {
+        let _ = app.emit("agent-event", n);
+    }
+    emit_context(app, recorder);
+    if ends {
+        app.state::<Agents>().0.end_auto(&conv);
+    }
+    if changes_running {
+        refresh_running(app);
+    }
+}
+
 /// Where an agent's telemetry goes. Context goes to the recorder (a sample without a window gets
 /// the last one known for its model; a known window is remembered) and on to the dock as
 /// `context-updated`. Telemetry never passes through `ui_event`.
 pub fn telemetry_sink(app: AppHandle, recorder: Arc<Recorder>, windows: Arc<crate::context::ContextWindows>, quotas: Arc<crate::quota::QuotaStore>) -> crate::agent::telemetry::TelemetrySink {
     use crate::agent::telemetry::Telemetry;
+    // Work that goes on after the answer is handled in order, one event at a time, off the agent's
+    // reader: a turn the agent starts by itself waits for the previous one to be closed.
+    let (idle_tx, mut idle_rx) = tokio::sync::mpsc::unbounded_channel::<(AgentKind, AgentEvent)>();
+    {
+        let (app, recorder) = (app.clone(), recorder.clone());
+        tauri::async_runtime::spawn(async move {
+            // Chats whose self-started turn could not be opened: its events are dropped to its end.
+            let mut dropped: HashSet<String> = HashSet::new();
+            while let Some((agent, ev)) = idle_rx.recv().await {
+                on_idle(&app, &recorder, &mut dropped, agent, ev).await;
+            }
+        });
+    }
     Arc::new(move |mut m| {
-        // Work that goes on after the answer reaches the dock as events; a turn the agent starts by
-        // itself is recorded like any other.
         if let Telemetry::Idle(ev) = m.item {
-            if let AgentEvent::AutoTurn { conv_id } = &ev {
-                recorder.begin_auto_turn(conv_id, m.agent, now_ms());
-            }
-            let changes_running = matches!(ev, AgentEvent::AutoTurn { .. } | AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. });
-            // The notice goes after the event that opened the answer (the dock puts it before it).
-            let open = matches!(ev, AgentEvent::AutoTurn { .. });
-            if !open {
-                if let Some(s) = recorder.on_event(&ev, now_ms()) {
-                    let _ = app.emit("conversation-updated", s);
-                }
-            }
-            if let Some(e) = ui_event(ev) {
-                let _ = app.emit("agent-event", e);
-            }
-            for n in recorder.take_live() {
-                let _ = app.emit("agent-event", n);
-            }
-            emit_context(&app, &recorder);
-            if changes_running {
-                refresh_running(&app);
-            }
+            let _ = idle_tx.send((m.agent, ev));
             return;
         }
         if let Telemetry::RateLimit(src) = &m.item {

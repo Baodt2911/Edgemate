@@ -65,6 +65,9 @@ async function turn() {
     // and a background command that ends after the result.
     const sys = (o) => out({ type: "system", ...o, session_id: "s-1" });
     sys({ subtype: "task_started", task_id: "a1", tool_use_id: "tu1", description: "Count files", subagent_type: "general-purpose", is_backgrounded: false, task_type: "local_agent", prompt: "run ls" });
+    // The subagent's own call and its result carry the Agent call as parent.
+    out({ type: "assistant", parent_tool_use_id: "tu1", message: { content: [{ type: "tool_use", id: "child1", name: "Bash", input: { command: "ls | wc -l" } }, { type: "tool_use", id: "child2", name: "TodoWrite", input: { todos: [{ content: "child plan", status: "pending" }] } }] } });
+    out({ type: "user", parent_tool_use_id: "tu1", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "child1", content: "0" }] } });
     sys({ subtype: "task_progress", task_id: "a1", tool_use_id: "tu1", description: "Running Count files", subagent_type: "general-purpose", last_tool_name: "Bash", usage: { total_tokens: 10, tool_uses: 1, duration_ms: 5 } });
     sys({ subtype: "task_updated", task_id: "a1", patch: { status: "completed", end_time: 1 } });
     sys({ subtype: "task_notification", task_id: "a1", tool_use_id: "tu1", status: "completed", output_file: "/tmp/x", summary: "There are 0 files" });
@@ -114,6 +117,8 @@ async function turn() {
   // FAKE_RATE_EVENT: a rate_limit_event (the JSON given) in the turn, then again after it ended.
   if (env.FAKE_RATE_EVENT) out({ type: "rate_limit_event", rate_limit_info: JSON.parse(env.FAKE_RATE_EVENT), session_id: "s-1" });
   result({ subtype: "success", is_error: false, stop_reason: "end_turn", result: "Hello world" });
+  // Status traffic after the answer with no background task behind it: no turn of its own.
+  if (env.FAKE_STRAY_STATE === "1") setTimeout(() => { out({ type: "system", subtype: "session_state_changed", state: "running" }); out({ type: "system", subtype: "init", session_id: "s-1" }); }, 50);
   if (env.FAKE_RATE_EVENT && env.FAKE_RATE_IDLE === "1") out({ type: "rate_limit_event", rate_limit_info: { ...JSON.parse(env.FAKE_RATE_EVENT), rateLimitType: "seven_day" } });
 }
 

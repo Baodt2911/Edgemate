@@ -13,6 +13,7 @@ const update = (u) => send({ method: "session/update", params: { sessionId: sid,
 const usage = (used) => update({ sessionUpdate: "usage_update", used, size: 1048576 });
 let pendingPrompt = null;
 let steerFirst = null;
+let asyncTurns = 0;
 log("pid:" + process.pid);
 
 if (env.FAKE_IGNORE_EOF === "1") setInterval(() => {}, 1000);
@@ -74,6 +75,11 @@ rl.on("line", (line) => {
   if (m.method === "session/prompt" && env.FAKE_PLAN === "1") {
     update({ sessionUpdate: "plan", entries: [{ content: "Read", priority: "high", status: "completed" }, { content: "Fix", priority: "high", status: "in_progress" }, { content: "Test", priority: "low", status: "pending" }] });
     return send({ id: m.id, result: { stopReason: "end_turn" } });
+  }
+  if (m.method === "session/prompt" && env.FAKE_ASYNC_TOOL === "1" && asyncTurns++ > 0) {
+    // The next prompt is still running when the earlier command ends.
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "second" } });
+    return setTimeout(() => send({ id: m.id, result: { stopReason: "end_turn" } }), 500);
   }
   if (m.method === "session/prompt" && env.FAKE_ASYNC_TOOL === "1") {
     // As agy with a long command: the prompt ends while the command still runs; it ends later.

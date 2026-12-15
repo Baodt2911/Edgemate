@@ -131,6 +131,8 @@ struct Turn {
     start_cancel: Option<oneshot::Sender<()>>,
     /// The agent this turn runs on (None until known for turns reserved without one).
     agent: Option<AgentKind>,
+    /// Started by the agent itself (no send): ended by `end_auto`.
+    auto: bool,
     slot: Slot,
 }
 
@@ -594,6 +596,28 @@ impl SessionManager {
             }
         };
         backend.steer(p).await
+    }
+
+    /// The agent started a turn by itself on its live process (a background task ended): the
+    /// conversation is busy until `end_auto` (a send is refused, the process is not evicted, Stop
+    /// and "send now" reach it). False when a turn of the chat is already known.
+    pub fn begin_auto(&self, conv_id: &str, agent: AgentKind) -> bool {
+        let mut g = self.lock();
+        if g.turns.contains_key(conv_id) || !g.sessions.contains_key(&(conv_id.to_string(), agent)) {
+            return false;
+        }
+        let id = self.next_turn.fetch_add(1, SeqCst);
+        g.turns.insert(conv_id.to_string(), Turn { id, agent: Some(agent), auto: true, ..Turn::default() });
+        g.active += 1;
+        true
+    }
+
+    /// The turn the agent started by itself ended.
+    pub fn end_auto(&self, conv_id: &str) {
+        let id = self.lock().turns.get(conv_id).filter(|t| t.auto).map(|t| t.id);
+        if let Some(id) = id {
+            self.release(conv_id, id);
+        }
     }
 
     pub fn running(&self, conv_id: &str) -> bool {

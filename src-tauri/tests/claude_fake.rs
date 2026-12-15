@@ -725,7 +725,9 @@ async fn subagents_and_background_commands_are_reported_and_foreground_commands_
     let (b, mut t) = start_tel(&[("FAKE_TASKS", "1".into())], SpawnOpts::default()).await;
     let (tx, mut rx) = mpsc::unbounded_channel();
     b.prompt(Prompt::text("hi"), tx, no_stop()).await;
-    let tasks: Vec<(String, TaskKind, String, bool, TaskState, Option<String>)> = drain(&mut rx)
+    let evs = drain(&mut rx);
+    assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Tool { .. } | AgentEvent::ToolDone { .. } | AgentEvent::Plan { .. })), "the subagent's calls and plan are not the answer's: {evs:?}");
+    let tasks: Vec<(String, TaskKind, String, bool, TaskState, Option<String>)> = evs
         .into_iter()
         .filter_map(|e| if let AgentEvent::Task { id, kind, title, background, state, detail, .. } = e { Some((id, kind, title, background, state, detail)) } else { None })
         .collect();
@@ -733,6 +735,8 @@ async fn subagents_and_background_commands_are_reported_and_foreground_commands_
         tasks,
         vec![
             ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Running, None),
+            ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Running, Some("ls | wc -l".into())),
+            ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Running, Some("TodoWrite".into())),
             ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Running, Some("Bash".into())),
             ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Done, None),
             ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Done, Some("There are 0 files".into())),
@@ -788,4 +792,37 @@ async fn a_turn_the_agent_starts_by_itself_after_a_background_task_is_reported()
     b.prompt(Prompt::text("again"), tx, no_stop()).await;
     assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { .. })));
     b.shutdown().await;
+}
+
+#[tokio::test]
+async fn status_traffic_after_the_answer_opens_no_turn_of_its_own() {
+    let (b, mut t) = start_tel(&[("FAKE_STRAY_STATE", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, no_stop()).await;
+    drain(&mut rx);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(600);
+    while let Ok(Some(m)) = tokio::time::timeout_at(deadline, t.recv()).await {
+        assert!(!matches!(m, Telemetry::Idle(AgentEvent::AutoTurn { .. })), "a phantom turn was opened");
+    }
+    // And the next message is an ordinary turn (not refused as busy).
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("again"), tx, no_stop()).await;
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { .. })));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_turn_the_agent_started_keeps_the_chat_busy_until_it_ends() {
+    let m = SessionManager::new(move |_| spec(&[]));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    m.send("c1", AgentKind::Claude, std::env::temp_dir(), "hi".into(), tx).await;
+    drain(&mut rx);
+    assert!(m.begin_auto("c1", AgentKind::Claude));
+    assert!(!m.begin_auto("c1", AgentKind::Claude), "one at a time");
+    assert!(m.reserve_for("c1", AgentKind::Claude).is_err(), "a send waits");
+    assert!(m.running("c1"));
+    m.end_auto("c1");
+    assert!(!m.running("c1"));
+    assert!(!m.begin_auto("c2", AgentKind::Claude), "no live process: nothing started by itself");
+    m.shutdown_all().await;
 }

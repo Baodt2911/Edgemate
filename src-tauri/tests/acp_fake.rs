@@ -1258,6 +1258,29 @@ async fn a_command_that_ends_after_the_turn_still_reports_its_result() {
 }
 
 #[tokio::test]
+async fn a_late_result_during_the_next_turn_stays_with_the_earlier_answer() {
+    let (_c, rx_cancel) = oneshot::channel();
+    let (ttx, mut trx) = mpsc::unbounded_channel();
+    let b = AcpBackend::spawn_with(cmd(&[("FAKE_ASYNC_TOOL", "1".into())]), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx_cancel, None, ttx).await.expect("spawn");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("one"), tx, Arc::new(AtomicBool::new(false))).await;
+    drain(&mut rx);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("two"), tx, Arc::new(AtomicBool::new(false))).await;
+    let second = drain(&mut rx);
+    assert!(!second.iter().any(|e| matches!(e, AgentEvent::Tool { .. } | AgentEvent::ToolDone { .. })), "{second:?}");
+    let late = loop {
+        match tokio::time::timeout(Duration::from_secs(5), trx.recv()).await {
+            Ok(Some(Telemetry::Idle(e))) => break e,
+            Ok(Some(_)) => continue,
+            _ => panic!("no late result"),
+        }
+    };
+    assert!(matches!(late, AgentEvent::ToolDone { ref call_id, .. } if call_id == "ta"), "{late:?}");
+    b.shutdown().await;
+}
+
+#[tokio::test]
 async fn the_agents_plan_is_reported() {
     use edgemate_lib::agent::StepState;
     let (_c, rx_cancel) = oneshot::channel();

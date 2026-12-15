@@ -112,6 +112,8 @@ fn tool_of(block: &Value) -> Option<(ToolKind, String)> {
 
 /// A task the dock shows (subagents and background commands; a foreground command is a tool call).
 struct ShownTask {
+    /// The Agent/Bash call that started it (a subagent's own messages name it as their parent).
+    tool_use_id: String,
     kind: super::TaskKind,
     title: String,
     background: bool,
@@ -214,6 +216,10 @@ impl PendingCtx {
 }
 
 struct Conn {
+    /// The open turn was started by the CLI itself (after a background task ended).
+    auto: bool,
+    /// A background task ended while no turn was open: the CLI may now start a turn by itself.
+    bg_done: bool,
     /// Subagents and background commands shown, by task id (until they end).
     tasks: std::collections::HashMap<String, ShownTask>,
     telemetry: TelemetryTx,
@@ -248,7 +254,7 @@ impl Conn {
                     Some(t) if !t.is_empty() => format!("{t}: {desc}"),
                     _ => desc.to_string(),
                 };
-                self.tasks.insert(id.clone(), ShownTask { kind, title, background });
+                self.tasks.insert(id.clone(), ShownTask { tool_use_id: str_of("tool_use_id").unwrap_or("").to_string(), kind, title, background });
                 (super::TaskState::Running, None)
             }
             "task_progress" => (super::TaskState::Running, str_of("last_tool_name").map(String::from)),
@@ -273,6 +279,7 @@ impl Conn {
     }
 
     fn finish(&mut self, ev: AgentEvent) {
+        self.auto = false;
         if let Some(t) = self.turn.take() {
             // A model/effort change still unanswered: the CLI may apply it later, so what the
             // session runs on is unknown; the next turn sends the wanted values again.
@@ -319,6 +326,8 @@ impl Conn {
         });
         let (done, _) = oneshot::channel();
         let _ = tx.send(AgentEvent::AutoTurn { conv_id: self.conv_id.clone() });
+        self.auto = true;
+        self.bg_done = false;
         self.turn = Some(Turn { events: tx, done, flag: Arc::new(AtomicBool::new(false)), deadline: None, auth_failed: false, rate_limited: false, waiting: vec![], queued: None, pending_model: None, pending_effort: None, accepted: true });
     }
 
@@ -326,7 +335,12 @@ impl Conn {
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
         if self.turn.is_none() && kind == "system" {
             let sub = v.get("subtype").and_then(Value::as_str);
-            if sub == Some("init") || (sub == Some("session_state_changed") && v.get("state").and_then(Value::as_str) == Some("running")) {
+            // Only after a background task ended with no turn open: anything else starting is not a
+            // turn of its own (a stray status must not open a phantom one).
+            if sub == Some("task_notification") {
+                self.bg_done = true;
+            }
+            if self.bg_done && (sub == Some("init") || (sub == Some("session_state_changed") && v.get("state").and_then(Value::as_str) == Some("running"))) {
                 self.start_auto_turn();
             }
         }
@@ -349,6 +363,20 @@ impl Conn {
                 if ev.get("type").and_then(Value::as_str) == Some("content_block_delta") && ev.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta") {
                     if let Some(text) = ev.pointer("/delta/text").and_then(Value::as_str) {
                         let _ = t.events.send(AgentEvent::TextDelta { conv_id: self.conv_id.clone(), text: text.into() });
+                    }
+                }
+            }
+            // A subagent's own messages: its calls show as its last step, never as the answer's.
+            "assistant" | "user" | "stream_event" if v.get("parent_tool_use_id").and_then(Value::as_str).is_some_and(|p| !p.is_empty()) => {
+                let parent = v.get("parent_tool_use_id").and_then(Value::as_str).unwrap_or("");
+                let Some(t) = self.turn.as_ref() else { return };
+                if kind != "assistant" {
+                    return;
+                }
+                let Some((id, task)) = self.tasks.iter().find(|(_, s)| s.tool_use_id == parent) else { return };
+                for b in v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
+                    if let Some((_, what)) = tool_of(b).filter(|(_, w)| !w.is_empty()) {
+                        let _ = t.events.send(AgentEvent::Task { conv_id: self.conv_id.clone(), id: id.clone(), kind: task.kind, title: task.title.clone(), background: task.background, state: super::TaskState::Running, detail: Some(what) });
                     }
                 }
             }
@@ -534,6 +562,7 @@ impl Conn {
         // A context answer still outstanding belongs to the old turn: forget it.
         self.ctx_wait = None;
         self.edits.clear();
+        self.bg_done = false;
         self.turn = Some(Turn { events, done, flag, deadline: None, auth_failed: false, rate_limited: false, waiting, queued: Some(msg), pending_model, pending_effort, accepted: false });
         for s in sends {
             if self.child.send(&s).await.is_err() {
@@ -596,8 +625,11 @@ impl Conn {
                         let _ = reply.send(r);
                     }
                     Some(Cmd::Cancel(f)) => {
+                        let auto = self.auto;
                         let Some(t) = self.turn.as_mut() else { continue };
-                        if !Arc::ptr_eq(&f, &t.flag) {
+                        // A turn the CLI started by itself has no Stop flag of the manager's: any Stop of
+                        // this chat stops it.
+                        if !Arc::ptr_eq(&f, &t.flag) && !auto {
                             continue;
                         }
                         if t.queued.is_some() {
@@ -685,7 +717,7 @@ impl ClaudeBackend {
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
         let native = Arc::new(Mutex::new(resume));
-        let conn = Conn { tasks: Default::default(), telemetry, ctx_wait: None, child: child.clone(), conv_id: conv_id.clone(), native: native.clone(), edits: Default::default(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
+        let conn = Conn { auto: false, bg_done: false, tasks: Default::default(), telemetry, ctx_wait: None, child: child.clone(), conv_id: conv_id.clone(), native: native.clone(), edits: Default::default(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {

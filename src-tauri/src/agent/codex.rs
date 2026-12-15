@@ -197,8 +197,9 @@ struct Conn {
     reads: std::collections::HashMap<u64, oneshot::Sender<Option<Value>>>,
     /// `turn/steer` requests waiting for their answer, by request id.
     steers: std::collections::HashMap<u64, oneshot::Sender<Result<(), super::manager::SteerError>>>,
-    /// Subagents of the running turn, by their own thread id: their title.
-    subagents: std::collections::HashMap<String, String>,
+    /// Subagents of the running turn, by their own thread id: the dock's key for it (never the
+    /// thread id itself) and its title.
+    subagents: std::collections::HashMap<String, (String, String)>,
 }
 
 impl Conn {
@@ -217,6 +218,10 @@ impl Conn {
     }
 
     fn finish(&mut self, ev: AgentEvent) {
+        // A steer still unanswered when its turn ends never joined it: the sender sends it anew.
+        for (_, tx) in self.steers.drain() {
+            let _ = tx.send(Err(super::manager::SteerError::NoTurn));
+        }
         if let Some(t) = self.turn.take() {
             if let Some(id) = &t.id {
                 self.done_ids.insert(id.clone());
@@ -319,10 +324,10 @@ impl Conn {
                 }
                 // A subagent works on its own thread: only what it runs is shown, under its name.
                 if let (Some(th), "item/started") = (thread, m.as_str()) {
-                    if let Some(title) = self.subagents.get(th).cloned() {
+                    if let Some((key, title)) = self.subagents.get(th).cloned() {
                         let item = p.get("item").cloned().unwrap_or(Value::Null);
                         if let (Some((_, what)), Some(t)) = (tool_of(&item), self.turn.as_ref()) {
-                            let _ = t.events.send(AgentEvent::Task { conv_id: self.conv_id.clone(), id: th.to_string(), kind: super::TaskKind::Subagent, title, background: false, state: super::TaskState::Running, detail: Some(what) });
+                            let _ = t.events.send(AgentEvent::Task { conv_id: self.conv_id.clone(), id: key, kind: super::TaskKind::Subagent, title, background: false, state: super::TaskState::Running, detail: Some(what) });
                         }
                         return;
                     }
@@ -340,11 +345,12 @@ impl Conn {
                             Some(m) => format!("{name} ({m})"),
                             None => name,
                         };
-                        self.subagents.insert(th.clone(), title);
+                        let key = format!("sub-{}", self.subagents.len() + 1);
+                        self.subagents.insert(th.clone(), (key, title));
                     }
-                    if let (Some(title), Some(t)) = (self.subagents.get(&th).cloned(), self.turn.as_ref()) {
+                    if let (Some((key, title)), Some(t)) = (self.subagents.get(&th).cloned(), self.turn.as_ref()) {
                         let state = if started { super::TaskState::Running } else { super::TaskState::Done };
-                        let _ = t.events.send(AgentEvent::Task { conv_id: self.conv_id.clone(), id: th.clone(), kind: super::TaskKind::Subagent, title, background: false, state, detail: None });
+                        let _ = t.events.send(AgentEvent::Task { conv_id: self.conv_id.clone(), id: key, kind: super::TaskKind::Subagent, title, background: false, state, detail: None });
                     }
                     return;
                 }

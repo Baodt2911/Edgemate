@@ -479,6 +479,16 @@ impl History {
         Ok(seq)
     }
 
+    /// The answer that made call `call_id` (the latest one using that id).
+    pub fn tool_owner(&self, conv: &str, call_id: &str) -> R<Option<i64>> {
+        self.db.lock().unwrap().query_row("SELECT MAX(seq) FROM tool_calls WHERE conv=?1 AND call_id=?2", params![conv, call_id], |r| r.get(0))
+    }
+
+    /// The chat's latest answer row.
+    pub fn last_answer(&self, conv: &str) -> R<Option<i64>> {
+        self.db.lock().unwrap().query_row("SELECT MAX(seq) FROM messages WHERE conv=?1 AND role='assistant'", [conv], |r| r.get(0))
+    }
+
     /// Chats whose answer is still running.
     pub fn running_count(&self) -> R<usize> {
         self.db.lock().unwrap().query_row("SELECT COUNT(DISTINCT conv) FROM messages WHERE role='assistant' AND status='running'", [], |r| r.get::<_, i64>(0)).map(|n| n as usize)
@@ -498,6 +508,11 @@ impl History {
         for (i, p) in images.iter().enumerate() {
             tx.execute("INSERT INTO message_images(conv, seq, idx, path) VALUES(?1, ?2, ?3, ?4)", params![conv, seq, i as i64, p.display().to_string()])?;
         }
+        // The session that already took this answer reads the message inside it: it has seen it.
+        tx.execute(
+            "UPDATE sessions SET seen=MAX(seen, ?2) WHERE conv=?1 AND seen>=?3 AND agent=(SELECT agent FROM messages WHERE conv=?1 AND seq=?3)",
+            params![conv, seq, turn],
+        )?;
         Self::touch(&tx, conv, now)?;
         tx.commit()?;
         Ok(seq)
@@ -743,7 +758,8 @@ impl History {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         let n = tx.execute(
-            "UPDATE sessions SET seen=MAX(seen, ?3) WHERE conv=?1 AND agent=?2 AND native_id=?4",
+            // Messages sent into this answer ("send now") were read with it.
+            "UPDATE sessions SET seen=MAX(seen, ?3, COALESCE((SELECT MAX(seq) FROM messages WHERE conv=?1 AND turn=?3 AND role='user'), 0)) WHERE conv=?1 AND agent=?2 AND native_id=?4",
             params![conv, agent_str(agent), seq, native],
         )?;
         if settles && n > 0 {

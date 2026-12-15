@@ -67,6 +67,8 @@ struct Shared {
     native: Mutex<Option<String>>,
     /// Tool calls of the running turn, merged across their updates.
     tools: Mutex<std::collections::HashMap<String, ToolState>>,
+    /// Calls still open when their turn ended: their late updates belong to that earlier answer.
+    stale: Mutex<std::collections::HashSet<String>>,
     /// The agent answered something for the running turn (it has the prompt).
     accepted: AtomicBool,
     /// The session being loaded, while `session/load` runs: its replayed `usage_update`s are not
@@ -371,8 +373,24 @@ impl AcpBackend {
                                 }
                             }
                             drop(loading);
+                            // An update of a call from an earlier turn is that answer's, never this one's.
+                            let late = match &n.update {
+                                SessionUpdate::ToolCallUpdate(u) => s_notif.stale.lock().unwrap().contains(&*u.tool_call_id.0) || s_notif.sink.lock().unwrap().is_none(),
+                                _ => false,
+                            };
                             // Only while a turn listens (a session/load replay never becomes events).
-                            if let Some(s) = s_notif.sink.lock().unwrap().as_ref().filter(|_| mine) {
+                            if late {
+                                if mine && s_notif.loading.lock().unwrap().is_none() {
+                                    // A command that went on after its turn ended (agy runs long ones
+                                    // async): its result still reaches that answer.
+                                    for ev in s_notif.map_update(&notif_cid, &n.update) {
+                                        if let AgentEvent::ToolDone { call_id, .. } = &ev {
+                                            s_notif.stale.lock().unwrap().remove(call_id);
+                                            let _ = tel.send(Telemetry::Idle(ev));
+                                        }
+                                    }
+                                }
+                            } else if let Some(s) = s_notif.sink.lock().unwrap().as_ref().filter(|_| mine) {
                                 // Answer content proves the agent has the prompt; session metadata does not.
                                 let answer = matches!(
                                     n.update,
@@ -383,14 +401,6 @@ impl AcpBackend {
                                 }
                                 for ev in s_notif.map_update(&notif_cid, &n.update) {
                                     let _ = s.send(ev);
-                                }
-                            } else if mine && matches!(n.update, SessionUpdate::ToolCallUpdate(_)) && s_notif.loading.lock().unwrap().is_none() {
-                                // A command that went on after its turn ended (agy runs long ones
-                                // async): its result still reaches the dock.
-                                for ev in s_notif.map_update(&notif_cid, &n.update) {
-                                    if matches!(ev, AgentEvent::ToolDone { .. }) {
-                                        let _ = tel.send(Telemetry::Idle(ev));
-                                    }
                                 }
                             }
                             Ok(())
@@ -551,14 +561,18 @@ impl AcpBackend {
                                     }
                                     continue;
                                 }
-                                shared.tools.lock().unwrap().clear();
+                                {
+                                    // Calls of the last turn still running stay known, as that turn's.
+                                    let tools = shared.tools.lock().unwrap();
+                                    *shared.stale.lock().unwrap() = tools.keys().cloned().collect();
+                                }
                                 shared.accepted.store(false, SeqCst);
                                 *shared.sink.lock().unwrap() = Some(events.clone());
                                 let fut = conn.send_request(PromptRequest::new(sid.clone(), blocks)).block_task();
                                 tokio::pin!(fut);
                                 let mut deadline: Option<tokio::time::Instant> = None;
                                 // Steering prompts still running: the turn ends with the last reply.
-                                let (steer_done, mut steered) = mpsc::unbounded_channel();
+                                let (steer_done, mut steered) = mpsc::unbounded_channel::<Result<agent_client_protocol::v1::schema::PromptResponse, agent_client_protocol::Error>>();
                                 let mut open_steers = 0usize;
                                 let mut first: Option<_> = None;
                                 let result = loop {
@@ -582,6 +596,10 @@ impl AcpBackend {
                                         }
                                         Some(r) = steered.recv() => {
                                             open_steers -= 1;
+                                            // The agent refused a message sent into the answer: the user is told.
+                                            if Result::is_err(&r) {
+                                                let _ = events.send(AgentEvent::Notice { conv_id: cid.clone(), code: "steer_refused".into() });
+                                            }
                                             if open_steers == 0 && first.is_some() { break Some(r) }
                                         }
                                         _ = wait => break None,

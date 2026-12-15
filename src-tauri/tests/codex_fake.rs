@@ -580,12 +580,13 @@ async fn a_subagent_is_reported_with_what_it_runs_and_its_own_text_stays_out() {
     assert_eq!(
         tasks,
         vec![
-            ("th-sub".into(), TaskKind::Subagent, "count (gpt-sub)".into(), TaskState::Running, None),
-            ("th-sub".into(), TaskKind::Subagent, "count (gpt-sub)".into(), TaskState::Running, Some("ls | wc -l".into())),
-            ("th-sub".into(), TaskKind::Subagent, "count (gpt-sub)".into(), TaskState::Done, None),
+            ("sub-1".into(), TaskKind::Subagent, "count (gpt-sub)".into(), TaskState::Running, None),
+            ("sub-1".into(), TaskKind::Subagent, "count (gpt-sub)".into(), TaskState::Running, Some("ls | wc -l".into())),
+            ("sub-1".into(), TaskKind::Subagent, "count (gpt-sub)".into(), TaskState::Done, None),
         ]
     );
     assert!(!format!("{evs:?}").contains("SUBAGENT TEXT"), "the subagent's own text is not the answer");
+    assert!(!format!("{evs:?}").contains("th-sub"), "its thread id never reaches the dock");
     assert!(matches!(evs.last(), Some(AgentEvent::TurnEnd { .. })), "its turn end is not ours: {evs:?}");
     b.shutdown().await;
 }
