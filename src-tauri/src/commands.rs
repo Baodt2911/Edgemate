@@ -260,14 +260,14 @@ pub fn start_cleanup(app: AppHandle) {
     });
 }
 
-/// What the webview may see of an event. Tool titles (commands, paths) can hold secrets typed into
-/// a command line and the dock only shows counts, so they stay in Rust.
-/// What the webview may see of an agent event: tool titles and ids are blanked, tool output and
-/// session ids never leave Rust.
+/// What the webview may see of an agent event: tool calls with their title and the end of their
+/// output (bounded; the dock shows them only when the user opens a turn's details), but never the
+/// agent's session ids.
 pub fn ui_event(ev: AgentEvent) -> Option<AgentEvent> {
     match ev {
-        AgentEvent::Tool { conv_id, kind, .. } => Some(AgentEvent::Tool { conv_id, call_id: String::new(), kind, title: String::new() }),
-        AgentEvent::ToolDone { .. } | AgentEvent::Session { .. } | AgentEvent::Accepted { .. } => None,
+        AgentEvent::Tool { conv_id, call_id, kind, title } => Some(AgentEvent::Tool { conv_id, call_id, kind, title: crate::history::bound_title(&title) }),
+        AgentEvent::ToolDone { conv_id, call_id, output, exit_code, ok } => Some(AgentEvent::ToolDone { conv_id, call_id, output: crate::history::bound_output(&output).0, exit_code, ok }),
+        AgentEvent::Session { .. } | AgentEvent::Accepted { .. } => None,
         // Notices reach the dock once, from the recorder (which decides what the user is told).
         AgentEvent::Notice { .. } => None,
         other => Some(other),
@@ -294,19 +294,20 @@ fn now_secs_i64() -> i64 {
     crate::agent::catalog::now_secs() as i64
 }
 
-/// What one turn sends the dock: `ui_event`, and each tool call once (a later relabel of the
-/// same call only changes the history).
+/// What one turn sends the dock: `ui_event`, and each tool call once (a later event of the same
+/// call is sent only when it relabels the call, so the dock updates its title).
 #[derive(Default)]
 pub struct UiFilter {
-    tools: HashSet<String>,
+    tools: std::collections::HashMap<String, String>,
 }
 
 impl UiFilter {
     pub fn pass(&mut self, ev: AgentEvent) -> Option<AgentEvent> {
-        if let AgentEvent::Tool { call_id, .. } = &ev {
-            if !self.tools.insert(call_id.clone()) {
+        if let AgentEvent::Tool { call_id, title, .. } = &ev {
+            if self.tools.get(call_id) == Some(title) {
                 return None;
             }
+            self.tools.insert(call_id.clone(), title.clone());
         }
         ui_event(ev)
     }
@@ -1485,11 +1486,12 @@ mod tests {
     }
 
     #[test]
-    fn a_relabelled_tool_reaches_the_dock_once() {
+    fn a_tool_reaches_the_dock_once_and_again_only_when_relabelled() {
         let tool = |title: &str| AgentEvent::Tool { conv_id: "c".into(), call_id: "f1".into(), kind: ToolKind::FileEdit, title: title.into() };
         let mut f = UiFilter::default();
         assert!(f.pass(tool("/a")).is_some());
-        assert_eq!(f.pass(tool("/a\n/b")), None, "the same call, relabelled");
+        assert_eq!(f.pass(tool("/a")), None, "the same call, repeated");
+        assert!(f.pass(tool("/a\n/b")).is_some(), "the same call, relabelled: the dock updates its title");
         assert!(f.pass(AgentEvent::Tool { conv_id: "c".into(), call_id: "f2".into(), kind: ToolKind::Command, title: "ls".into() }).is_some());
     }
 
@@ -1504,12 +1506,17 @@ mod tests {
     }
 
     #[test]
-    fn tool_details_never_reach_the_webview() {
-        let ev = AgentEvent::Tool { conv_id: "c".into(), call_id: "SECRET-ID".into(), kind: ToolKind::Command, title: "curl -H 'Authorization: Bearer SECRET'".into() };
-        let out = serde_json::to_string(&ui_event(ev)).unwrap();
-        assert!(!out.contains("SECRET"), "{out}");
-        let done = AgentEvent::ToolDone { conv_id: "c".into(), call_id: "x".into(), output: "SECRET".into(), exit_code: Some(0), ok: true };
-        assert_eq!(ui_event(done), None);
+    fn tool_details_reach_the_webview_bounded_and_session_ids_never_do() {
+        let ev = AgentEvent::Tool { conv_id: "c".into(), call_id: "id-1".into(), kind: ToolKind::Command, title: "ls -la".into() };
+        assert_eq!(ui_event(ev.clone()), Some(ev));
+        let long = AgentEvent::Tool { conv_id: "c".into(), call_id: "id-2".into(), kind: ToolKind::Command, title: "t".repeat(crate::history::UI_TITLE_MAX + 40) };
+        let Some(AgentEvent::Tool { title, .. }) = ui_event(long) else { panic!("tool event expected") };
+        assert_eq!(title.chars().count(), crate::history::UI_TITLE_MAX);
+        let done = AgentEvent::ToolDone { conv_id: "c".into(), call_id: "id-1".into(), output: "a\nb".into(), exit_code: Some(0), ok: true };
+        assert_eq!(ui_event(done.clone()), Some(done));
+        let big = AgentEvent::ToolDone { conv_id: "c".into(), call_id: "id-3".into(), output: format!("HEAD{}TAIL", "y".repeat(crate::history::UI_OUTPUT_MAX)), exit_code: None, ok: false };
+        let Some(AgentEvent::ToolDone { output, .. }) = ui_event(big) else { panic!("tool_done expected") };
+        assert!(output.ends_with("TAIL") && !output.contains("HEAD") && output.len() <= crate::history::UI_OUTPUT_MAX);
         let s = AgentEvent::Session { conv_id: "c".into(), agent: crate::config::AgentKind::Codex, native_id: "th-1".into() };
         assert_eq!(ui_event(s), None);
         let t = AgentEvent::TextDelta { conv_id: "c".into(), text: "hi".into() };

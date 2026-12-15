@@ -405,15 +405,28 @@ impl Recorder {
         for (_, op) in q.iter().filter(|(x, _)| x == conv) {
             c.unsaved = true;
             match op {
-                Op::Finish { seq, text, status, .. } => {
+                Op::Finish { seq, text, status, at: ended, .. } => {
                     if let Some(i) = at(&c, *seq) {
                         c.messages[i].text.push_str(text);
                         c.messages[i].status = *status;
+                        c.messages[i].elapsed_ms = Some((*ended - c.messages[i].started_at).max(0));
                     }
                 }
-                Op::Tool { seq, kind, .. } => {
+                Op::Tool { seq, call_id, kind, title } => {
                     if let Some(i) = at(&c, *seq) {
-                        c.messages[i].tools.push(crate::history::ToolSummary { kind: *kind });
+                        c.messages[i].tools.retain(|t| t.call_id != *call_id);
+                        c.messages[i].tools.push(crate::history::ToolSummary { call_id: call_id.clone(), kind: *kind, title: crate::history::bound_title(title), output: String::new(), cut: false, exit_code: None, ok: None });
+                    }
+                }
+                Op::ToolDone { seq, call_id, output, exit_code, ok } => {
+                    if let Some(i) = at(&c, *seq) {
+                        if let Some(t) = c.messages[i].tools.iter_mut().find(|t| t.call_id == *call_id) {
+                            let (o, cut) = crate::history::bound_output(output);
+                            t.output = o;
+                            t.cut = cut;
+                            t.exit_code = *exit_code;
+                            t.ok = Some(*ok);
+                        }
                     }
                 }
                 _ => {}
@@ -1071,9 +1084,9 @@ mod tests {
         let r = rec(&h);
         r.on_telemetry(&tel(AgentKind::Codex, ctx(1, Some(2))), 1);
         assert!(r.take_live().is_empty(), "no notice or event carries it");
-        // ui_event still passes and blanks the same events as before.
+        // ui_event passes the same events as before.
         assert_eq!(crate::commands::ui_event(delta("x")), Some(delta("x")));
         let tool = AgentEvent::Tool { conv_id: "c".into(), call_id: "id".into(), kind: ToolKind::Command, title: "ls".into() };
-        assert_eq!(crate::commands::ui_event(tool), Some(AgentEvent::Tool { conv_id: "c".into(), call_id: String::new(), kind: ToolKind::Command, title: String::new() }));
+        assert_eq!(crate::commands::ui_event(tool.clone()), Some(tool));
     }
 }

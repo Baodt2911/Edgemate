@@ -10,6 +10,21 @@ use std::sync::Mutex;
 
 /// Command output kept per tool call (the end of it: verdicts are at the tail).
 pub const TOOL_OUTPUT_MAX: usize = 64 * 1024;
+/// What the dock gets of a tool call: a title of at most this many characters...
+pub const UI_TITLE_MAX: usize = 300;
+/// ...and the last this many bytes of its output.
+pub const UI_OUTPUT_MAX: usize = 8 * 1024;
+
+/// A title as the dock shows it.
+pub fn bound_title(s: &str) -> String {
+    s.chars().take(UI_TITLE_MAX).collect()
+}
+
+/// The end of an output as the dock shows it, and whether anything was cut.
+pub fn bound_output(s: &str) -> (String, bool) {
+    let t = tail(s, UI_OUTPUT_MAX);
+    (t.to_string(), t.len() < s.len())
+}
 const TITLE_CHARS: usize = 60;
 const MARK: char = '\u{200b}';
 
@@ -50,7 +65,19 @@ pub struct ConvSummary {
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct ToolSummary {
+    /// Pairs a start with its end (queued writes use it; the dock does not need it).
+    #[serde(skip)]
+    pub call_id: String,
     pub kind: ToolKind,
+    /// The command line or paths (at most `UI_TITLE_MAX` characters).
+    pub title: String,
+    /// The end of the output (at most `UI_OUTPUT_MAX` bytes); empty until the call ends.
+    pub output: String,
+    /// The output was longer than what is kept here.
+    pub cut: bool,
+    pub exit_code: Option<i32>,
+    /// None while the call has no result.
+    pub ok: Option<bool>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -63,6 +90,11 @@ pub struct StoredMessage {
     pub status: MsgStatus,
     pub images: Vec<String>,
     pub tools: Vec<ToolSummary>,
+    /// How long an answer ran (None while it runs, or for an answer saved before this was kept).
+    pub elapsed_ms: Option<i64>,
+    /// When the row was created (queued writes use it to work out the duration).
+    #[serde(skip)]
+    pub started_at: i64,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -289,6 +321,9 @@ fn migrate(db: &Connection) -> R<()> {
     };
     if !has_col("messages", "turn")? {
         db.execute_batch("ALTER TABLE messages ADD COLUMN turn INTEGER")?;
+    }
+    if !has_col("messages", "ended_at")? {
+        db.execute_batch("ALTER TABLE messages ADD COLUMN ended_at INTEGER")?;
     }
     if !has_col("pending_handoff", "until")? {
         db.execute_batch("ALTER TABLE pending_handoff ADD COLUMN until INTEGER NOT NULL DEFAULT 9223372036854775807")?;
@@ -623,8 +658,8 @@ impl History {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         tx.execute(
-            "UPDATE messages SET text = text || ?3, text_fold = text_fold || ?4, status=?5 WHERE conv=?1 AND seq=?2 AND role='assistant' AND status='running'",
-            params![conv, seq, text, fold(text), status_str(status)],
+            "UPDATE messages SET text = text || ?3, text_fold = text_fold || ?4, status=?5, ended_at=?6 WHERE conv=?1 AND seq=?2 AND role='assistant' AND status='running'",
+            params![conv, seq, text, fold(text), status_str(status), now],
         )?;
         tx.execute(
             "UPDATE conversations SET running=EXISTS(SELECT 1 FROM messages WHERE conv=?1 AND status='running'), unread=?2 WHERE id=?1",
@@ -658,7 +693,7 @@ impl History {
     pub fn finish_answer(&self, conv: &str, seq: i64, status: MsgStatus, unread: bool, now: i64) -> R<()> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
-        tx.execute("UPDATE messages SET status=?3 WHERE conv=?1 AND seq=?2", params![conv, seq, status_str(status)])?;
+        tx.execute("UPDATE messages SET status=?3, ended_at=?4 WHERE conv=?1 AND seq=?2", params![conv, seq, status_str(status), now])?;
         tx.execute("UPDATE conversations SET running=0, unread=?2 WHERE id=?1", params![conv, unread])?;
         Self::touch(&tx, conv, now)?;
         tx.commit()
@@ -885,7 +920,7 @@ impl History {
             .optional()?;
         let Some((folder, choice, running)) = head else { return Ok(None) };
         // A notice raised during a turn sits just before that turn's answer.
-        let mut st = db.prepare("SELECT seq, role, text, agent, model, status FROM messages WHERE conv=?1 ORDER BY COALESCE(turn, seq), CASE WHEN turn IS NULL THEN 1 ELSE 0 END, seq")?;
+        let mut st = db.prepare("SELECT seq, role, text, agent, model, status, CASE WHEN ended_at IS NULL THEN NULL ELSE MAX(0, ended_at - created_at) END, created_at FROM messages WHERE conv=?1 ORDER BY COALESCE(turn, seq), CASE WHEN turn IS NULL THEN 1 ELSE 0 END, seq")?;
         let mut messages: Vec<StoredMessage> = st
             .query_map([conv], |r| {
                 Ok(StoredMessage {
@@ -897,6 +932,8 @@ impl History {
                     status: status_of(&r.get::<_, String>(5)?),
                     images: vec![],
                     tools: vec![],
+                    elapsed_ms: r.get(6)?,
+                    started_at: r.get(7)?,
                 })
             })?
             .collect::<R<_>>()?;
@@ -908,11 +945,13 @@ impl History {
                 messages[i].images.push(path);
             }
         }
-        let mut st = db.prepare("SELECT seq, kind FROM tool_calls WHERE conv=?1 ORDER BY ord")?;
-        for row in st.query_map([conv], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
-            let (seq, kind) = row?;
+        let mut st = db.prepare("SELECT seq, kind, title, output, exit_code, ok, call_id FROM tool_calls WHERE conv=?1 ORDER BY ord")?;
+        let rows = st.query_map([conv], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, Option<i32>>(4)?, r.get::<_, Option<bool>>(5)?, r.get::<_, String>(6)?)))?;
+        for row in rows {
+            let (seq, kind, title, output, exit_code, ok, call_id) = row?;
             if let Some(&i) = at.get(&seq) {
-                messages[i].tools.push(ToolSummary { kind: kind_of(&kind) });
+                let (output, cut) = bound_output(output.as_deref().unwrap_or(""));
+                messages[i].tools.push(ToolSummary { call_id, kind: kind_of(&kind), title: bound_title(&title), output, cut, exit_code, ok });
             }
         }
         Ok(Some(Conversation { id: conv.to_string(), folder, running, choice, messages, turn: None, unsaved: false }))
@@ -1087,6 +1126,46 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_keeps_how_long_it_ran() {
+        let h = mem();
+        h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 10).unwrap();
+        h.add_user("c", "q", &[], 11).unwrap();
+        let a = h.begin_answer("c", &choice(AgentKind::Codex), 1000).unwrap();
+        let running = h.load("c").unwrap().unwrap();
+        assert_eq!(running.messages[1].elapsed_ms, None, "a running answer has no duration yet");
+        h.finish_answer("c", a, MsgStatus::Done, false, 6500).unwrap();
+        assert_eq!(h.load("c").unwrap().unwrap().messages[1].elapsed_ms, Some(5500));
+        // The same through the one-write ending used by the recorder.
+        h.add_user("c", "q2", &[], 7000).unwrap();
+        let b = h.begin_answer("c", &choice(AgentKind::Codex), 7000).unwrap();
+        h.finish_with_text("c", b, "x", MsgStatus::Interrupted, false, 7250).unwrap();
+        assert_eq!(h.load("c").unwrap().unwrap().messages[3].elapsed_ms, Some(250));
+    }
+
+    #[test]
+    fn loaded_tool_calls_carry_bounded_details() {
+        let h = mem();
+        h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 10).unwrap();
+        h.add_user("c", "q", &[], 11).unwrap();
+        let a = h.begin_answer("c", &choice(AgentKind::Codex), 12).unwrap();
+        h.add_tool("c", a, "t1", ToolKind::Command, "ls -la").unwrap();
+        h.finish_tool("c", a, "t1", "a\nb", Some(0), true).unwrap();
+        let long_title = "x".repeat(UI_TITLE_MAX + 50);
+        h.add_tool("c", a, "t2", ToolKind::Command, &long_title).unwrap();
+        let long_out = format!("HEAD{}TAIL", "y".repeat(UI_OUTPUT_MAX));
+        h.finish_tool("c", a, "t2", &long_out, Some(2), false).unwrap();
+        h.add_tool("c", a, "t3", ToolKind::FileEdit, "src/a.rs").unwrap();
+        let tools = h.load("c").unwrap().unwrap().messages[1].tools.clone();
+        assert_eq!((tools[0].title.as_str(), tools[0].output.as_str(), tools[0].exit_code, tools[0].ok), ("ls -la", "a\nb", Some(0), Some(true)));
+        assert!(!tools[0].cut);
+        assert_eq!(tools[1].title.chars().count(), UI_TITLE_MAX);
+        assert!(tools[1].output.ends_with("TAIL") && !tools[1].output.contains("HEAD") && tools[1].output.len() <= UI_OUTPUT_MAX);
+        assert!(tools[1].cut);
+        assert_eq!((tools[1].exit_code, tools[1].ok), (Some(2), Some(false)));
+        assert_eq!((tools[2].output.as_str(), tools[2].ok), ("", None), "a call with no result yet");
+    }
+
+    #[test]
     fn roundtrip_conversation() {
         let h = mem();
         h.ensure_conversation("c1", "/w", &choice(AgentKind::Codex), 10).unwrap();
@@ -1186,14 +1265,15 @@ mod tests {
     }
 
     #[test]
-    fn tool_titles_are_not_in_loaded_conversation() {
+    fn a_loaded_conversation_never_carries_session_ids_or_call_ids() {
         let h = mem();
         h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
         let a = h.begin_answer("c", &choice(AgentKind::Codex), 2).unwrap();
-        h.add_tool("c", a, "t", ToolKind::Command, "cat ~/.secret-title").unwrap();
-        h.finish_tool("c", a, "t", "secret-output", Some(0), true).unwrap();
+        h.set_session("c", AgentKind::Codex, "native-secret-id").unwrap();
+        h.add_tool("c", a, "call-secret-id", ToolKind::Command, "ls").unwrap();
+        h.finish_tool("c", a, "call-secret-id", "out", Some(0), true).unwrap();
         let json = serde_json::to_string(&h.load("c").unwrap().unwrap()).unwrap();
-        assert!(!json.contains("secret-title") && !json.contains("secret-output"), "{json}");
+        assert!(!json.contains("native-secret-id") && !json.contains("call-secret-id"), "{json}");
     }
 
     #[test]
