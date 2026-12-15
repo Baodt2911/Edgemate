@@ -4,6 +4,7 @@ pub mod geometry;
 pub mod linux;
 pub mod platform;
 pub mod stub;
+pub mod win_logic;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
