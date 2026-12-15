@@ -133,6 +133,9 @@ pub fn dock_bounds(app: AppHandle) -> DockBounds {
 #[tauri::command]
 pub fn set_dock_width(app: AppHandle, width: i64, commit: bool) -> Result<u32, String> {
     let wanted = checked_width(width)?;
+    #[cfg(target_os = "linux")]
+    let (monitor, scale) = primary_monitor_rect(&app).ok_or("no_monitor")?;
+    #[cfg(not(target_os = "linux"))]
     let (_, monitor, scale) = platform().work_area(&app).ok_or("no_monitor")?;
     let logical = clamp_width(wanted, logical_screen_width(monitor.w, scale));
     let h = app.clone();

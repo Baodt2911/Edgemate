@@ -1008,6 +1008,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+ "webkit2gtk",
  "window-vibrancy",
  "windows",
  "x11rb",

@@ -1,20 +1,141 @@
 //! Linux X11/GTK dock platform implementation.
-use super::geometry::{dock_rect, strut_partial, Rect, Step};
+use super::geometry::{dock_rect, strut_partial, Rect};
 use super::platform::{DockPlatform, GlassMode};
 use super::{
     logical_screen_width, physical_width, plan_resize, primary_monitor_rect, x11, Placement, CURRENT, FOCUS, LIVE, PENDING,
 };
 use crate::config::dock_bounds_for;
 use gtk::prelude::*;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+use webkit2gtk::{WebView, WebViewExt};
 use tauri::{AppHandle, Emitter, LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 pub struct LinuxDock;
 
 pub static LINUX: LinuxDock = LinuxDock;
 
+// A dead renderer leaves GTK and the global shortcut alive. Recover the same
+// webview, keeping the existing Tauri IPC setup and the running Rust sessions.
+fn watch_renderer(view: &WebView) {
+    let pending = Rc::new(Cell::new(false));
+    let retry = pending.clone();
+    view.connect_map(move |view| {
+        if retry.replace(false) {
+            view.reload();
+        }
+    });
+    let last = Cell::new(None::<Instant>);
+    view.connect_web_process_terminated(move |view, reason| {
+        eprintln!("Dock renderer terminated: {reason:?}");
+        // If startup itself crashes, require a fresh show instead of looping.
+        if last.get().is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            pending.set(true);
+            return;
+        }
+        last.set(Some(Instant::now()));
+        view.reload();
+    });
+}
+
+// Tauri claims the outer 5 px of an undecorated WebView before the page
+// receives pointerdown. Handle the dock's left edge before that GTK signal.
+// X11 continues delivering the drag to the pressed widget outside its bounds.
+fn watch_resize(view: &WebView, app: AppHandle) {
+    use gtk::gdk::EventType::*;
+    use gtk::glib::Propagation::{Proceed, Stop};
+    use tauri::Manager;
+
+    #[derive(Clone, Copy)]
+    struct Drag {
+        start_x: i32,
+        width: i32,
+        target: Option<(u32, i32)>,
+    }
+
+    fn finish(app: &AppHandle, drag: Option<Drag>) {
+        if let Some((width, _)) = drag.and_then(|d| d.target) {
+            let result = super::set_dock_width(app.clone(), width.into(), true);
+            let _ = app.emit("dock-drag", if result.is_ok() { "end" } else { "failed" });
+        }
+    }
+
+    let state = Rc::new(Cell::new(None::<Drag>));
+    let cancel = {
+        let state = state.clone();
+        let app = app.clone();
+        move || finish(&app, state.take())
+    };
+    let hidden = cancel.clone();
+    view.connect_unmap(move |_| hidden());
+    view.connect_grab_broken_event(move |_, event| {
+        if !event.is_keyboard() {
+            cancel();
+        }
+        Proceed
+    });
+    let queued = Rc::new(Cell::new(false));
+    view.connect_event(move |view, event| {
+        let kind = event.event_type();
+        if state.get().is_none() && !matches!(kind, ButtonPress | DoubleButtonPress) {
+            return Proceed;
+        }
+        let Some((x, y)) = event.coords() else { return Proceed };
+        let Some((root_x, _)) = event.root_coords() else { return Proceed };
+        if matches!(kind, ButtonPress | DoubleButtonPress) && event.button() == Some(1) && (0.0..10.0).contains(&x) {
+            let mut drag = Drag { start_x: root_x as i32, width: view.allocated_width(), target: None };
+            if kind == DoubleButtonPress {
+                state.set(None);
+                drag.target = Some((crate::config::WIDTH_DEFAULT, 0));
+                finish(&app, Some(drag));
+            } else {
+                state.set(Some(drag));
+            }
+            return Stop;
+        }
+        let Some(mut drag) = state.get() else { return Proceed };
+        let released = kind == ButtonRelease && event.button() == Some(1);
+        if !released && kind != MotionNotify {
+            return Proceed;
+        }
+        let delta = drag.start_x - root_x as i32;
+        if drag.target.is_some() || delta.abs() >= 3 {
+            drag.target = Some(((drag.width + delta).max(0) as u32, y as i32));
+        }
+        state.set(Some(drag));
+        if released {
+            // Use the release coordinate even if the last frame has not run.
+            finish(&app, state.take());
+        } else if drag.target.is_some() && !queued.replace(true) {
+            let (state, queued, app) = (state.clone(), queued.clone(), app.clone());
+            view.add_tick_callback(move |view, _| {
+                queued.set(false);
+                if let Some((width, y)) = state.get().and_then(|d| d.target) {
+                    if let Some(win) = app.get_webview_window(crate::shell::DOCK) {
+                        if let Some(rect) = LINUX.resize(&app, &win, width, false) {
+                            let actual = rect.w / view.scale_factor().max(1) as u32;
+                            let _ = app.emit("dock-drag", (actual, y));
+                        }
+                    }
+                }
+                gtk::glib::ControlFlow::Break
+            });
+        }
+        Stop
+    });
+}
+
 impl DockPlatform for LinuxDock {
-    fn prepare(&self, _app: &AppHandle, win: &WebviewWindow) {
+    fn prepare(&self, app: &AppHandle, win: &WebviewWindow) {
+        let handle = app.clone();
+        if let Err(err) = win.with_webview(move |webview| {
+            watch_renderer(&webview.inner());
+            watch_resize(&webview.inner(), handle);
+        }) {
+            eprintln!("Cannot monitor dock renderer: {err}");
+        }
         if let Ok(gw) = win.gtk_window() {
             gw.set_type_hint(gtk::gdk::WindowTypeHint::Dock);
             gw.realize();
@@ -85,21 +206,16 @@ impl DockPlatform for LinuxDock {
     }
 
     fn resize(&self, app: &AppHandle, win: &WebviewWindow, width_logical: u32, final_commit: bool) -> Option<Rect> {
-        let (_, monitor, scale) = self.work_area(app)?;
+        let (monitor, scale) = primary_monitor_rect(app)?;
         let phys_w = physical_width(width_logical, scale, monitor.w);
         let old = (*LIVE.lock().unwrap())?;
-        let (steps, new) = plan_resize(old, phys_w);
+        let (_, new) = plan_resize(old, phys_w);
         if new != old {
-            for step in steps {
-                match step {
-                    Step::Move { x, y } => {
-                        let _ = win.set_position(PhysicalPosition::new(x, y));
-                    }
-                    Step::Resize { w, h } => {
-                        let _ = win.set_size(PhysicalSize::new(w, h));
-                    }
-                }
-            }
+            // One ConfigureWindow request keeps the right edge anchored. GDK
+            // uses logical coordinates, while LIVE stores physical pixels.
+            let window = win.gtk_window().ok()?.window()?;
+            let factor = window.scale_factor().max(1);
+            window.move_resize(new.x / factor, new.y / factor, new.w as i32 / factor, new.h as i32 / factor);
             *LIVE.lock().unwrap() = Some(new);
         }
         if !final_commit {
@@ -136,4 +252,49 @@ impl DockPlatform for LinuxDock {
 
     fn dialog_begin(&self, _win: &WebviewWindow) {}
     fn dialog_end(&self, _win: &WebviewWindow) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use webkit2gtk::LoadEvent;
+
+    #[test]
+    #[ignore = "requires WebKitGTK and an isolated X display, run npm run test:renderer"]
+    fn renderer_recovers_then_waits_for_remap() {
+        gtk::init().unwrap();
+        let window = gtk::Window::new(gtk::WindowType::Toplevel);
+        let view = WebView::new();
+        window.add(&view);
+        window.show_all();
+        watch_renderer(&view);
+        let loads = Rc::new(Cell::new(0));
+        let count = loads.clone();
+        view.connect_load_changed(move |_, event| {
+            if event == LoadEvent::Finished {
+                count.set(count.get() + 1);
+            }
+        });
+        let pump = |until: &dyn Fn() -> bool, timeout: Duration| {
+            let start = Instant::now();
+            while !until() && start.elapsed() < timeout {
+                gtk::main_iteration_do(false);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let wait_for = |n| {
+            pump(&|| loads.get() >= n, Duration::from_secs(5));
+            assert_eq!(loads.get(), n);
+        };
+        view.load_uri("data:text/html,<title>Dock</title>");
+        wait_for(1);
+        view.terminate_web_process();
+        wait_for(2);
+        view.terminate_web_process();
+        pump(&|| false, Duration::from_millis(500));
+        assert_eq!(loads.get(), 2);
+        window.hide();
+        window.show_all();
+        wait_for(3);
+    }
 }
