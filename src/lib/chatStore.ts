@@ -121,3 +121,21 @@ export function applyEvent(s: ChatState, ev: AgentEvent): ChatState {
     }
   }
 }
+
+const SWITCHED = "switched:";
+/** What the transcript shows: of several agent switches in a row only the last one counts, and
+ *  none when it only leads back to the agent that answered last. Each item keeps its place `i`
+ *  in the stored list (the stored messages are not changed). */
+export function collapseSwitchNotices(messages: Msg[]): { m: Msg; i: number }[] {
+  const isSwitch = (m: Msg | undefined) => m?.role === "notice" && m.text.startsWith(SWITCHED);
+  const out: { m: Msg; i: number }[] = [];
+  let lastAnswer: string | null | undefined;
+  messages.forEach((m, i) => {
+    if (m.role === "assistant") lastAnswer = m.agent;
+    if (!isSwitch(m)) { out.push({ m, i }); return; }
+    if (isSwitch(messages[i + 1])) return; // a later switch replaces this one
+    if (m.text.slice(SWITCHED.length) === lastAnswer) return; // back where the last answer came from
+    out.push({ m, i });
+  });
+  return out;
+}

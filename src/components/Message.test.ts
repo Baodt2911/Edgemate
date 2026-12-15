@@ -1,0 +1,34 @@
+import { describe, it, expect, afterEach } from "vitest";
+import { mount, unmount, flushSync } from "svelte";
+import Message from "./Message.svelte";
+
+let app: ReturnType<typeof mount> | null = null;
+const render = (props: Record<string, unknown>) => {
+  app = mount(Message, { target: document.body, props: { lang: "en", text: "", ...props } as never });
+  flushSync();
+};
+afterEach(() => { if (app) unmount(app); app = null; document.body.innerHTML = ""; });
+
+describe("Message labels", () => {
+  it("an answer names its agent with the icon and the model apart", () => {
+    render({ role: "assistant", text: "hi", agentName: "Codex", agent: "codex", modelName: "GPT-6.1" });
+    expect(document.querySelector(".who img.agico")).not.toBeNull();
+    expect(document.querySelector(".who")!.textContent!.replace(/\s+/g, " ").trim()).toBe("Codex · GPT-6.1");
+    expect(document.querySelector(".who .mdl")!.textContent).toContain("GPT-6.1");
+  });
+  it("an answer without a model shows only the agent", () => {
+    render({ role: "assistant", text: "hi", agentName: "Claude", agent: "claude" });
+    expect(document.querySelector(".who")!.textContent!.trim()).toBe("Claude");
+    expect(document.querySelector(".who .mdl")).toBeNull();
+  });
+  it("a switch is a thin line, not a boxed notice", () => {
+    render({ role: "notice", text: "switched:claude" });
+    expect(document.querySelector(".switchline")!.textContent).toContain("Switched to Claude");
+    expect(document.querySelector(".notice")).toBeNull();
+  });
+  it("other notices keep their box", () => {
+    render({ role: "notice", text: "context_moved" });
+    expect(document.querySelector(".notice")).not.toBeNull();
+    expect(document.querySelector(".switchline")).toBeNull();
+  });
+});

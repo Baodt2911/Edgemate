@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, describe, it } from "vitest";
 import { applyEvent, canChangeFolder, canStartNewChat, createChat, revertLastTurn, userMessage, chatFromStored } from "./chatStore";
 import { summarizeActivity } from "./activity";
 
@@ -102,4 +102,26 @@ test("a stored conversation becomes the chat state", () => {
 test("the answer of a new turn carries the agent and model that give it", () => {
   const s = userMessage(createChat("c1"), "hi", [], { agent: "codex", model: "gpt" });
   expect(s.messages[1]).toMatchObject({ role: "assistant", agent: "codex", model: "gpt" });
+});
+
+import { collapseSwitchNotices, type Msg } from "./chatStore";
+describe("collapseSwitchNotices", () => {
+  const user = (): Msg => ({ role: "user", text: "q", tools: [] });
+  const ai = (agent: Msg["agent"]): Msg => ({ role: "assistant", text: "a", tools: [], agent });
+  const sw = (agent: string): Msg => ({ role: "notice", text: "switched:" + agent, tools: [] });
+  const shown = (list: Msg[]) => collapseSwitchNotices(list).map((x) => x.m.text.startsWith("switched:") ? x.m.text : x.m.role);
+  it("keeps only the last of several switches made in a row", () => {
+    expect(shown([user(), ai("codex"), sw("claude"), sw("agy"), sw("claude")])).toEqual(["user", "assistant", "switched:claude"]);
+  });
+  it("shows nothing when the switches end where they began", () => {
+    expect(shown([user(), ai("codex"), sw("claude"), sw("agy"), sw("codex")])).toEqual(["user", "assistant"]);
+  });
+  it("keeps a switch that follows no answer of that agent yet", () => {
+    expect(shown([user(), ai("codex"), sw("claude"), user(), ai("claude"), sw("agy")])).toEqual(["user", "assistant", "switched:claude", "user", "assistant", "switched:agy"]);
+  });
+  it("leaves other notices alone and keeps each message's own index", () => {
+    const list: Msg[] = [user(), ai("codex"), { role: "notice", text: "context_moved", tools: [] }, sw("claude"), sw("agy")];
+    const out = collapseSwitchNotices(list);
+    expect(out.map((x) => x.i)).toEqual([0, 1, 2, 4]);
+  });
 });

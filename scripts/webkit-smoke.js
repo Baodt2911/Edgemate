@@ -171,7 +171,7 @@
     const box = q("textarea");
     box.focus();
     for (let i = 0; i < 30; i++) {
-      if (i < 3) {
+      if (i < 8) {
         box.value = "Kiểm tra " + i;
         box.dispatchEvent(new Event("input", { bubbles: true }));
         box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -214,7 +214,7 @@
       }
       const tab = all(".picker .ag")[[0, 2, 1][i % 3]];
       click(tab);
-      await until("switch " + i, () => all(".notice").length === i + 1 && tab.matches(".on"));
+      await until("switch " + i, () => switches.length === i + 1 && tab.matches(".on"));
       if (getSelection().anchorNode === tab || switches[i] !== ["claude", "agy", "codex"][i % 3])
         throw Error("stale caret or wrong agent at " + i);
       await until("model list", () => all(".mo").length === models.length);
@@ -238,6 +238,10 @@
         await until("visible and focused", () => !q(".dock.away") && document.activeElement === box);
       }
     }
+    // 22 switches after the last reply are one line (or none), and every earlier gap is one line at most.
+    if (all(".switchline").length > 8 || all(".notice").length) throw Error("switch notices pile up: " + all(".switchline").length);
+    if (all(".who img.agico").length !== 8) throw Error("each answer shows its agent icon");
+    for (const who of all(".who")) if (who.scrollWidth > who.clientWidth + 1) throw Error("answer label overflows at " + innerWidth);
     // A long chat should end above the floating editor, including when it grows.
     if (q(".qx")) click(q(".qx"));
     await until("no warning", () => !q(".qband"));
@@ -246,7 +250,7 @@
     const editor = q(".comp");
     const last = chat.lastElementChild;
     const clear = () => editor.getBoundingClientRect().top - last.getBoundingClientRect().bottom >= 12;
-    if (chat.scrollHeight <= chat.clientHeight || !clear()) throw Error("last switch notice clipped");
+    if (chat.scrollHeight <= chat.clientHeight || !clear()) throw Error("last line of the chat clipped");
     if (getComputedStyle(q(".dock-bottom")).backgroundColor !== "rgba(0, 0, 0, 0)") throw Error("opaque footer");
     if (!getComputedStyle(editor).backgroundColor.startsWith("rgba(255, 255, 255, 0.")) throw Error("missing glass on editor");
     // Compare the actual input pixels with and without the scrolled messages.
@@ -285,7 +289,7 @@
     document.title = "SNAP single";
     await new Promise(resolve => setTimeout(resolve, 180));
     await checkGlass("normal");
-    document.title = "WEBKIT PASS Settings, 3 replies, 30 context popovers, 30 agent/model selections, 10 hide/show events";
+    document.title = "WEBKIT PASS Settings, 8 replies, 30 context popovers, 30 agent/model selections, 10 hide/show events";
   }
   addEventListener("load", () => run().catch(error => { document.title = "WEBKIT FAIL " + error; }));
 })();

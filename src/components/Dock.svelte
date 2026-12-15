@@ -11,7 +11,7 @@
   import { mergeDraft } from "$lib/draft";
   import { detectLanguage, t, type Lang, type MsgKey } from "$lib/i18n";
   import { summarizeActivity } from "$lib/activity";
-  import { applyEvent, canChangeFolder, chatFromStored, createChat, removeTurn, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
+  import { applyEvent, canChangeFolder, chatFromStored, collapseSwitchNotices, createChat, removeTurn, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
   import { createFrameBatcher } from "$lib/markdown";
   import * as api from "$lib/api";
   import { installLine } from "$lib/install";
@@ -814,15 +814,13 @@
     if (!path) return;
     api.imageData(path).then((full) => { if (previewSeq === seq && chat.convId === id) lightbox = { url: full, label }; }, () => {});
   }
-  /** "Codex · GPT-6.2-Sol": who gave an answer (the model by its catalog name when known). */
-  function answerLabel(m: (typeof chat.messages)[number]): string {
-    if (m.role !== "assistant" || !m.agent) return agentName;
-    const name = agentMeta(m.agent).name;
-    if (!m.model) return name;
-    // This folder's catalog first (another project may name a model differently).
-    const model = folderCatalogs[m.agent]?.models.find((x) => x.id === m.model)?.name ?? Object.values(catalogs).filter((c) => c.agent === m.agent).flatMap((c) => c.models).find((x) => x.id === m.model)?.name ?? m.model;
-    return name + " · " + model;
+  /** The model of an answer by its catalog name when known (this folder's catalog first: another
+   *  project may name a model differently). */
+  function answerModel(m: (typeof chat.messages)[number]): string {
+    if (m.role !== "assistant" || !m.agent || !m.model) return "";
+    return folderCatalogs[m.agent]?.models.find((x) => x.id === m.model)?.name ?? Object.values(catalogs).filter((c) => c.agent === m.agent).flatMap((c) => c.models).find((x) => x.id === m.model)?.name ?? m.model;
   }
+  const answerAgent = (m: (typeof chat.messages)[number]) => (m.role === "assistant" ? (m.agent ?? agent) : null);
   /** Images finished for a chat the user left go to that chat's draft. */
   function orphan(placeId: number, atts: Att[]) {
     placeInDrafts(drafts, placeId, atts);
@@ -1135,8 +1133,8 @@
         {/if}
       </div>
     {/if}
-    {#each chat.messages as m, i (i)}
-      <Message role={m.role} text={m.text} agentName={answerLabel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} />
+    {#each collapseSwitchNotices(chat.messages) as { m, i } (i)}
+      <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} />
     {/each}
     {#if chat.error}
       <div class="err">
