@@ -18,6 +18,7 @@ Actions on each row, with accessibility on and off:
 - [ ] Image preview: paste, open, close three ways, remove; the draft and caret survive.
 - [ ] Modals and popups: history, Context, Quota, model picker, Settings tabs, hotkey recorder.
 - [ ] Folder picker: choose, then cancel; a late result never changes another chat.
+- [ ] Drag a folder, a text file and an image from the real file manager onto the dock: the folder and the file become `@path` mentions at the caret (nothing copied), the image is attached; a path with spaces is quoted.
 - [ ] Fake deletion of a history entry (test data only); the other drafts stay.
 - [ ] Streaming: while a fixture reply runs the picker is locked, nothing is sent twice.
 - [ ] 100 cycles of the native global hotkey (hide, show): each time the content is visible, typing works at once and the draft is the right one.

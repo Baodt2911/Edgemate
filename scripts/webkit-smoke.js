@@ -59,7 +59,7 @@
         case "load_conversation": return {id:args.id,folder:"/mock",choice:{agent:"codex"},running:false,
           messages:[{seq:1,role:"user",text:"A",images:[],tools:[]},{seq:2,role:"assistant",agent:"codex",text:"answer",images:[],tools:[]}]};
         case "pick_folder": return calls(cmd) === 1 ? "/mock/picked" : calls(cmd) === 2 ? null : new Promise(r => finishFolder = r);
-        case "import_drop": return {files:[{path:"/mock/file.png",url:window.previewImage}],overflow:0};
+        case "import_drop": return args.id === 99 ? {files:[{path:null,url:null,error:null,reference:{path:"/mock/my dir",dir:true}}],overflow:0} : {files:[{path:"/mock/file.png",url:window.previewImage}],overflow:0};
         case "save_attachment": return "/mock/file.png";
         case "open_conversation": case "hotkey_error": case "glass_mode": case "glass_background":
         case "set_choice": case "install_hint": case "focus_dock": case "plugin:event|unlisten": return null;

@@ -283,6 +283,10 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     type(box, "still typing");
     await press("close details", btn, () => !q(".calls") && btn.getAttribute("aria-expanded") === "false");
     if (box.value !== "still typing") throw Error("the draft changed");
+    // A folder dropped on the dock is mentioned in the draft, not attached as an image.
+    emit("files-dropping", { id: 99, count: 1 });
+    await until("folder mention", () => box.value === 'still typing @"my dir/" ');
+    if (all(".atts .att").length) throw Error("a folder became an attachment");
     document.title = "WEBKIT PASS details";
     return;
   }
