@@ -443,7 +443,6 @@
     if (unsavedId && unsavedId !== reuse && unsavedId !== chat.convId && !saved.has(unsavedId) && drafts.get(unsavedId).text) unsent.push(unsavedId);
     const id = reuse && !saved.has(reuse) ? reuse : crypto.randomUUID();
     unsavedId = id;
-    closeLightbox(true);
     chat = createChat(id);
     trimImages();
     turns.reset();

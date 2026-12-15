@@ -14,7 +14,14 @@ export function shouldKeepFocus(event: MouseEvent, root: HTMLElement): boolean {
 export function clearCollapsedCaret(root: HTMLElement): void {
   const selection = window.getSelection();
   if (selection?.isCollapsed && selection.anchorNode && root.contains(selection.anchorNode)) {
+    const active = document.activeElement;
+    const editor = active instanceof HTMLTextAreaElement && root.contains(active) ? active : null;
+    const range = editor && [editor.selectionStart, editor.selectionEnd] as const;
     selection.removeAllRanges();
+    // WebKit also resets the active textarea when removing a document caret.
+    if (editor && range && (editor.selectionStart !== range[0] || editor.selectionEnd !== range[1])) {
+      editor.setSelectionRange(...range);
+    }
   }
 }
 
