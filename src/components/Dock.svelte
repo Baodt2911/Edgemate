@@ -18,6 +18,7 @@
   import ResizeHandle from "./ResizeHandle.svelte";
   import { handleEscape } from "$lib/escChain";
   import { matchesEvent } from "$lib/hotkeys";
+  import { folderName } from "$lib/path";
   import ContextRing from "./ContextRing.svelte";
   import QuotaRing from "./QuotaRing.svelte";
   import QuotaBanner from "./QuotaBanner.svelte";
@@ -34,6 +35,7 @@
 
   let lang = $state<Lang>(detectLanguage(navigator.language));
   let cfg = $state<api.AppConfig | null>(null);
+  let defHotkeys = $state<api.DefaultHotkeys>({ toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" });
   let bg = $state<string | null>(null);
   let toast = $state<string | null>(null);
   let installInfo = $state<api.InstallHint | null>(null);
@@ -204,7 +206,7 @@
   function askQuota() {
     api.refreshQuota(agent, false).then((q) => (quotas = putBy(quotas, q))).catch(() => {});
   }
-  const folderLabel = $derived(folder ? folder.split("/").filter(Boolean).pop() ?? folder : t("folderDefault", lang));
+  const folderLabel = $derived(folder ? folderName(folder) ?? folder : t("folderDefault", lang));
 
   // Apply streamed events at most once per animation frame (long answers stay smooth).
   const enqueue = createFrameBatcher<{ e: AgentEvent; view: number }>((items) => {
@@ -305,6 +307,7 @@
     for (const a of ["agy", "codex", "claude"] as const) loadCatalog(a);
     // (config arrives asynchronously; the default folder is resolved in Rust when none is given)
     un.push(api.onOpenSettings(() => openSettings()));
+    api.defaultHotkeys?.()?.then((d) => { if (d) defHotkeys = d; }).catch(() => {});
     un.push(api.onHotkeyError((m) => (hotkeyWarn = m)));
     un.push(api.onQuitBlocked((n) => (quitBlocked = n)));
     whenSubscribed(un, api.dockVisible, onShown).finally(() => (ready = true));
@@ -839,7 +842,7 @@
       </button>
       {#if menuOpen}
         <div class="menu" role="menu">
-          <button type="button" role="menuitem" onclick={() => { menuOpen = false; api.hideDock(); }}>{t("hideDock", lang)} <small>{cfg?.hotkey_toggle ?? "Ctrl+Alt+A"}</small></button>
+          <button type="button" role="menuitem" onclick={() => { menuOpen = false; api.hideDock(); }}>{t("hideDock", lang)} <small>{cfg?.hotkey_toggle ?? defHotkeys.toggle}</small></button>
           <button type="button" role="menuitem" onclick={openSettings}>{t("settings", lang)}</button>
           <button type="button" role="menuitem" onclick={() => { menuOpen = false; api.quitApp(false); }}>{t("quit", lang)}</button>
         </div>

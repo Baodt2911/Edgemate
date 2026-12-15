@@ -43,4 +43,9 @@ describe("hotkeys", () => {
     expect(matchesEvent("Ctrl+N", ev({ code: "KeyM", ctrlKey: true }))).toBe(false);
     expect(matchesEvent("Control+Option+N", ev({ code: "KeyN", ctrlKey: true, altKey: true }))).toBe(true);
   });
+  it("cmd_spec_matches_the_meta_key", () => {
+    expect(matchesEvent("Cmd+N", ev({ code: "KeyN", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }))).toBe(true);
+    expect(matchesEvent("Cmd+N", ev({ code: "KeyN", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false }))).toBe(false);
+    expect(matchesEvent("Cmd+Shift+M", ev({ code: "KeyM", metaKey: true, shiftKey: true }))).toBe(true);
+  });
 });

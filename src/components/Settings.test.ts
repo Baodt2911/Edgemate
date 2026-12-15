@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   logout: vi.fn(),
   setDockWidth: vi.fn(),
   setHotkey: vi.fn(),
+  defaultHotkeys: vi.fn(),
 }));
 vi.mock("$lib/api", () => api);
 const { default: Settings } = await import("./Settings.svelte");
@@ -41,6 +42,7 @@ beforeEach(() => {
   Object.values(api).forEach((f) => f.mockReset());
   api.setConfig.mockImplementation(async (p: Partial<AppConfig>) => ({ ...(props.cfg as AppConfig), ...p }));
   api.refreshProvider.mockImplementation(async (a: string) => prov(a as never));
+  api.defaultHotkeys.mockResolvedValue({ toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" });
 });
 afterEach(() => { if (app) unmount(app); app = null; document.body.innerHTML = ""; });
 

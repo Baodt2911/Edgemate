@@ -58,20 +58,44 @@ pub struct AppConfig {
     pub autostart: bool,
 }
 
+/// Default keyboard shortcuts for an operating system.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct DefaultHotkeys {
+    pub toggle: String,
+    pub new_chat: String,
+    pub model: String,
+}
+
+pub fn default_hotkeys(os: crate::platform::Os) -> DefaultHotkeys {
+    match os {
+        crate::platform::Os::MacOs => DefaultHotkeys {
+            toggle: "Ctrl+Alt+A".into(),
+            new_chat: "Cmd+N".into(),
+            model: "Cmd+Shift+M".into(),
+        },
+        crate::platform::Os::Linux | crate::platform::Os::Windows => DefaultHotkeys {
+            toggle: "Ctrl+Alt+A".into(),
+            new_chat: "Ctrl+N".into(),
+            model: "Ctrl+Shift+M".into(),
+        },
+    }
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let hk = default_hotkeys(crate::platform::Os::current());
         Self {
             // Super is taken by the Cinnamon menu on Linux; Ctrl+Alt+A works everywhere.
-            hotkey_toggle: "Ctrl+Alt+A".into(),
+            hotkey_toggle: hk.toggle,
             dock_width: WIDTH_DEFAULT,
             language: Language::System,
             default_agent: AgentKind::Agy,
             default_cwd: home.join(".edgemate").join("work"),
             last_agent: AgentKind::Agy,
             choices: Default::default(),
-            hotkey_new_chat: "Ctrl+N".into(),
-            hotkey_model: "Ctrl+Shift+M".into(),
+            hotkey_new_chat: hk.new_chat,
+            hotkey_model: hk.model,
             glass_opacity: 100,
             show_quota: true,
             autostart: false,
@@ -277,6 +301,32 @@ mod tests {
     #[test]
     fn dock_bounds_for_1920_is_320_to_960() {
         assert_eq!(dock_bounds_for(1920), DockBounds { min_width: 320, max_width: 960 });
+    }
+
+    #[test]
+    fn macos_defaults_use_cmd() {
+        use crate::platform::Os;
+        let d = default_hotkeys(Os::MacOs);
+        assert_eq!(d.new_chat, "Cmd+N");
+        assert_eq!(d.model, "Cmd+Shift+M");
+    }
+
+    #[test]
+    fn windows_and_linux_defaults_keep_ctrl() {
+        use crate::platform::Os;
+        for os in [Os::Windows, Os::Linux] {
+            let d = default_hotkeys(os);
+            assert_eq!(d.new_chat, "Ctrl+N");
+            assert_eq!(d.model, "Ctrl+Shift+M");
+        }
+    }
+
+    #[test]
+    fn toggle_default_is_ctrl_alt_a_everywhere() {
+        use crate::platform::Os;
+        for os in [Os::Linux, Os::Windows, Os::MacOs] {
+            assert_eq!(default_hotkeys(os).toggle, "Ctrl+Alt+A");
+        }
     }
 
     #[test]

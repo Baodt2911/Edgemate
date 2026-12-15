@@ -35,6 +35,11 @@ fn get_config(state: State<AppState>) -> AppConfig {
     state.config.lock().unwrap().clone()
 }
 
+#[tauri::command]
+fn default_hotkeys() -> config::DefaultHotkeys {
+    config::default_hotkeys(platform::Os::current())
+}
+
 /// The only code that saves the config and announces it. The change reaches memory only after the
 /// save succeeded; a failed save returns `Err` and changes nothing.
 pub(crate) fn commit_config(app: &tauri::AppHandle, f: impl FnOnce(&mut AppConfig)) -> Result<AppConfig, String> {
@@ -183,6 +188,9 @@ pub fn run() {
             app.manage(commands::Providers(providers));
             commands::start_quota_timer(app.handle().clone());
             commands::refresh_all_catalogs(app.handle());
+            if shell::wants_toggle(&std::env::args().collect::<Vec<_>>()) {
+                shell::show(app.handle());
+            }
             Ok(())
         })
         .on_window_event(|win, ev| match ev {
@@ -215,7 +223,7 @@ pub fn run() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![get_config, set_config, set_last_agent, set_agent_choice, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quota_state, commands::quota_states, commands::refresh_quota, commands::provider_status, commands::refresh_provider, commands::login, commands::cancel_login, commands::logout, commands::set_hotkey, commands::set_autostart, commands::choose_default_folder, commands::quit_app, commands::install_hint, dock::dock_bounds, dock::set_dock_width])
+        .invoke_handler(tauri::generate_handler![get_config, default_hotkeys, set_config, set_last_agent, set_agent_choice, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, commands::send_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quota_state, commands::quota_states, commands::refresh_quota, commands::provider_status, commands::refresh_provider, commands::login, commands::cancel_login, commands::logout, commands::set_hotkey, commands::set_autostart, commands::choose_default_folder, commands::quit_app, commands::install_hint, dock::dock_bounds, dock::set_dock_width])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -23,6 +23,8 @@ vi.mock("$lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
   return {
     getConfig: () => Promise.resolve(config),
+    defaultHotkeys: () => Promise.resolve({ toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" }),
+    installHint: () => Promise.resolve({ command: null, url: null }),
     setConfig: (c: Record<string, unknown>) => { config = { ...config, ...c }; return Promise.resolve(config); },
     setLastAgent: (a: string) => { config = { ...config, last_agent: a }; return Promise.resolve(config); },
     setAgentChoice: (a: string, model: string, effort: string | null) => { config = { ...config, choices: { ...(config.choices as object), [a]: { model, effort } } }; return Promise.resolve(config); },

@@ -25,6 +25,8 @@ export interface ConfigPatch {
 }
 
 export const getConfig = () => invoke<AppConfig>("get_config");
+export interface DefaultHotkeys { toggle: string; new_chat: string; model: string }
+export const defaultHotkeys = () => invoke<DefaultHotkeys>("default_hotkeys");
 export const setConfig = (cfg: ConfigPatch) => invoke<AppConfig>("set_config", { cfg });
 export const setLastAgent = (agent: AgentKind) => invoke<AppConfig>("set_last_agent", { agent });
 export const setAgentChoice = (agent: AgentKind, model: string, effort: string | null) => invoke<AppConfig>("set_agent_choice", { agent, model, effort });

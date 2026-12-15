@@ -28,6 +28,8 @@ vi.mock("$lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
   return {
     getConfig: () => Promise.resolve(config),
+    defaultHotkeys: () => Promise.resolve({ toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" }),
+    installHint: () => Promise.resolve({ command: null, url: null }),
     setConfig: (p: Record<string, unknown>) => { config = { ...config, ...p }; return Promise.resolve(config); },
     onConfigUpdated: listen("config"),
     dockBounds: () => Promise.resolve({ min_width: 320, max_width: 960 }),

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { t, type Lang, type MsgKey } from "$lib/i18n";
   import { AGENTS, agentMeta } from "$lib/agents";
   import HotkeyField from "./HotkeyField.svelte";
@@ -56,11 +57,15 @@
       default: return t("provLoading", lang);
     }
   }
-  const HOTKEYS = [
-    { action: "toggle", label: "hkToggle", field: "hotkey_toggle", def: "Ctrl+Alt+A" },
-    { action: "new_chat", label: "hkNewChat", field: "hotkey_new_chat", def: "Ctrl+N" },
-    { action: "model", label: "hkModel", field: "hotkey_model", def: "Ctrl+Shift+M" },
-  ] as const;
+  let defHotkeys = $state<api.DefaultHotkeys>({ toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" });
+  onMount(() => {
+    api.defaultHotkeys?.()?.then((d) => { if (d) defHotkeys = d; }).catch(() => {});
+  });
+  const HOTKEYS = $derived([
+    { action: "toggle", label: "hkToggle", field: "hotkey_toggle", def: defHotkeys.toggle },
+    { action: "new_chat", label: "hkNewChat", field: "hotkey_new_chat", def: defHotkeys.new_chat },
+    { action: "model", label: "hkModel", field: "hotkey_model", def: defHotkeys.model },
+  ] as const);
   /** Rust checks the key (and the system may refuse it); an error code comes back, the new config on success. */
   const saveHotkey = (action: (typeof HOTKEYS)[number]["action"]) => (spec: string) =>
     api.setHotkey(action, spec).then((c) => { onconfig(c); return null; }, (e) => String(e));

@@ -107,18 +107,24 @@ pub fn replace_global_hotkey(app: &AppHandle, old: &str, new: &str) -> Result<()
     }, old, new)
 }
 
-/// Whether the UI language is Vietnamese (System → from LANG/LC_ALL).
-pub fn is_vi(cfg: &AppConfig) -> bool {
-    match cfg.language {
+/// Whether `lang` resolves to Vietnamese: checks `LC_ALL`/`LC_MESSAGES`/`LANG` first, then `os_locale`.
+pub fn language_is_vi(lang: Language, env: &dyn Fn(&str) -> Option<String>, os_locale: Option<String>) -> bool {
+    match lang {
         Language::Vi => true,
         Language::En => false,
         Language::System => ["LC_ALL", "LC_MESSAGES", "LANG"]
             .iter()
-            .filter_map(|k| std::env::var(k).ok())
+            .filter_map(|k| env(k))
             .find(|v| !v.is_empty())
+            .or(os_locale)
             .map(|v| v.to_lowercase().starts_with("vi"))
             .unwrap_or(false),
     }
+}
+
+/// Whether the UI language is Vietnamese (System → env vars, then OS locale).
+pub fn is_vi(cfg: &AppConfig) -> bool {
+    language_is_vi(cfg.language, &|k| std::env::var(k).ok(), sys_locale::get_locale())
 }
 
 /// Show the dock (positioned by crate::dock) or hide it.
@@ -263,9 +269,14 @@ pub fn register_hotkey(app: &AppHandle, spec: &str) -> Result<(), String> {
     res
 }
 
+/// Whether launch arguments ask to toggle the dock (`--toggle`).
+pub fn wants_toggle(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--toggle")
+}
+
 /// Handle a second launch: `--toggle` toggles the running instance.
 pub fn on_second_instance(app: &AppHandle, args: &[String]) {
-    if args.iter().any(|a| a == "--toggle") {
+    if wants_toggle(args) {
         toggle_dock(app);
     } else {
         show(app);
@@ -458,5 +469,36 @@ mod tests {
         assert_eq!(tray_labels(&c), TrayLabels { toggle: "Hiện / Ẩn dock", settings: "Cài đặt…", quit: "Thoát" });
         c.language = Language::En;
         assert_eq!(tray_labels(&c), TrayLabels { toggle: "Show / hide dock", settings: "Settings…", quit: "Quit" });
+    }
+
+    #[test]
+    fn system_language_reads_env_first() {
+        let env = |k: &str| (k == "LANG").then(|| "vi_VN.UTF-8".to_string());
+        assert!(language_is_vi(Language::System, &env, Some("en-US".to_string())));
+        let env_en = |k: &str| (k == "LC_ALL").then(|| "en_US.UTF-8".to_string());
+        assert!(!language_is_vi(Language::System, &env_en, Some("vi-VN".to_string())));
+    }
+
+    #[test]
+    fn system_language_falls_back_to_os_locale() {
+        assert!(language_is_vi(Language::System, &|_| None, Some("vi-VN".to_string())));
+        assert!(!language_is_vi(Language::System, &|_| None, Some("en-US".to_string())));
+    }
+
+    #[test]
+    fn no_locale_is_english() {
+        assert!(!language_is_vi(Language::System, &|_| None, None));
+    }
+
+    #[test]
+    fn explicit_language_ignores_locale() {
+        assert!(language_is_vi(Language::Vi, &|_| None, Some("en-US".to_string())));
+        assert!(!language_is_vi(Language::En, &|_| Some("vi_VN".to_string()), Some("vi-VN".to_string())));
+    }
+
+    #[test]
+    fn toggle_flag_is_detected() {
+        assert!(wants_toggle(&["edgemate".into(), "--toggle".into()]));
+        assert!(!wants_toggle(&["edgemate".into()]));
     }
 }
