@@ -1,3 +1,4 @@
+import type { Lease } from "$lib/recovery"
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
 import { mount, unmount, flushSync, tick } from "svelte";
 import catalogs from "./fixtures/catalogs.json";
@@ -12,6 +13,7 @@ function deferred<T>() {
 }
 const OLD = { id: "c-old", title: "old question", updated_at: Date.now() - 60_000, agent: "codex", running: false, unread: false };
 const fake = {
+  lease: {epoch:1,snapshot:null} as Lease, saveRecovery: vi.fn(async (_epoch:number, _seq:number, _snapshot:import("$lib/recovery").Snapshot) => true),
   list: [] as unknown[],
   sends: [] as ReturnType<typeof deferred<number>>[],
   sendPrompt: vi.fn(),
@@ -50,6 +52,7 @@ function stored(id: string, running: boolean, answer: string) {
 vi.mock("$lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
   return {
+    beginRecovery: async () => fake.lease, saveRecovery: fake.saveRecovery,
     getConfig: () => Promise.resolve(config),
     defaultHotkeys: () => Promise.resolve({ toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" }),
     installHint: () => Promise.resolve({ command: null, url: null }),
@@ -143,6 +146,7 @@ async function settle() {
 let dock: ReturnType<typeof mount> | null = null;
 afterEach(() => { if (dock) unmount(dock); dock = null; document.body.innerHTML = ""; });
 beforeEach(() => {
+  fake.lease = {epoch:1,snapshot:null}; fake.saveRecovery.mockClear();
   for (const k of Object.keys(handlers)) delete handlers[k];
   fake.list = [OLD];
   fake.sends = [];
@@ -1089,4 +1093,31 @@ it("ignores an old original after reopening the same thumbnail", async () => {
   gates[1].resolve("data:latest")
   await settle()
   expect(document.querySelector(".lb img")?.getAttribute("src")).toBe("data:latest")
+})
+it("reopens a running turn without replaying an unacknowledged send", async () => {
+  fake.oldRunning = true
+  fake.lease = {epoch:2,snapshot:{active:"c-old",saved:true,pending:true,unsent:[],
+    selection:[1,3],drafts:[["c-old",{text:"draft",atts:[],incomplete:false}]]}}
+  await launch()
+  await settle()
+  expect(fake.sendPrompt).not.toHaveBeenCalled()
+  expect(fake.cancelPrompt).not.toHaveBeenCalled()
+  expect(fake.openConversation).toHaveBeenLastCalledWith("c-old")
+  expect(box().value).toBe("draft")
+  expect([box().selectionStart,box().selectionEnd]).toEqual([1,3])
+  expect(document.querySelector(".lb,.picker,.hist")).toBeNull()
+  document.querySelector<HTMLButtonElement>(".send")!.click()
+  expect(fake.cancelPrompt).toHaveBeenLastCalledWith("c-old",41)
+})
+
+it("checkpoints only the new draft during an outstanding send", async () => {
+  await launch()
+  type("submitted")
+  enter()
+  type("later")
+  await settle()
+  const s = fake.saveRecovery.mock.calls.at(-1)![2]
+  expect(s.pending).toBe(true)
+  expect(s.drafts.find(([id]) => id === s.active)?.[1].text).toBe("later")
+  expect(JSON.stringify(s)).not.toContain("submitted")
 })

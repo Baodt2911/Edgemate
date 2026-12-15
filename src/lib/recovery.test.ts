@@ -17,3 +17,15 @@ it("restores only complete owned attachments in token order", async () => {
   expect(r.draft.text).toContain(token(1))
   expect(r.draft.text).not.toContain(token(2))
 })
+
+import { createCheckpointer, type Snapshot } from "./recovery";
+it("coalesces edits and cancels queued writes on disposal", async () => {
+  const calls: string[] = []
+  const c = createCheckpointer(async (n, s) => { calls.push(n + s.active); return true })
+  for (const active of ["a","b"]) c.push({active} as Snapshot)
+  await c.flush()
+  c.push({active:"c"} as Snapshot)
+  c.dispose()
+  await c.flush()
+  expect(calls).toEqual(["1b"])
+})

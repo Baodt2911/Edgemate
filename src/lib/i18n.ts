@@ -53,6 +53,7 @@ const MESSAGES = {
   cmd_clear: { vi: "Xoá khung chat", en: "Clear chat" },
   askPlaceholderImages: { vi: "Hỏi bất cứ điều gì… (dán hoặc kéo ảnh vào đây)", en: "Ask anything… (paste or drop images here)" },
   attachmentMissing: { vi: "Không tìm thấy một ảnh đã đính kèm. Hãy đính kèm lại.", en: "An attached image could not be found. Attach it again." },
+  recoveryPending: { vi: "Hãy kiểm tra lịch sử trước khi gửi lại.", en: "Check history before sending again." },
   recoveryIncomplete: { vi: "Một số ảnh chưa được khôi phục. Hãy đính kèm lại.", en: "Some images could not be restored. Attach them again." },
   imagesSaving: { vi: "Đang lưu ảnh, gửi lại sau giây lát.", en: "Images are still being saved. Send again in a moment." },
   removeImage: { vi: "Bỏ ảnh", en: "Remove image" },

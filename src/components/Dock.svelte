@@ -2,7 +2,8 @@
   import { canDismiss } from "$lib/focusReturn";
   import { installFocusPolicy, clearCollapsedCaret } from "$lib/focus";
   import { available, returnFocus } from "$lib/focusReturn";
-  import { tick, onMount } from "svelte";
+  import { createCheckpointer, packDraft, restoreDraft, type Lease, type StoredDraft } from "$lib/recovery";
+  import { tick, untrack, onMount } from "svelte";
   import Message from "./Message.svelte";
   import Composer from "./Composer.svelte";
   import Lightbox from "./Lightbox.svelte";
@@ -172,6 +173,83 @@
 
   // Keep the last message visible as the composer grows. Use the previous
   // viewport height so a reader who scrolled up stays in place.
+  let writer: ReturnType<typeof createCheckpointer> | undefined;
+  let leaseGeneration = 0;
+  const pending = new Set<string>();
+  const lazyDrafts = new Map<string, StoredDraft>();
+
+  function checkpoint() {
+    if (!writer || !ready || !composer) return;
+    const active = chat.convId;
+    const all = new Map(drafts.entries().map(([key, d]) => [key, packDraft(d)]));
+    all.set(active, packDraft({ ...composer.draft(), ctx: saved.has(active) ? undefined : { agent, folder, choice: convChoice } }));
+    for (const [key, d] of lazyDrafts) all.set(key, d);
+    const queue = unsent.filter(id => !saved.has(id) && id !== active);
+    if (unsavedId && unsavedId !== active && !saved.has(unsavedId)) queue.push(unsavedId);
+    writer.push({ active, saved: saved.has(active), pending: pending.has(active),
+      drafts: [...all], unsent: [...new Set(queue)], selection: composer.selection() });
+  }
+  $effect(() => {
+    void chat.convId; void agent; void folder; void convChoice; void ready;
+    untrack(checkpoint);
+  });
+
+  // A hidden draft has only metadata until the user actually opens its chat.
+  async function readDraft(id: string) {
+    const stored = lazyDrafts.get(id);
+    if (!stored) return;
+    const result = await restoreDraft(stored, path => api.imageData(path));
+    if (lazyDrafts.get(id) !== stored) return;
+    lazyDrafts.delete(id);
+    drafts.set(id, result.draft);
+    if (result.incomplete) showToast(t("recoveryIncomplete", lang), 5000);
+  }
+
+  async function restoreSession({ snapshot: s }: Lease, generation: number) {
+    const untouched = () => generation === leaseGeneration && openSeq === 0 && composer &&
+      !composer.draft().text && !composer.draft().atts.length;
+    if (!s || !untouched()) {
+      if (!openSeq) await api.openConversation(null).catch(() => {});
+      return;
+    }
+    for (const [id, d] of s.drafts) {
+      lazyDrafts.set(id, d);
+      drafts.set(id, { text: d.text, atts: [], ctx: d.ctx });
+    }
+    unsent.push(...s.unsent);
+    unsavedId = null;
+    if (s.pending) showToast(t("recoveryPending", lang), 6000);
+    const id = s.active;
+    if (!id) { startFresh(pickUnsent()); return; }
+    await readDraft(id);
+    if (!untouched()) return;
+    if (s.saved || s.pending) {
+      await openConv(id, generation);
+      if (generation !== leaseGeneration || openSeq !== 1) return;
+      if (chat.convId !== id) {
+        if (!composer?.draft().text && !composer?.draft().atts.length) {
+          if (s.saved) drafts.set(id, { text: "", atts: [] });
+          startFresh(s.saved ? pickUnsent() : id);
+        }
+        return;
+      }
+    } else startFresh(id);
+    const seq = openSeq;
+    await tick();
+    if (seq === openSeq && generation === leaseGeneration && chat.convId === id)
+      composer?.restoreSelection(s.selection);
+  }
+
+  async function acquireLease(initial: boolean) {
+    const generation = ++leaseGeneration;
+    writer?.dispose();
+    const lease = await api.beginRecovery().catch(() => null);
+    if (generation !== leaseGeneration) return;
+    if (lease) writer = createCheckpointer((seq, s) => api.saveRecovery(lease.epoch, seq, s));
+    if (initial) await restoreSession(lease ?? {epoch:0,snapshot:null}, generation);
+    else checkpoint();
+  }
+
   onMount(() => {
     let height = chatEl.clientHeight;
     const observer = new ResizeObserver(() => {
@@ -291,7 +369,7 @@
     unsavedId = chat.convId; // the chat shown at start is the unsent new one
     const un: Promise<() => void>[] = [];
     // The default agent decides the start; the last one used only matters inside a running session.
-    api.getConfig().then((c) => { applyCfg(c); agent = c.default_agent ?? c.last_agent ?? "agy"; }).catch(() => {});
+    const configured = api.getConfig().then((c) => { applyCfg(c); agent = c.default_agent ?? c.last_agent ?? "agy"; }).catch(() => {});
     un.push(api.onConfigUpdated(applyCfg));
     un.push(api.onDockDrag((drag) => {
       nativeDrag = Array.isArray(drag) ? drag : null;
@@ -302,7 +380,7 @@
     // Kept until dismissed: the dock may first be opened from the tray long after startup.
     api.hotkeyError().then((m) => { if (m) hotkeyWarn = m; }).catch(() => {});
     un.push(api.onDockShown(onShown));
-    un.push(api.onDockHidden(() => { closeLightbox(true); away = true; hideTick++; recording = false; }));
+    un.push(api.onDockHidden(() => { checkpoint(); void writer?.flush(); closeLightbox(true); away = true; hideTick++; recording = false; }));
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(arrive));
     un.push(api.onCatalogUpdated(keepCatalog));
@@ -322,8 +400,11 @@
       convs = removeSummary(convs, id);
       dropUnshownImages(); // images of a deleted chat go; the chat on screen keeps its own
       if (id === "*" || id === opening) { openSeq++; opening = null; }
-      if (id === "*") saved.clear();
-      else { saved.delete(id); drafts.set(id, { text: "", atts: [] }); }
+      if (id === "*") {
+        saved.clear(); lazyDrafts.clear(); unsent.length = 0; unsavedId = null;
+        for (const [key] of drafts.entries()) drafts.set(key, { text: "", atts: [] });
+      }
+      else { lazyDrafts.delete(id); saved.delete(id); drafts.set(id, { text: "", atts: [] }); }
       imgGen++;
       histReady = false; // no page from the old offsets until the list is read again
       // The loaded rows moved up: ask again for the same window (once for a burst of deletes),
@@ -332,9 +413,9 @@
       const keep = Math.max(50, convs.length);
       listTimer = setTimeout(() => refreshList(keep), 50);
       if (id === "*" || id === chat.convId) startFresh(pickUnsent());
+      void acquireLease(false);
     }));
     refreshList();
-    api.openConversation(null).catch(() => {});
     un.push(api.onFilesDropping((d) => (composer ? composer.dropStarted(d.id, d.count) : api.importDrop(d.id, 0).catch(() => {}))));
     un.push(api.onDragState((over) => (dragging = over)));
     for (const a of ["agy", "codex", "claude"] as const) loadCatalog(a);
@@ -344,7 +425,9 @@
     api.glassMode?.()?.then((m) => { if (m) glassKind = m; }).catch(() => {});
     un.push(api.onHotkeyError((m) => (hotkeyWarn = m)));
     un.push(api.onQuitBlocked((n) => (quitBlocked = n)));
-    whenSubscribed(un, api.dockVisible, onShown).finally(() => (ready = true));
+    Promise.all([configured, whenSubscribed(un, api.dockVisible, onShown)])
+      .then(() => leaseGeneration === 0 && dockEl?.isConnected ? acquireLease(true) : undefined)
+      .finally(() => (ready = true));
     // Esc closes one thing, from the top: see escLayers.
     const esc = (e: KeyboardEvent) => {
       if (!canDismiss(e)) return;
@@ -365,7 +448,7 @@
     const grabFocus = () => { if (!document.hasFocus()) api.focusDock().catch(() => {}); };
     window.addEventListener("pointerdown", grabFocus, true);
     const removePolicy = installFocusPolicy(dockEl);
-    return () => { removePolicy(); ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); window.removeEventListener("edgemate:close-menus", otherMenuOpened); un.forEach((p) => p.then((f) => f())); };
+    return () => { leaseGeneration++; writer?.dispose(); removePolicy(); ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); window.removeEventListener("edgemate:close-menus", otherMenuOpened); un.forEach((p) => p.then((f) => f())); };
   });
 
   let layerGeneration = 0;
@@ -434,6 +517,13 @@
     drafts.set(chat.convId, chat.convId === unsavedId || !saved.has(chat.convId) ? { ...d, ctx: { agent, folder, choice: convChoice } } : d);
   }
   function startFresh(reuse: string | null = null) {
+    if (reuse && lazyDrafts.has(reuse)) {
+      const seq = ++openSeq;
+      void readDraft(reuse).then(() => {
+        if (seq === openSeq && !saved.has(reuse)) { keepDraft(); startFresh(reuse); }
+      });
+      return;
+    }
     stopFollowing(false);
     finalizing = null;
     closed = null;
@@ -570,13 +660,14 @@
     historyOpen = false;
   }
   /** Show a saved conversation (a running one keeps streaming into it). */
-  async function openConv(id: string) {
+  async function openConv(id: string, restoring?: number) {
     closeHistory();
     const my = ++openSeq; // also cancels an open still loading
     if (id === chat.convId) return;
     opening = id;
-    const c = await api.loadConversation(id).catch(() => null);
+    const [c] = await Promise.all([api.loadConversation(id).catch(() => null), readDraft(id)]);
     if (my === openSeq) opening = null;
+    if (restoring !== undefined && (restoring !== leaseGeneration || composer?.draft().text || composer?.draft().atts.length)) return;
     if (!c || my !== openSeq) return; // a later open (or New chat) won
     saved.add(id);
     markUnsaved(id, !!c.unsaved);
@@ -720,6 +811,7 @@
   /** Images finished for a chat the user left go to that chat's draft. */
   function orphan(placeId: number, atts: Att[]) {
     placeInDrafts(drafts, placeId, atts);
+    checkpoint();
   }
   const deleteError = (e: unknown, key: MsgKey) => {
     const s = String(e);
@@ -760,7 +852,12 @@
     const req = nextRequestId();
     const sent = api.sendPrompt(convId, agent, text, folder, { req, fresh: !saved.has(convId), raw, images: imagesInOrder(atts), skills, model: choice?.model ?? null, effort: choice?.effort ?? null });
     turns.begin(sent, req, convId);
-    sent.then(() => saved.add(convId), () => {});
+    pending.add(convId);
+    queueMicrotask(checkpoint);
+    sent.then(() => { saved.add(convId); pending.delete(convId); checkpoint(); }, () => {
+      pending.delete(convId);
+      queueMicrotask(checkpoint);
+    });
     sent.catch((err) => {
       // Refused before the agent got it (every refusal is: a started turn reports by events).
       // Nothing of it is lost: this send's own message is undone and its text and images go
@@ -995,7 +1092,7 @@
       <ContextRing {lang} {agentName} model={catalog?.models.find((m) => m.id === choice?.model)?.name ?? choice?.model} state={ctxState} open={ringOpen === "ctx"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "ctx" : null; }} onnew={newChat} />
       <QuotaRing {lang} {agent} {quotas} {providers} now={nowSec} show={cfg?.show_quota ?? true} open={ringOpen === "quota"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "quota" : null; }} onrefresh={askQuota} />
     {/snippet}
-    <Composer bind:this={composer} {rings} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? closePicker() : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onorphan={orphan} onneed={() => { if (catalog?.status !== "ready") loadCatalog(agent); }} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={openLightbox} />
+    <Composer onDraftChange={checkpoint} bind:this={composer} {rings} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? closePicker() : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onorphan={orphan} onneed={() => { if (catalog?.status !== "ready") loadCatalog(agent); }} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={openLightbox} />
     {#if pickerOpen || ringOpen}
       <!-- Keep the backdrop and popovers in the same stacking context during slide-in. -->
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->

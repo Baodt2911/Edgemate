@@ -27,6 +27,7 @@ const fake = {
 vi.mock("$lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
   return {
+    beginRecovery: async () => ({epoch:1,snapshot:null}), saveRecovery: async () => true,
     getConfig: () => Promise.resolve(config),
     defaultHotkeys: () => Promise.resolve({ toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" }),
     installHint: () => Promise.resolve({ command: null, url: null }),

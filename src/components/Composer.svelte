@@ -8,7 +8,8 @@
   import { submitDraft } from "$lib/draft";
   import Suggest, { type SuggestItem } from "./Suggest.svelte";
 
-  let { onneed = () => {}, onorphan = () => {}, dragging = false, lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal, rings }: {
+  let { onDraftChange = () => {}, onneed = () => {}, onorphan = () => {}, dragging = false, lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal, rings }: {
+    onDraftChange?: () => void;
     dragging?: boolean; lang: Lang; agentName: string; chip?: string; chipLocked?: boolean; onchip?: () => void; folderLabel: string; folderLocked?: boolean; running?: boolean;
     /** The agent's `/` commands; `skills` is null for agents without `$` (all but Codex). */
     commands?: api.CommandInfo[]; skills?: api.SkillInfo[] | null; cwd?: string;
@@ -141,6 +142,15 @@
     const ro = new ResizeObserver(() => fit());
     ro.observe(ta.parentElement ?? ta);
     return () => ro.disconnect();
+  });
+
+  export function selection(): [number, number] { return [ta?.selectionStart ?? 0, ta?.selectionEnd ?? 0]; }
+  export function restoreSelection([a, b]: [number, number]) {
+    ta?.setSelectionRange(Math.min(a, text.length), Math.min(b, text.length));
+  }
+  $effect(() => {
+    void text; void atts; void saving;
+    untrack(onDraftChange);
   });
 
   export function focus() { ta?.focus(); }
@@ -324,7 +334,7 @@
   {#if trig}
     <Suggest head={acHead} items={acItems} sel={acSel} empty={acEmpty} onpick={pickAc} />
   {/if}
-  <textarea bind:this={ta} bind:value={text} rows="2" placeholder={t("askPlaceholderImages", lang)} onkeydown={key} onkeyup={keyup} onpaste={paste} oninput={input} onclick={updateAc} onblur={() => setTimeout(closeAc, 120)}></textarea>
+  <textarea onselect={onDraftChange} onselectionchange={onDraftChange} bind:this={ta} bind:value={text} rows="2" placeholder={t("askPlaceholderImages", lang)} onkeydown={key} onkeyup={keyup} onpaste={paste} oninput={input} onclick={updateAc} onblur={() => setTimeout(closeAc, 120)}></textarea>
   <div class="crow">
     <div class="choices">
       <button class="chipbtn model-chip" type="button" title={(chip || agentName) + "\n" + t("chipTitle", lang)}

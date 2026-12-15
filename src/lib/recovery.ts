@@ -35,3 +35,27 @@ export async function restoreDraft(d: StoredDraft, read: (path: string) => Promi
   }
   return { draft: { ...result, ctx: d.ctx }, incomplete };
 }
+
+export function createCheckpointer(write: (seq: number, s: Snapshot) => Promise<boolean>) {
+  let queued: Snapshot | null = null;
+  let disposed = false, seq = 0;
+  let last = Promise.resolve();
+  function flush() {
+    if (queued && !disposed) {
+      const next = queued;
+      queued = null;
+      // Rust rejects late writes. Never block a newer revision behind IPC.
+      last = write(++seq, next).then(() => {}, () => {});
+    }
+    return last;
+  }
+  return {
+    push(snapshot: Snapshot) {
+      if (disposed) return;
+      if (!queued) queueMicrotask(flush);
+      queued = snapshot;
+    },
+    flush,
+    dispose() { disposed = true; queued = null; },
+  };
+}
