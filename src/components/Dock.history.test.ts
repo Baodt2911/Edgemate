@@ -1069,3 +1069,24 @@ it("ime_escape_keeps_search", async () => {
   await settle()
   expect(document.activeElement).toBe(search)
 })
+it("ignores an old original after reopening the same thumbnail", async () => {
+  fake.userImages = ["/d/attachments/one.png"]
+  await launch()
+  await openRow()
+  const gates: ReturnType<typeof deferred<string>>[] = []
+  fake.imageGate = gates
+  const preview = () => document.querySelector<HTMLButtonElement>(".imgbtn")!.click()
+  preview()
+  await settle()
+  document.querySelector<HTMLButtonElement>(".lb .x")!.click()
+  await settle()
+  preview()
+  await settle()
+  expect(gates).toHaveLength(2)
+  gates[0].resolve("data:stale")
+  await settle()
+  expect(document.querySelector(".lb img")?.getAttribute("src")).not.toBe("data:stale")
+  gates[1].resolve("data:latest")
+  await settle()
+  expect(document.querySelector(".lb img")?.getAttribute("src")).toBe("data:latest")
+})

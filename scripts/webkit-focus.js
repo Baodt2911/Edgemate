@@ -56,9 +56,11 @@ window.auditFocus = async ({ q, all, until, click, emit }) => {
     document.title = "PASTE IMAGE";
     await until("pasted image", () => q(".att .peek img")?.naturalWidth > 0);
     const draft = box.value;
+    const start = box.selectionStart, end = box.selectionEnd;
     for (const close of ["escape", "button", "outside"]) {
       await press("preview " + close, q(".att .peek img"), () => q(".lb img")?.naturalWidth > 0);
       if (document.activeElement !== box) throw Error("thumbnail took focus");
+      if (q(".lb .cap")?.textContent !== "[Image #1]") throw Error("wrong caption");
       box.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true, cancelable:true}));
       await wait(250);
       if (close === "escape") key("Escape");
@@ -67,6 +69,7 @@ window.auditFocus = async ({ q, all, until, click, emit }) => {
       await until("close preview", () => !q(".lb") && document.activeElement === box);
       await wait(250);
       if (box.value !== draft || !q(".att")) throw Error("lost image draft");
+      if (box.selectionStart !== start || box.selectionEnd !== end) throw Error("lost draft selection");
     }
     await press("remove attachment", q(".att .rm"), () => !q(".att") && document.activeElement === box);
   }

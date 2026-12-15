@@ -302,7 +302,7 @@
     // Kept until dismissed: the dock may first be opened from the tray long after startup.
     api.hotkeyError().then((m) => { if (m) hotkeyWarn = m; }).catch(() => {});
     un.push(api.onDockShown(onShown));
-    un.push(api.onDockHidden(() => { away = true; hideTick++; recording = false; }));
+    un.push(api.onDockHidden(() => { closeLightbox(true); away = true; hideTick++; recording = false; }));
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(arrive));
     un.push(api.onCatalogUpdated(keepCatalog));
@@ -387,7 +387,7 @@
   /** What Esc closes, in order: the first open one only; none open hides the dock.
    *  (Autocomplete and the image viewer take Esc themselves before it gets here.) */
   const escLayers: { open: () => boolean; close: () => void }[] = [
-    { open: () => !!lightbox, close: () => (lightbox = null) },
+    { open: () => !!lightbox, close: closeLightbox },
     { open: () => recording, close: () => (recording = false) },
     { open: () => logoutAsk !== null, close: () => (logoutAsk = null) },
     { open: () => quitBlocked !== null, close: () => (quitBlocked = null) },
@@ -438,10 +438,12 @@
     finalizing = null;
     closed = null;
     view++;
+    closeLightbox(true);
     openSeq++;
     if (unsavedId && unsavedId !== reuse && unsavedId !== chat.convId && !saved.has(unsavedId) && drafts.get(unsavedId).text) unsent.push(unsavedId);
     const id = reuse && !saved.has(reuse) ? reuse : crypto.randomUUID();
     unsavedId = id;
+    closeLightbox(true);
     chat = createChat(id);
     trimImages();
     turns.reset();
@@ -500,6 +502,7 @@
     markUnsaved(c.id, !!c.unsaved);
     followedTurn = c.running ? (c.turn ?? null) : null;
     view++;
+    closeLightbox(true);
     chat = { ...chatFromStored(c), running: c.running };
     loadImages(c.id);
     followEnd();
@@ -584,6 +587,7 @@
     finalizing = null;
     closed = null;
     view++;
+    closeLightbox(true);
     chat = { ...chatFromStored(c), running: c.running };
     if (c.running) follow(id);
     turns.reset();
@@ -690,12 +694,20 @@
       if (!shown.has(k)) { imageUrls.delete(k); imageBytes -= v.length; }
     }
   }
+  let previewSeq = 0;
+  function closeLightbox(hiding = false) {
+    previewSeq++;
+    if (!hiding && lightbox) restore(".lb");
+    lightbox = null;
+  }
   /** The lightbox shows the small copy at once and the original (its file `path`) once read. */
   function openLightbox(url: string, label: string, path?: string) {
+    const seq = ++previewSeq, id = chat.convId;
+    rememberTrigger();
     clearDocumentCaret();
     lightbox = { url, label };
     if (!path) return;
-    api.imageData(path).then((full) => { if (lightbox?.url === url) lightbox = { url: full, label }; }, () => {});
+    api.imageData(path).then((full) => { if (previewSeq === seq && chat.convId === id) lightbox = { url: full, label }; }, () => {});
   }
   /** "Codex · GPT-6.2-Sol": who gave an answer (the model by its catalog name when known). */
   function answerLabel(m: (typeof chat.messages)[number]): string {
@@ -1002,5 +1014,5 @@
   {#if settingsOpen && cfg}
     <Settings {lang} {cfg} {providers} {bounds} glassAvailable={glassKind === "native" || (glassKind === "image" && bg !== null)} bind:confirming={logoutAsk} resetTick={hideTick} onrecording={(on) => (recording = on)} onglasspreview={(v) => (glassPreview = v)} onclose={closeSettings} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} />
   {/if}
-  <Lightbox url={lightbox?.url ?? null} label={lightbox?.label ?? ""} {lang} onclose={() => (lightbox = null)} />
+  <Lightbox url={lightbox?.url ?? null} label={lightbox?.label ?? ""} {lang} onclose={() => closeLightbox()} />
 </div>
