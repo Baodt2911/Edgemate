@@ -112,6 +112,8 @@ pub fn decide(msg: u32, wparam: usize, lparam: isize, taskbar_created: u32) -> A
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WinGlass {
     Acrylic,
+    /// Legacy `SetWindowCompositionAttribute` blur: Windows 10 1809 (build 17763) up to Windows 11 21H2.
+    Blur,
     Solid,
 }
 
@@ -119,6 +121,8 @@ pub enum WinGlass {
 pub fn glass_for_build(build: u32) -> WinGlass {
     if build >= 22621 {
         WinGlass::Acrylic
+    } else if build >= 17763 {
+        WinGlass::Blur
     } else {
         WinGlass::Solid
     }
@@ -245,9 +249,11 @@ mod tests {
 
     #[test]
     fn glass_for_build_needs_22621() {
-        assert_eq!(glass_for_build(19045), WinGlass::Solid);
-        assert_eq!(glass_for_build(22000), WinGlass::Solid);
-        assert_eq!(glass_for_build(22620), WinGlass::Solid);
+        assert_eq!(glass_for_build(17762), WinGlass::Solid);
+        assert_eq!(glass_for_build(17763), WinGlass::Blur);
+        assert_eq!(glass_for_build(19045), WinGlass::Blur);
+        assert_eq!(glass_for_build(22000), WinGlass::Blur);
+        assert_eq!(glass_for_build(22620), WinGlass::Blur);
         assert_eq!(glass_for_build(22621), WinGlass::Acrylic);
         assert_eq!(glass_for_build(26100), WinGlass::Acrylic);
     }

@@ -391,8 +391,15 @@ impl DockPlatform for WindowsDock {
     }
 
     fn glass(&self, win: &WebviewWindow) -> GlassMode {
-        if glass_for_build(windows_build_number()) != WinGlass::Acrylic {
-            return GlassMode::Solid;
+        match glass_for_build(windows_build_number()) {
+            WinGlass::Solid => return GlassMode::Solid,
+            WinGlass::Blur => {
+                return match window_vibrancy::apply_blur(win, None) {
+                    Ok(()) => GlassMode::Native,
+                    Err(_) => GlassMode::Solid,
+                };
+            }
+            WinGlass::Acrylic => {}
         }
         if let Some(hwnd) = hwnd_of(win) {
             let margins = MARGINS {
