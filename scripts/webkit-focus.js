@@ -26,6 +26,15 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
       return invoke(cmd, args);
     };
   }
+  if (target === "list") {
+    const ipc = window.__TAURI_INTERNALS__;
+    const invoke = ipc.invoke.bind(ipc);
+    const day = 86400000, agents = ["claude", "codex", "agy"];
+    const rows = ["Sửa lỗi crash khi đóng lịch sử", "Viết plan 6A focus", "So sánh Tauri và Electron", "Responsive thanh công cụ dưới ô chat",
+      "Kéo độ rộng dock chưa mượt", "Popover chọn model bị cắt", "Một tiêu đề rất dài để kiểm tra việc cắt chữ ở cuối dòng"].map((title, i) =>
+      ({ id: "c" + i, title, agent: agents[i % 3], updated_at: Date.now() - [0.1, 0.3, 0.4, 1.2, 1.6, 4, 20][i] * day, running: false, unread: i === 0 }));
+    ipc.invoke = async (cmd, args) => cmd === "list_conversations" ? (args.offset ? [] : rows) : invoke(cmd, args);
+  }
   const box = q("textarea");
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   let serial = 0;
@@ -51,6 +60,34 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     el.value = value;
     el.dispatchEvent(new Event("input", {bubbles:true}));
   };
+  if (target === "list") {
+    // Every pill is one line: a wrapped label ("Tất / cả") stretches the pill into an oval.
+    const oneLine = (el, name) => {
+      if (el.getBoundingClientRect().height > 30) throw Error(name + " wraps: " + el.textContent);
+    };
+    // The list is read at mount, before this fixture exists: opening History reads it again.
+    await press("load", q(".history-toggle"), () => all(".hist .row").length === 7);
+    key("Escape");
+    await until("closed", () => !q(".hist") && document.activeElement === box);
+    await until("recent chips", () => all(".recent .chip").length === 4);
+    all(".recent .chip").forEach(c => oneLine(c, "recent chip"));
+    if (q(".recent").getBoundingClientRect().right > innerWidth + 1) throw Error("recent row outside the dock");
+    await press("history", q(".history-toggle"), () => q(".hist input") === document.activeElement && all(".hist .row").length === 7);
+    all(".hist .filters button").forEach(b => oneLine(b, "filter"));
+    const panel = q(".hist").getBoundingClientRect();
+    if (panel.left < 0 || panel.right > innerWidth) throw Error("history panel outside the dock");
+    if (all(".hist .grp").length !== 4) throw Error("day groups");
+    for (const row of all(".hist .row")) if (row.scrollWidth > row.clientWidth + 1) throw Error("row overflows");
+    document.title = "SNAP history";
+    await wait(250);
+    await press("filter", all(".hist .filters button")[2], () => all(".hist .row").length === 2 && document.activeElement === q(".hist input"));
+    await press("all", all(".hist .filters button")[0], () => all(".hist .row").length === 7);
+    key("Escape");
+    await until("closed", () => !q(".hist") && document.activeElement === box);
+    await press("recent", all(".recent .chip")[1], () => q(".ai") && document.activeElement === box);
+    document.title = "WEBKIT PASS history list";
+    return;
+  }
   if (target === "stream") {
     const release = deferReply();
     type(box,"prompt");

@@ -60,3 +60,20 @@ export function placeInDrafts(drafts: ReturnType<typeof createDrafts>, placeId: 
   }
   return null;
 }
+
+export type DayKey = "today" | "yesterday" | "week" | "older";
+/** Rows (already newest first) under calendar-day headings; empty groups are left out. */
+export function groupByDay(list: ConvSummary[], now: number): { key: DayKey; items: ConvSummary[] }[] {
+  const d = new Date(now);
+  const today = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const day = 86400_000;
+  const keyOf = (ts: number): DayKey => ts >= today ? "today" : ts >= today - day ? "yesterday" : ts >= today - 6 * day ? "week" : "older";
+  const groups: { key: DayKey; items: ConvSummary[] }[] = [];
+  for (const s of list) {
+    const key = keyOf(s.updated_at);
+    const last = groups[groups.length - 1];
+    if (last?.key === key) last.items.push(s);
+    else groups.push({ key, items: [s] });
+  }
+  return groups;
+}

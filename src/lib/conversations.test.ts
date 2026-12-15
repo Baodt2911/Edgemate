@@ -62,3 +62,19 @@ describe("images finishing after the user left their chat", () => {
     expect(placeInDrafts(d, 99, [])).toBe(null);
   });
 });
+
+import { groupByDay } from "./conversations";
+describe("groupByDay", () => {
+  const noon = new Date(2026, 11, 15, 12).getTime();
+  const at = (days: number, hour = 9) => new Date(2026, 11, 15 - days, hour).getTime();
+  it("splits by calendar day, newest group first, keeping order inside a group", () => {
+    const list = [s("a", at(0)), s("b", at(0, 1)), s("c", at(1, 23)), s("d", at(3)), s("e", at(20))];
+    expect(groupByDay(list, noon).map((g) => [g.key, g.items.map((x) => x.id)])).toEqual([
+      ["today", ["a", "b"]], ["yesterday", ["c"]], ["week", ["d"]], ["older", ["e"]],
+    ]);
+  });
+  it("omits empty groups", () => {
+    expect(groupByDay([s("a", at(0))], noon).map((g) => g.key)).toEqual(["today"]);
+    expect(groupByDay([], noon)).toEqual([]);
+  });
+});

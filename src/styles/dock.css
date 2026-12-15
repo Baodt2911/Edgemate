@@ -167,7 +167,13 @@ button{font:inherit;color:inherit}
 .hist{position:absolute;left:10px;right:10px;top:56px;max-height:min(70vh,560px);display:flex;flex-direction:column;border-radius:18px;z-index:15;overflow:hidden;background:rgba(20,23,28,.95);border:1px solid var(--edge, rgba(255,255,255,.12));box-shadow:0 18px 50px rgba(0,0,0,.35);animation:up .18s ease}
 .hist input{margin:10px 10px 6px;padding:8px 11px;border-radius:10px;border:1px solid var(--edge, rgba(255,255,255,.12));background:rgba(255,255,255,.05);color:var(--txt);font-size:13px;outline:none}
 .hist input:focus{border-color:rgba(255,255,255,.28)}
-.hist .rows{overflow-y:auto;padding:2px 6px 6px}
+.hist .filters{display:flex;gap:6px;padding:0 10px 8px;overflow-x:auto;scrollbar-width:none}
+.hist .filters::-webkit-scrollbar{display:none}
+.hist .filters button{flex:none;white-space:nowrap;padding:3px 11px;border-radius:999px;border:1px solid var(--edge, rgba(255,255,255,.14));background:transparent;color:var(--mut);font-size:11.5px;line-height:1.5;cursor:pointer}
+.hist .filters button:hover{color:var(--txt)}
+.hist .filters button[aria-pressed=true]{background:var(--g3);color:var(--txt)}
+.hist .grp{padding:10px 8px 4px;font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--mut);opacity:.85}
+.hist .rows{overflow-y:auto;padding:0 6px 6px}
 .hist .row{display:flex;align-items:center;border-radius:10px}
 .hist .row:hover,.hist .row.cur{background:var(--g3)}
 .hist .open{flex:1;min-width:0;display:flex;align-items:center;gap:8px;border:0;background:transparent;color:var(--txt);padding:8px 8px;cursor:pointer;text-align:left;font-size:13px}
@@ -323,3 +329,13 @@ button{font:inherit;color:inherit}
 .dock>.rhandle:hover,.dock>.rhandle.active{background:linear-gradient(to right,color-mix(in srgb,var(--acc) 65%,transparent) 3px,transparent 3px)}
 .dock>.rlabel{position:absolute;left:12px;z-index:31;padding:2px 8px;border-radius:8px;background:rgba(20,23,28,.95);border:1px solid var(--edge);font-size:12px;font-variant-numeric:tabular-nums;pointer-events:none}
 @media (prefers-reduced-motion: reduce){.dock>.rhandle{transition:none}}
+
+.recent{display:flex;gap:6px;padding:0 10px 8px 14px;overflow-x:auto;scrollbar-width:none;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 22px),transparent)}
+.recent::-webkit-scrollbar{display:none}
+.recent .chip{flex:none;max-width:140px;display:flex;align-items:center;gap:6px;padding:3px 10px 3px 8px;border-radius:999px;border:1px solid var(--edge, rgba(255,255,255,.14));background:var(--g2);color:var(--txt);font-size:12px;line-height:1.5;white-space:nowrap;cursor:pointer}
+.recent .chip:hover{background:var(--g3)}
+.recent .chip[aria-current=true]{background:var(--g3);border-color:rgba(255,255,255,.28)}
+.recent .agdot{flex:none;width:7px;height:7px;border-radius:50%}
+.recent .chiplabel{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* With the recent row under the header, History opens below it instead of covering half of it. */
+.dock:has(.recent) .hist{top:96px;max-height:min(70vh,520px)}

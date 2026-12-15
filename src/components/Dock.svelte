@@ -30,6 +30,7 @@
   import SignIn from "./SignIn.svelte";
   import { bannerState, isSignedOut, settleQuota } from "$lib/quota";
   import { createTicker } from "$lib/ticker";
+  import Recent from "./Recent.svelte";
   import History from "./History.svelte";
   import { createDrafts, placeInDrafts, removeSummary, upsertSummary } from "$lib/conversations";
   import { agentMeta } from "$lib/agents";
@@ -104,6 +105,8 @@
   let histGen = 0;
   let histOffset = 0;
   let histPaging = false;
+  /** The last page came back short: nothing more to read for this query. */
+  let histEnd = $state(false);
   const drafts = createDrafts();
   /** The new chat not sent yet (its draft comes back with New chat). */
   let unsavedId: string | null = null;
@@ -626,6 +629,7 @@
     }
     if (gen !== histGen) return;
     histOffset = rows.length;
+    histEnd = rows.length < limit;
     for (const s of rows) saved.add(s.id);
     convs = histQuery ? rows : upserts.reduce(upsertSummary, rows);
     upserts = [];
@@ -638,6 +642,7 @@
     api.listConversations(histQuery, histOffset, 50).then((l) => {
       if (gen !== histGen) return;
       histOffset += l.length;
+      if (l.length < 50) histEnd = true;
       for (const s of l) saved.add(s.id);
       const have = new Set(convs.map((c) => c.id));
       convs = [...convs, ...l.filter((c) => !have.has(c.id))];
@@ -647,6 +652,7 @@
     histQuery = q;
     histGen++; // answers to the old query (and its pages) are dropped from now on
     histReady = false;
+    histEnd = false;
     clearTimeout(histTimer);
     histTimer = setTimeout(() => refreshList(), 150);
   }
@@ -1069,6 +1075,7 @@
   {#if unsavedChats.includes(chat.convId)}
     <div class="toast persist unsaved" role="status">{t("history_unsaved", lang)}</div>
   {/if}
+  {#if !histQuery}<Recent {lang} items={convs} current={chat.convId} onopen={openConv} />{/if}
   <div class="chat" bind:this={chatEl}>
     {#if chat.messages.length === 0}
       <div class="empty"><img class="agico big" class:inv={meta.invert} src={meta.icon} alt="" /><div>{t("newChatWith", lang, { agent: agentName })}</div>
@@ -1118,7 +1125,7 @@
   {#if historyOpen}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="pickback" data-focus="keep" onclick={() => closeHistory()}></div>
-    <History {lang} items={convs} current={chat.convId} query={histQuery} onquery={searchList} onopen={openConv} ondelete={removeConv} ondeleteall={removeAll} onmore={moreList} />
+    <History {lang} items={convs} current={chat.convId} query={histQuery} onquery={searchList} onopen={openConv} ondelete={removeConv} ondeleteall={removeAll} onmore={moreList} hasMore={!histEnd} />
   {/if}
   {#if settingsOpen && cfg}
     <Settings {lang} {cfg} {providers} {bounds} glassAvailable={glassKind === "native" || (glassKind === "image" && bg !== null)} bind:confirming={logoutAsk} resetTick={hideTick} onrecording={(on) => (recording = on)} onglasspreview={(v) => (glassPreview = v)} onclose={closeSettings} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} />

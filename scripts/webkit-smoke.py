@@ -45,7 +45,7 @@ def main():
     script = (root / "scripts/webkit-smoke.js").read_text(encoding="utf-8")
     if os.getenv("EDGE_FOCUS_AUDIT"):
         case = os.environ.get("EDGE_CASE", "")
-        if case not in ("", "history", "menu", "quota", "dismiss", "new", "tab", "outside", "row", "saved", "saved-outside", "switch-chat", "preview", "actions", "stream"):
+        if case not in ("", "history", "menu", "quota", "dismiss", "new", "tab", "outside", "row", "saved", "saved-outside", "switch-chat", "preview", "actions", "stream", "list"):
             raise ValueError(case)
         if case == "preview":
             # Only populate the private Xvfb clipboard, never the desktop's.
@@ -142,11 +142,12 @@ def main():
             path = Path(os.environ["EDGE_CAPTURE"]) / (title.split()[1] + ".png")
             w, h = window.get_size()
             Gdk.pixbuf_get_from_window(window.get_window(), 0, h-170, w, 170).savev(str(path), "png", [], [])
-        if title in ("SNAP floating", "SNAP scrolling", "SNAP single", "SNAP context", "SNAP quota", "SNAP picker", "SNAP picker-banner") and os.environ.get("EDGE_CAPTURE"):
+        if title in ("SNAP floating", "SNAP scrolling", "SNAP single", "SNAP context", "SNAP quota", "SNAP picker", "SNAP picker-banner", "SNAP history") and os.environ.get("EDGE_CAPTURE"):
             path = Path(os.environ["EDGE_CAPTURE"]) / (title.split()[1] + ".png")
             w, h = window.get_size()
-            height = min(h, 680 if "picker" in title else 340 if title in ("SNAP floating", "SNAP scrolling", "SNAP single") else 520)
-            Gdk.pixbuf_get_from_window(window.get_window(), 0, h-height, w, height).savev(str(path), "png", [], [])
+            height = min(h, 680 if "picker" in title or title == "SNAP history" else 340 if title in ("SNAP floating", "SNAP scrolling", "SNAP single") else 520)
+            top = 0 if title == "SNAP history" else h - height
+            Gdk.pixbuf_get_from_window(window.get_window(), 0, top, w, height).savev(str(path), "png", [], [])
         if title.startswith("AUDIT "):
             print(title, flush=True)
         if title == "PASTE IMAGE":
