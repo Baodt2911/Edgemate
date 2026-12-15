@@ -1236,3 +1236,23 @@ async fn steering_with_no_turn_running_is_refused() {
     assert_eq!(b.steer(Prompt::text("x")).await, Err(SteerError::NoTurn));
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_command_that_ends_after_the_turn_still_reports_its_result() {
+    let (_c, rx_cancel) = oneshot::channel();
+    let (ttx, mut trx) = mpsc::unbounded_channel();
+    let b = AcpBackend::spawn_with(cmd(&[("FAKE_ASYNC_TOOL", "1".into())]), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx_cancel, None, ttx).await.expect("spawn");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
+    let evs = drain(&mut rx);
+    assert!(evs.iter().any(|e| matches!(e, AgentEvent::Tool { title, .. } if title == "sleep 12")), "{evs:?}");
+    let late = loop {
+        match tokio::time::timeout(Duration::from_secs(5), trx.recv()).await {
+            Ok(Some(Telemetry::Idle(e))) => break e,
+            Ok(Some(_)) => continue,
+            _ => panic!("no late result"),
+        }
+    };
+    assert!(matches!(late, AgentEvent::ToolDone { ref output, ok: true, .. } if output.contains("FG_DONE")), "{late:?}");
+    b.shutdown().await;
+}

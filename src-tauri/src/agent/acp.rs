@@ -372,6 +372,14 @@ impl AcpBackend {
                                 for ev in s_notif.map_update(&notif_cid, &n.update) {
                                     let _ = s.send(ev);
                                 }
+                            } else if mine && matches!(n.update, SessionUpdate::ToolCallUpdate(_)) && s_notif.loading.lock().unwrap().is_none() {
+                                // A command that went on after its turn ended (agy runs long ones
+                                // async): its result still reaches the dock.
+                                for ev in s_notif.map_update(&notif_cid, &n.update) {
+                                    if matches!(ev, AgentEvent::ToolDone { .. }) {
+                                        let _ = tel.send(Telemetry::Idle(ev));
+                                    }
+                                }
                             }
                             Ok(())
                         },

@@ -71,6 +71,12 @@ rl.on("line", (line) => {
     }
     return;
   }
+  if (m.method === "session/prompt" && env.FAKE_ASYNC_TOOL === "1") {
+    // As agy with a long command: the prompt ends while the command still runs; it ends later.
+    update({ sessionUpdate: "tool_call", toolCallId: "ta", title: "sleep 12", kind: "execute", status: "in_progress" });
+    send({ id: m.id, result: { stopReason: "end_turn" } });
+    return setTimeout(() => update({ sessionUpdate: "tool_call_update", toolCallId: "ta", status: "completed", content: [{ type: "content", content: { type: "text", text: "FG_DONE" } }] }), 150);
+  }
   if (m.method === "session/prompt" && env.FAKE_STEER_WAIT === "1" && steerFirst !== null) {
     // A second prompt while one runs is steering (as agy): the first ends, this one continues.
     log("steer:" + (m.params.prompt.find((b) => b.type === "text")?.text ?? ""));
