@@ -26,7 +26,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential curl wget file libxdo-dev libssl-dev \
-            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils \
+            xvfb xauth dbus dbus-daemon python3-gi python3-xlib gir1.2-atspi-2.0 at-spi2-core \
+            gir1.2-gtk-3.0 gir1.2-webkit2-4.1
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -53,7 +55,8 @@ jobs:
         run: npm run check
 
       - name: Frontend tests
-        run: npx vitest run
+        shell: bash
+        run: npm run test -- --maxWorkers=50%
 
       - name: Rust tests (excluding live_cli)
         shell: bash
@@ -70,3 +73,16 @@ jobs:
 
       - name: Rust build
         run: cargo build --manifest-path src-tauri/Cargo.toml
+
+      # WebKitGTK on Xvfb with mocked IPC. It says nothing about WebView2 or WKWebView.
+      - name: Build frontend for WebKitGTK checks
+        if: matrix.os == 'ubuntu-22.04'
+        run: npm run build
+
+      - name: WebKitGTK smoke (Linux, simulated IPC)
+        if: matrix.os == 'ubuntu-22.04'
+        run: npm run test:webkit
+
+      - name: WebKitGTK image preview focus (Linux, simulated IPC)
+        if: matrix.os == 'ubuntu-22.04'
+        run: EDGE_CASE=preview npm run test:focus

@@ -57,10 +57,23 @@ def check_ci() -> None:
 
     assert {"ubuntu-22.04", "windows-latest", "macos-latest"}.issubset(os_set), f"CI matrix OSes: {os_set}"
     joined = "\n".join(all_runs)
-    for required in ["npm ci", "npm run check", "npx vitest run", "cargo test", "cargo build", "check-release-version.sh"]:
+    for required in ["npm ci", "npm run check", "cargo test", "cargo build", "check-release-version.sh"]:
         assert required in joined, f"ci.yml missing required command: {required}"
+    assert "npm run test -- --maxWorkers=50%" in joined
+    assert "npx vitest run" not in joined
+    assert "npm run test:webkit" in joined
+    assert "EDGE_CASE=preview" in joined
     assert "live_cli" in joined, "ci.yml must explicitly exclude live_cli from cargo test"
     assert "--test live_cli" not in joined, "ci.yml must never run --test live_cli"
+    # The WebKitGTK fixture only describes Linux: no other OS may claim it.
+    for job in jobs.values():
+        for step in job.get("steps", []):
+            if "webkit" in str(step.get("run", "")).lower() or "EDGE_CASE" in str(step.get("run", "")):
+                assert "ubuntu" in str(step.get("if", "")), f"WebKitGTK step must be Linux only: {step.get('name')}"
+    qa = (ROOT / "docs/hardware-test-checklist.md").read_text(encoding="utf-8")
+    for runtime in ["WebKitGTK", "WebView2", "WKWebView"]:
+        assert any(runtime in line and "NOT RUN" in line for line in qa.splitlines()), f"checklist lacks NOT RUN row for {runtime}"
+    assert "SIMULATED PASS" in qa
 
 
 def check_release() -> None:

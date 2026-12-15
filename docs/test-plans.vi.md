@@ -18,6 +18,13 @@ Script in thư mục log ở dòng `Logs`. Mở `summary.txt` để xem các bư
 
 Các bài test dùng CLI giả. Không đăng nhập, gửi prompt thật, sửa cài đặt của ứng dụng đang chạy, tạo tag hay tải gói lên GitHub. Bài WebKit dùng bản frontend vừa build trong màn hình ảo và mô phỏng IPC. Nó kiểm tra ba tab Settings, màu công tắc quota, sự kiện kéo và lưu độ rộng, 30 lần mở context và chọn agent/model bằng chuột X11 với AT-SPI sau câu trả lời tiếng Việt của ba agent giả, cùng 10 chu kỳ ẩn/hiện và lấy lại focus. Một bài riêng dừng renderer hai lần, kiểm tra tự tải lại và chờ mở lại cửa sổ nếu lỗi lặp ngay.
 
+## Quy tắc ghi kết quả theo hệ điều hành
+
+- Thiếu thiết bị, phiên bản runtime, phím tắt thật hoặc kết quả thật thì ghi **NOT RUN**.
+- Bài chạy trên Xvfb, IPC giả hoặc CI chỉ được ghi **SIMULATED PASS** và ghi rõ runtime là WebKitGTK. Không dùng làm kết quả cho WebView2 hay WKWebView.
+- Ba dòng Linux X11 (WebKitGTK), Windows (WebView2), macOS (WKWebView) trong [checklist](hardware-test-checklist.md) mặc định NOT RUN. Ghi kết quả từng lượt vào bản sao, không sửa mẫu.
+- `npm run test:workflows` kiểm tra workflow CI (worker giới hạn, bước WebKit chỉ chạy trên Linux) và các dòng NOT RUN trong checklist.
+
 ## Kiểm tra nền ô nhập khi cuộn
 
 Bài WebKit so sánh các điểm ảnh bên trong ô nhập khi hiện và ẩn nội dung hội thoại đã cuộn, với cả ô nhập bình thường và nhiều dòng. Mặc định bài này chạy bản build. Để kiểm tra riêng CSS do Vite phục vụ, khi dev server đang mở ở cổng 1420, chạy `EDGE_VITE=1 EDGE_WIDTH=437 npm run test:webkit`.

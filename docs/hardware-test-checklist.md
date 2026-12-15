@@ -2,6 +2,30 @@
 
 Items for a tester with real hardware. Each phase 5 task appends `- [ ]` items below. When done, report results to the maintainer with your exact OS version and build number.
 
+## WebView matrix (phase 6)
+
+Fill a copy of this table per run and never edit the defaults below. **NOT RUN** is the only valid state without the device, runtime version, real hotkey and a real result. Xvfb, mocked IPC and CI runs are **SIMULATED PASS** at best and never turn a row into PASS.
+
+| OS | Runtime | Accessibility | Build | Actions | Result | Filtered log |
+| --- | --- | --- | --- | --- | --- | --- |
+| Linux X11 | WebKitGTK (version: ?) | AT-SPI on, then off | ? | all below | NOT RUN | |
+| Windows | WebView2 (version: ?) | Narrator on, then off | ? | all below | NOT RUN | |
+| macOS | WKWebView (version: ?) | VoiceOver on, then off | ? | all below | NOT RUN | |
+
+Actions on each row, with accessibility on and off:
+
+- [ ] Vietnamese Telex typing, including Esc while composing; Tab and Shift+Tab through every control.
+- [ ] Image preview: paste, open, close three ways, remove; the draft and caret survive.
+- [ ] Modals and popups: history, Context, Quota, model picker, Settings tabs, hotkey recorder.
+- [ ] Folder picker: choose, then cancel; a late result never changes another chat.
+- [ ] Fake deletion of a history entry (test data only); the other drafts stay.
+- [ ] Streaming: while a fixture reply runs the picker is locked, nothing is sent twice.
+- [ ] 100 cycles of the native global hotkey (hide, show): each time the content is visible, typing works at once and the draft is the right one.
+- [ ] Kill only the WebView process of a QA build during a running chat: one reload, draft and image back, no request replayed.
+- [ ] Linux only: `npm run test:resize` on Xvfb as prerequisite, then drag the real window edge on the desktop and record sizes. Windows and macOS: measure the same drag by hand.
+
+Record per run: OS version, runtime version, whether the accessibility tool was on, build id, each action as PASS / FAIL / NOT RUN with a filtered log (no chat text, paths, tokens or ids).
+
 ## Windows
 
 - [ ] `cargo test` (lib + the fake-CLI suites, not `live_cli`) passes on Windows; list any test that needed to be skipped.
