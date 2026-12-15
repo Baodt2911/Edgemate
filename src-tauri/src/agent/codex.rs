@@ -350,6 +350,21 @@ impl Conn {
                 }
                 let Some(t) = self.turn.as_ref() else { return };
                 match m.as_str() {
+                    "turn/plan/updated" => {
+                        let steps = super::bound_plan(p.get("plan").and_then(Value::as_array).into_iter().flatten().map(|s| {
+                            let state = match s.get("status").and_then(Value::as_str) {
+                                Some("completed") => super::StepState::Done,
+                                Some("inProgress") => super::StepState::Active,
+                                _ => super::StepState::Pending,
+                            };
+                            (s.get("step").and_then(Value::as_str).unwrap_or("").to_string(), state)
+                        }));
+                        let _ = t.events.send(AgentEvent::Plan { conv_id: self.conv_id.clone(), steps });
+                    }
+                    "item/started" | "item/completed" if p.pointer("/item/type").and_then(Value::as_str) == Some("contextCompaction") => {
+                        let code = if m == "item/started" { super::StatusCode::Compacting } else { super::StatusCode::Clear };
+                        let _ = t.events.send(AgentEvent::Status { conv_id: self.conv_id.clone(), code, attempt: None, max: None, delay_ms: None });
+                    }
                     "item/agentMessage/delta" => {
                         if let Some(d) = p.get("delta").and_then(Value::as_str) {
                             let _ = t.events.send(AgentEvent::TextDelta { conv_id: self.conv_id.clone(), text: d.into() });

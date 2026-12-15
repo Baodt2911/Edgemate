@@ -302,6 +302,8 @@ pub struct UiFilter {
     tools: std::collections::HashMap<String, String>,
     /// A Thinking event was sent and nothing else since (the dock needs it once).
     thinking: bool,
+    /// The last status sent (a repeat is not sent again).
+    status: Option<crate::agent::StatusCode>,
 }
 
 impl UiFilter {
@@ -309,6 +311,17 @@ impl UiFilter {
         let was_thinking = std::mem::replace(&mut self.thinking, matches!(ev, AgentEvent::Thinking { .. }));
         if was_thinking && self.thinking {
             return None;
+        }
+        if let AgentEvent::Status { code, attempt, .. } = &ev {
+            // Retries are sent each time (the attempt counts); other states once.
+            if self.status == Some(*code) && attempt.is_none() {
+                return None;
+            }
+            if self.status.is_none() && *code == crate::agent::StatusCode::Clear {
+                self.status = Some(*code);
+                return None; // nothing to clear yet
+            }
+            self.status = Some(*code);
         }
         if let AgentEvent::Tool { call_id, title, .. } = &ev {
             if self.tools.get(call_id) == Some(title) {
@@ -1560,6 +1573,19 @@ mod tests {
         assert_eq!(f.pass(think()), None);
         assert!(f.pass(AgentEvent::TextDelta { conv_id: "c".into(), text: "x".into() }).is_some());
         assert_eq!(f.pass(think()), Some(think()), "thinking again after text");
+    }
+
+    #[test]
+    fn a_status_reaches_the_dock_when_it_changes() {
+        use crate::agent::StatusCode;
+        let st = |code, attempt| AgentEvent::Status { conv_id: "c".into(), code, attempt, max: None, delay_ms: None };
+        let mut f = UiFilter::default();
+        assert_eq!(f.pass(st(StatusCode::Clear, None)), None, "nothing to clear");
+        assert!(f.pass(st(StatusCode::Compacting, None)).is_some());
+        assert_eq!(f.pass(st(StatusCode::Compacting, None)), None);
+        assert!(f.pass(st(StatusCode::Clear, None)).is_some());
+        assert!(f.pass(st(StatusCode::Retrying, Some(1))).is_some());
+        assert!(f.pass(st(StatusCode::Retrying, Some(2))).is_some(), "each attempt");
     }
 
     #[test]

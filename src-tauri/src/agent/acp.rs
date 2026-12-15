@@ -190,6 +190,18 @@ impl Shared {
                 _ => vec![],
             },
             SessionUpdate::AgentThoughtChunk(_) => vec![AgentEvent::Thinking { conv_id: conv_id.into() }],
+            SessionUpdate::Plan(p) => {
+                use agent_client_protocol::v1::schema::PlanEntryStatus as S;
+                let steps = super::bound_plan(p.entries.iter().map(|e| {
+                    let state = match e.status {
+                        S::Completed => super::StepState::Done,
+                        S::InProgress => super::StepState::Active,
+                        _ => super::StepState::Pending,
+                    };
+                    (e.content.clone(), state)
+                }));
+                vec![AgentEvent::Plan { conv_id: conv_id.into(), steps }]
+            }
             SessionUpdate::ToolCall(t) => {
                 let id = t.tool_call_id.0.to_string();
                 let mut st = ToolState {

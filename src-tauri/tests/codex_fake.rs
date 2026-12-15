@@ -589,3 +589,17 @@ async fn a_subagent_is_reported_with_what_it_runs_and_its_own_text_stays_out() {
     assert!(matches!(evs.last(), Some(AgentEvent::TurnEnd { .. })), "its turn end is not ours: {evs:?}");
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn the_plan_and_a_compaction_are_reported() {
+    use edgemate_lib::agent::{StatusCode, StepState};
+    let b = start(&[("FAKE_PLAN", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
+    let evs = drain(&mut rx);
+    let plan = evs.iter().find_map(|e| if let AgentEvent::Plan { steps, .. } = e { Some(steps.clone()) } else { None }).expect("plan");
+    assert_eq!(plan.iter().map(|s| (s.text.as_str(), s.state)).collect::<Vec<_>>(), vec![("Read", StepState::Done), ("Fix", StepState::Active), ("Test", StepState::Pending)]);
+    let codes: Vec<StatusCode> = evs.iter().filter_map(|e| if let AgentEvent::Status { code, .. } = e { Some(*code) } else { None }).collect();
+    assert_eq!(codes, vec![StatusCode::Compacting, StatusCode::Clear]);
+    b.shutdown().await;
+}

@@ -41,6 +41,11 @@ async function runTurn(id) {
   out({ method: "item/started", params: { threadId: thread, turnId: id, item: { type: "userMessage", id: "u1" } } });
   out({ method: "item/started", params: { threadId: thread, turnId: id, item: { type: "agentMessage", id: "a1" } } });
   out({ method: "item/agentMessage/delta", params: { threadId: thread, turnId: id, itemId: "a1", delta: "Hello " } });
+  if (env.FAKE_PLAN === "1") {
+    out({ method: "turn/plan/updated", params: { threadId: thread, turnId: id, explanation: null, plan: [{ step: "Read", status: "completed" }, { step: "Fix", status: "inProgress" }, { step: "Test", status: "pending" }] } });
+    out({ method: "item/started", params: { threadId: thread, turnId: id, item: { type: "contextCompaction", id: "cc" } } });
+    out({ method: "item/completed", params: { threadId: thread, turnId: id, item: { type: "contextCompaction", id: "cc" } } });
+  }
   if (env.FAKE_SUBAGENT === "1") {
     // As recorded: the activity items come on the main thread, the subagent works on its own one.
     const act = (kind, itemId) => ({ type: "subAgentActivity", id: itemId, kind, model: kind === "started" ? "gpt-sub" : null, agentThreadId: "th-sub", agentPath: "/root/count" });

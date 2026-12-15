@@ -135,6 +135,38 @@ fn task_state(status: &str) -> Option<super::TaskState> {
     })
 }
 
+/// The plan in a TodoWrite call (its whole todo list).
+fn plan_of(block: &Value) -> Option<Vec<super::PlanStep>> {
+    if block.get("type")?.as_str()? != "tool_use" || block.get("name")?.as_str()? != "TodoWrite" {
+        return None;
+    }
+    let todos = block.pointer("/input/todos")?.as_array()?;
+    Some(super::bound_plan(todos.iter().map(|t| {
+        let text = t.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+        let state = match t.get("status").and_then(Value::as_str) {
+            Some("completed") => super::StepState::Done,
+            Some("in_progress") => super::StepState::Active,
+            _ => super::StepState::Pending,
+        };
+        (text, state)
+    })))
+}
+
+/// A `system` message about compaction or a retried request, as a Status event's fields.
+fn status_of(v: &Value) -> Option<(super::StatusCode, Option<u32>, Option<u32>, Option<u64>)> {
+    let n = |k: &str| v.get(k).and_then(Value::as_u64);
+    match v.get("subtype")?.as_str()? {
+        "api_retry" => Some((super::StatusCode::Retrying, n("attempt").map(|x| x as u32), n("max_retries").map(|x| x as u32), n("retry_delay_ms"))),
+        "status" => match v.get("status").and_then(Value::as_str) {
+            Some("compacting") => Some((super::StatusCode::Compacting, None, None, None)),
+            Some(_) => Some((super::StatusCode::Clear, None, None, None)),
+            None => None,
+        },
+        "compact_boundary" => Some((super::StatusCode::Clear, None, None, None)),
+        _ => None,
+    }
+}
+
 /// The stream shows the model is reasoning (a thinking block started or grew).
 fn is_thinking(ev: &Value) -> bool {
     ev.pointer("/content_block/type").and_then(Value::as_str) == Some("thinking") || ev.pointer("/delta/type").and_then(Value::as_str) == Some("thinking_delta")
@@ -330,6 +362,9 @@ impl Conn {
                     t.rate_limited = true;
                 }
                 for b in v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
+                    if let Some(steps) = plan_of(b) {
+                        let _ = t.events.send(AgentEvent::Plan { conv_id: conv_id.clone(), steps });
+                    }
                     if let Some((kind, title)) = tool_of(b) {
                         let call_id = b.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                         if kind == ToolKind::FileEdit {
@@ -360,6 +395,9 @@ impl Conn {
                 let _ = self.telemetry.send(Telemetry::RateLimit(RateSource::ClaudeEvent(info.clone())));
             }
             "system" => {
+                if let (Some((code, attempt, max, delay_ms)), Some(t)) = (status_of(&v), self.turn.as_ref()) {
+                    let _ = t.events.send(AgentEvent::Status { conv_id: self.conv_id.clone(), code, attempt, max, delay_ms });
+                }
                 if let Some(ev) = self.task_event(&v) {
                     // In the turn it belongs to the answer; after it, it still reaches the dock.
                     match self.turn.as_ref() {
@@ -716,6 +754,26 @@ mod tests {
         assert_eq!(t("Task", json!({"description":"find the bug","prompt":"long"})), Some((ToolKind::Other, "Task: find the bug".into())));
         assert_eq!(t("TodoWrite", json!({"todos":[]})), Some((ToolKind::Other, "TodoWrite".into())), "no known argument: the name only");
         assert_eq!(t("Bash", json!({"command":"ls"})), Some((ToolKind::Command, "ls".into())));
+    }
+
+    #[test]
+    fn a_todo_list_is_read_as_the_plan() {
+        let b = json!({"type":"tool_use","id":"x","name":"TodoWrite","input":{"todos":[
+            {"content":"Read the code","status":"completed","activeForm":"Reading"},
+            {"content":"Fix the bug","status":"in_progress","activeForm":"Fixing"},
+            {"content":"Run tests","status":"pending","activeForm":"Running"}]}});
+        let steps = plan_of(&b).unwrap();
+        assert_eq!(steps.iter().map(|s| (s.text.as_str(), s.state)).collect::<Vec<_>>(), vec![("Read the code", super::super::StepState::Done), ("Fix the bug", super::super::StepState::Active), ("Run tests", super::super::StepState::Pending)]);
+        assert!(plan_of(&json!({"type":"tool_use","name":"Bash","input":{}})).is_none());
+    }
+
+    #[test]
+    fn retries_and_compaction_are_statuses() {
+        use super::super::StatusCode;
+        assert_eq!(status_of(&json!({"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":8000})), Some((StatusCode::Retrying, Some(2), Some(10), Some(8000))));
+        assert_eq!(status_of(&json!({"type":"system","subtype":"status","status":"compacting"})).map(|s| s.0), Some(StatusCode::Compacting));
+        assert_eq!(status_of(&json!({"type":"system","subtype":"status","status":"requesting"})).map(|s| s.0), Some(StatusCode::Clear));
+        assert_eq!(status_of(&json!({"type":"system","subtype":"init"})), None);
     }
 
     #[test]

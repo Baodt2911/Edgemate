@@ -1256,3 +1256,15 @@ async fn a_command_that_ends_after_the_turn_still_reports_its_result() {
     assert!(matches!(late, AgentEvent::ToolDone { ref output, ok: true, .. } if output.contains("FG_DONE")), "{late:?}");
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn the_agents_plan_is_reported() {
+    use edgemate_lib::agent::StepState;
+    let (_c, rx_cancel) = oneshot::channel();
+    let b = AcpBackend::spawn(cmd(&[("FAKE_PLAN", "1".into())]), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx_cancel).await.expect("spawn");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
+    let plan = drain(&mut rx).into_iter().find_map(|e| if let AgentEvent::Plan { steps, .. } = e { Some(steps) } else { None }).expect("plan");
+    assert_eq!(plan.iter().map(|s| (s.text.as_str(), s.state)).collect::<Vec<_>>(), vec![("Read", StepState::Done), ("Fix", StepState::Active), ("Test", StepState::Pending)]);
+    b.shutdown().await;
+}

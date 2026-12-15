@@ -71,6 +71,10 @@ rl.on("line", (line) => {
     }
     return;
   }
+  if (m.method === "session/prompt" && env.FAKE_PLAN === "1") {
+    update({ sessionUpdate: "plan", entries: [{ content: "Read", priority: "high", status: "completed" }, { content: "Fix", priority: "high", status: "in_progress" }, { content: "Test", priority: "low", status: "pending" }] });
+    return send({ id: m.id, result: { stopReason: "end_turn" } });
+  }
   if (m.method === "session/prompt" && env.FAKE_ASYNC_TOOL === "1") {
     // As agy with a long command: the prompt ends while the command still runs; it ends later.
     update({ sessionUpdate: "tool_call", toolCallId: "ta", title: "sleep 12", kind: "execute", status: "in_progress" });
