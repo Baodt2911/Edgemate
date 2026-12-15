@@ -202,12 +202,46 @@ pub fn tray_labels(cfg: &AppConfig) -> TrayLabels {
     }
 }
 
+/// "2 chats running" for the tray (None when nothing runs).
+pub fn running_label(cfg: &AppConfig, n: usize) -> Option<String> {
+    match (n, is_vi(cfg)) {
+        (0, _) => None,
+        (n, true) => Some(format!("{n} chat đang chạy")),
+        (1, false) => Some("1 chat running".into()),
+        (n, false) => Some(format!("{n} chats running")),
+    }
+}
+
+/// Chats answering now, as the tray last showed it.
+static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn tray_menu(app: &AppHandle, cfg: &AppConfig) -> tauri::Result<Menu<tauri::Wry>> {
     let l = tray_labels(cfg);
     let toggle = MenuItem::with_id(app, "toggle", l.toggle, true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", l.settings, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", l.quit, true, None::<&str>)?;
-    Menu::with_items(app, &[&toggle, &settings, &quit])
+    // Linux trays show no tooltip: the count is the first (disabled) line of the menu instead.
+    match running_label(cfg, RUNNING.load(std::sync::atomic::Ordering::SeqCst)) {
+        Some(text) => {
+            let running = MenuItem::with_id(app, "running", text, false, None::<&str>)?;
+            Menu::with_items(app, &[&running, &toggle, &settings, &quit])
+        }
+        None => Menu::with_items(app, &[&toggle, &settings, &quit]),
+    }
+}
+
+/// The number of chats answering changed: the tray menu (and tooltip, where there is one) says it.
+pub fn set_running(app: &AppHandle, n: usize, cfg: &AppConfig) {
+    if RUNNING.swap(n, std::sync::atomic::Ordering::SeqCst) == n {
+        return;
+    }
+    rebuild_tray(app, cfg);
+    let (h, tip) = (app.clone(), running_label(cfg, n).map_or_else(|| "Edgemate".to_string(), |l| format!("Edgemate · {l}")));
+    let _ = app.run_on_main_thread(move || {
+        if let Some(tray) = h.tray_by_id(TRAY) {
+            let _ = tray.set_tooltip(Some(tip));
+        }
+    });
 }
 
 pub fn setup_tray(app: &AppHandle, cfg: &AppConfig) -> tauri::Result<()> {
@@ -467,6 +501,17 @@ mod tests {
         assert_eq!(replace_hotkey(&reg, &status, &|| {}, "not a hotkey", "Ctrl+Alt+B"), Ok(()));
         assert_eq!(reg.calls(), vec![("register", sc("Ctrl+Alt+B"))]);
         assert_eq!(status.error(), None);
+    }
+
+    #[test]
+    fn the_tray_says_how_many_chats_run() {
+        let mut c = AppConfig::default();
+        c.language = Language::Vi;
+        assert_eq!(running_label(&c, 0), None);
+        assert_eq!(running_label(&c, 2).as_deref(), Some("2 chat đang chạy"));
+        c.language = Language::En;
+        assert_eq!(running_label(&c, 1).as_deref(), Some("1 chat running"));
+        assert_eq!(running_label(&c, 3).as_deref(), Some("3 chats running"));
     }
 
     #[test]

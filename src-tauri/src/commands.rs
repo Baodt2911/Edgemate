@@ -533,6 +533,7 @@ pub async fn send_prompt(
     if let Ok(Some(s)) = history.summary(&conv_id) {
         let _ = app.emit("conversation-updated", s);
     }
+    refresh_running(&app);
     let prompt = Prompt { text: planned.text, images, skills, model, effort };
     let base = prompt.clone();
     let start = Start {
@@ -564,10 +565,21 @@ pub async fn send_prompt(
 
 /// Records every agent event and tells the dock when a chat's list entry changed (and which
 /// notices to show).
+/// The tray says how many chats answer now (read from the history after a turn starts or ends).
+pub fn refresh_running(app: &AppHandle) {
+    let Some(h) = app.try_state::<Hist>() else { return };
+    let Ok(n) = h.history.running_count() else { return };
+    let cfg = app.state::<crate::AppState>().config.lock().unwrap().clone();
+    crate::shell::set_running(app, n, &cfg);
+}
+
 pub fn observer(app: AppHandle, recorder: Arc<Recorder>) -> crate::agent::manager::Observer {
     Arc::new(move |ev: &AgentEvent| {
         if let Some(s) = recorder.on_event(ev, now_ms()) {
             let _ = app.emit("conversation-updated", s);
+        }
+        if matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. }) {
+            refresh_running(&app);
         }
         for n in recorder.take_live() {
             let _ = app.emit("agent-event", n);
@@ -595,6 +607,7 @@ pub fn telemetry_sink(app: AppHandle, recorder: Arc<Recorder>, windows: Arc<crat
             if let AgentEvent::AutoTurn { conv_id } = &ev {
                 recorder.begin_auto_turn(conv_id, m.agent, now_ms());
             }
+            let changes_running = matches!(ev, AgentEvent::AutoTurn { .. } | AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. });
             // The notice goes after the event that opened the answer (the dock puts it before it).
             let open = matches!(ev, AgentEvent::AutoTurn { .. });
             if !open {
@@ -609,6 +622,9 @@ pub fn telemetry_sink(app: AppHandle, recorder: Arc<Recorder>, windows: Arc<crat
                 let _ = app.emit("agent-event", n);
             }
             emit_context(&app, &recorder);
+            if changes_running {
+                refresh_running(&app);
+            }
             return;
         }
         if let Telemetry::RateLimit(src) = &m.item {

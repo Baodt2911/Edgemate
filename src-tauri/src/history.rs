@@ -479,6 +479,11 @@ impl History {
         Ok(seq)
     }
 
+    /// Chats whose answer is still running.
+    pub fn running_count(&self) -> R<usize> {
+        self.db.lock().unwrap().query_row("SELECT COUNT(DISTINCT conv) FROM messages WHERE role='assistant' AND status='running'", [], |r| r.get::<_, i64>(0)).map(|n| n as usize)
+    }
+
     /// A message the user sent while answer `turn` ran ("send now"): shown, and handed over, right
     /// after that turn's question (the answer that follows answers both).
     pub fn add_user_in_turn(&self, conv: &str, text: &str, images: &[PathBuf], turn: i64, now: i64) -> R<i64> {
@@ -1142,6 +1147,21 @@ mod tests {
         h.accept("c", AgentKind::Claude, 2, "s-1", true).unwrap();
         assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), vec![(0, 5)]);
         assert_eq!(h.session("c", AgentKind::Claude).unwrap(), Some(("s-2".into(), 0)));
+    }
+
+    #[test]
+    fn running_chats_are_counted() {
+        let h = mem();
+        assert_eq!(h.running_count().unwrap(), 0);
+        for id in ["a", "b"] {
+            h.ensure_conversation(id, "/w", &choice(AgentKind::Codex), 1).unwrap();
+            h.add_user(id, "q", &[], 2).unwrap();
+            h.begin_answer(id, &choice(AgentKind::Codex), 3).unwrap();
+        }
+        assert_eq!(h.running_count().unwrap(), 2);
+        let a = h.load("a").unwrap().unwrap().messages[1].seq;
+        h.finish_answer("a", a, MsgStatus::Done, false, 4).unwrap();
+        assert_eq!(h.running_count().unwrap(), 1);
     }
 
     #[test]
