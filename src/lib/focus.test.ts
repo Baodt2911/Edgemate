@@ -1,4 +1,4 @@
-import {it, expect} from "vitest"
+import {it, expect, vi} from "vitest"
 import {shouldKeepFocus, clearCollapsedCaret} from "./focus"
 it("respects selection and native actions", () => {
   const root = document.createElement("div")
@@ -18,5 +18,24 @@ it("respects selection and native actions", () => {
   clearCollapsedCaret(root)
   expect(selection.toString()).toBe("code")
   selection.removeAllRanges()
+  root.remove()
+})
+it("keeps the caret of a focused editor, or WebKit stops accepting typing", () => {
+  const root = document.createElement("div")
+  root.innerHTML = "<textarea></textarea><input><p>reply</p>"
+  document.body.append(root)
+  const removeAllRanges = vi.fn()
+  // WebKit reports a focused editor's caret as a collapsed document selection inside the dock.
+  const spy = vi.spyOn(window, "getSelection").mockReturnValue(
+    { isCollapsed: true, anchorNode: root, removeAllRanges } as unknown as Selection)
+  for (const sel of ["textarea", "input"]) {
+    root.querySelector<HTMLElement>(sel)!.focus()
+    clearCollapsedCaret(root)
+    expect(removeAllRanges, sel).not.toHaveBeenCalled()
+  }
+  ;(document.activeElement as HTMLElement).blur()
+  clearCollapsedCaret(root)
+  expect(removeAllRanges).toHaveBeenCalledTimes(1)
+  spy.mockRestore()
   root.remove()
 })
