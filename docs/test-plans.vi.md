@@ -56,8 +56,10 @@ Chạy `npm run build` để cập nhật giao diện thử nghiệm. Bài kiể
 | `menu` | Mở Settings, Provider, làm mới, ghi và hủy phím tắt |
 | `quota`, `dismiss` | Mở rồi đóng menu chuyển agent hoặc ẩn cảnh báo |
 | `new` | Tạo chat mới từ thanh trên và từ Context |
+| `actions` | Lọc và xoá lịch sử (chỉ đúng hội thoại, giữ bản nháp), Copy code, dán chữ, thả và gỡ ảnh. IPC và clipboard đều giả |
+| `stream` | Khi đang trả lời: nút model bị khoá, không đổi agent hay gửi thêm. Sau đó chọn model, effort, folder (chọn, huỷ, kết quả đến trễ không đổi chat khác) |
 
-Bộ `test:plans` tự chạy năm trường hợp `saved`, `saved-outside`, `row`, `switch-chat` và `preview` sau khi build.
+Bộ `test:plans` tự chạy tuần tự `saved`, `saved-outside`, `row`, `switch-chat`, `preview`, `actions`, `stream`, `menu`, `quota`, `dismiss`, `tab` và `new` sau khi build.
 
 Trên Windows và macOS, thử lại các thao tác này với Narrator hoặc VoiceOver bật và tắt. Sau mỗi thao tác kiểm tra khả năng nhập tiếp, vị trí con trỏ, nội dung bản nháp và việc giao diện có tải lại ngoài ý muốn hay không. Bài kiểm tra Xvfb chỉ đại diện cho Linux.
 

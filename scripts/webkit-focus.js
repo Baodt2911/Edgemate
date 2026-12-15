@@ -1,5 +1,5 @@
 // Injected into the same Xvfb view and simulated Tauri session as webkit-smoke.js.
-window.auditFocus = async ({ q, all, until, click, emit }) => {
+window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, finishFolder }) => {
   const target = window.focusCase;
   const withOldChat = target === "switch-chat" || target === "preview";
   if (withOldChat || ["row", "saved", "saved-outside"].includes(target)) {
@@ -47,7 +47,75 @@ window.auditFocus = async ({ q, all, until, click, emit }) => {
     await wait(50);
     await press("send", q(".send"), () => all(".ai")[n]?.textContent.includes("Xin chào") && !q(".chipbtn").disabled);
   }
+  const type = (el, value) => {
+    el.value = value;
+    el.dispatchEvent(new Event("input", {bubbles:true}));
+  };
+  if (target === "stream") {
+    const release = deferReply();
+    type(box,"prompt");
+    await press("stream", q(".send"), () => q(".ai")?.textContent.includes("hỗ trợ"));
+    click(q(".model-chip"));
+    box.dispatchEvent(new KeyboardEvent("keydown",{key:"M",code:"KeyM",ctrlKey:true,shiftKey:true,bubbles:true}));
+    await wait(150);
+    await assertStreaming(q,calls);
+    await press("context", q(".ring"), () => q(".rpop"));
+    await press("close", q(".ring"), () => !q(".rpop"));
+    release();
+    await until("turn end", () => !q(".model-chip").disabled);
+    await press("model",q(".model-chip"),() => q(".mo"));
+    await press("effort",q(".eff button"),() => q(".eff button.on")?.textContent === "low");
+    await press("choose",all(".mo")[1],() => !q(".picker") && q(".model-chip").title.includes("Very long"));
+    await press("fresh",all(".head > button")[1],() => !q(".ai"));
+    await press("folder",q(".folder-chip"),() => q(".fname").textContent === "picked");
+    await press("cancel",q(".folder-chip"),() => calls("pick_folder") === 2 && q(".fname").textContent === "picked");
+    await press("pending",q(".folder-chip"),() => calls("pick_folder") === 3);
+    await press("history",q(".history-toggle"),() => q(".hist .open"));
+    await press("switch",q(".hist .open"),() => q(".ai"));
+    finishFolder("/mock/stale");
+    await wait(100);
+    if (q(".folder-chip").title.includes("stale")) throw Error("stale folder");
+    document.title = "WEBKIT PASS stream and folder";
+    return;
+  }
   await reply();
+  if (target === "actions") {
+    type(box,"nháp B");
+    await press("history", q(".history-toggle"), () => q(".hist input"));
+    type(q(".hist input"),"A");
+    await until("filter", () => q(".hist .title")?.textContent === "A" && !q(".hist .foot"));
+    await press("ask",q(".hist .del"),() => q(".hist .confirm"));
+    key("Escape");
+    await until("cancel", () => !q(".hist"));
+    await press("reopen",q(".history-toggle"),() => q(".hist .del:not(.confirm)"));
+    await press("ask again",q(".hist .del"),() => q(".hist .confirm"));
+    await press("delete",q(".hist .confirm"),() => !q(".hist .row"));
+    assertFiltered(q,calls);
+    key("Escape");
+    await until("chat", () => !q(".hist"));
+    const original = Object.getOwnPropertyDescriptor(navigator,"clipboard");
+    let copied;
+    try {
+      Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text => copied=text}});
+      getSelection().selectAllChildren(q(".md code"));
+      await press("copy",q(".md .copy"),() => copied?.includes("example"));
+      getSelection().removeAllRanges();
+      box.focus();
+      const paste = new Event("paste",{bubbles:true,cancelable:true});
+      Object.defineProperty(paste,"clipboardData",{value:{getData:() => copied,files:[],items:[]}});
+      if (!box.dispatchEvent(paste)) throw Error("text paste blocked");
+      type(box,box.value+copied);
+      if (!box.value.includes("example")) throw Error("paste");
+      emit("files-dropping",{id:1,count:1});
+      await until("drop",() => q(".att img")?.naturalWidth && box.value.split("[Image #").length === 2);
+      await press("remove", q(".att .rm"), () => !q(".att") && !box.value.includes("[Image #"));
+    } finally {
+      if (original) Object.defineProperty(navigator,"clipboard",original);
+      else delete navigator.clipboard;
+    }
+    document.title = "WEBKIT PASS actions";
+    return;
+  }
   if (target === "preview") {
     await press("history", q(".head > button"), () => all(".hist .open").length === 2);
     await press("saved chat", all(".hist .open")[1], () => q(".ai")?.textContent.includes("Trả lời trước") && document.activeElement === box);
@@ -140,3 +208,11 @@ window.auditFocus = async ({ q, all, until, click, emit }) => {
   }
   document.title = "WEBKIT PASS post-reply mouse focus";
 };
+async function assertStreaming(q, calls) {
+  if (!q(".model-chip").disabled) throw Error("picker enabled mid-turn")
+  if (q(".picker") || calls("switch_agent") !== 0 || calls("send_prompt") !== 1) throw Error("extra switch or send")
+}
+function assertFiltered(q, calls) {
+  if (calls("delete_conversation") !== 1 || calls("delete_all_conversations")) throw Error("wrong deletion")
+  if (q(".hist .row") || q("textarea").value !== "nháp B") throw Error("filter or draft changed")
+}

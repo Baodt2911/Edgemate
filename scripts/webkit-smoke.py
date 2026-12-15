@@ -44,7 +44,7 @@ def main():
     script = (root / "scripts/webkit-smoke.js").read_text(encoding="utf-8")
     if os.getenv("EDGE_FOCUS_AUDIT"):
         case = os.environ.get("EDGE_CASE", "")
-        if case not in ("", "history", "menu", "quota", "dismiss", "new", "tab", "outside", "row", "saved", "saved-outside", "switch-chat", "preview"):
+        if case not in ("", "history", "menu", "quota", "dismiss", "new", "tab", "outside", "row", "saved", "saved-outside", "switch-chat", "preview", "actions", "stream"):
             raise ValueError(case)
         if case == "preview":
             # Only populate the private Xvfb clipboard, never the desktop's.
@@ -58,9 +58,9 @@ def main():
             png = base64.b64encode(icon.read_bytes()).decode("ascii")
             script = f"window.previewImage = 'data:image/png;base64,{png}';\n" + script
         script = f"window.focusCase = '{case}';\n" + (root / "scripts/webkit-focus.js").read_text(encoding="utf-8") + "\n" + script
-    if os.getenv("EDGE_LONG"):
+    if os.getenv("EDGE_LONG") or os.getenv("EDGE_CASE") == "actions":
         png = base64.b64encode((root / "src-tauri/icons/128x128.png").read_bytes()).decode("ascii")
-        script = f"window.previewImage = 'data:image/png;base64,{png}';\n" + (root / "scripts/webkit-long.js").read_text() + "\n" + script
+        script = f"window.previewImage = 'data:image/png;base64,{png}';\n" + ((root / "scripts/webkit-long.js").read_text() if os.getenv("EDGE_LONG") else "") + "\n" + script
     os.chdir(root / "build")
     manager = WebKit2.UserContentManager()
     manager.add_script(WebKit2.UserScript.new(

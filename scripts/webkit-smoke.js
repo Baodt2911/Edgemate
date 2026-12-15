@@ -25,10 +25,19 @@
   function emit(event, payload) {
     for (const id of events[event] || []) callbacks[id]?.({ event, id, payload });
   }
+  const counts = new Map(), calls = cmd => counts.get(cmd) ?? 0;
+  const strict = ["actions","stream"].includes(window.focusCase);
+  let held, finishFolder, deleted = false;
+  const deferReply = () => {
+    let release;
+    held = new Promise(resolve => release = resolve);
+    return release;
+  };
   window.__TAURI_INTERNALS__ = {
     transformCallback(fn) { return callbacks.push(fn) - 1; },
     unregisterCallback(id) { delete callbacks[id]; },
     async invoke(cmd, args) {
+      counts.set(cmd,calls(cmd)+1);
       switch (cmd) {
         case "plugin:event|listen":
           (events[args.event] ??= []).push(args.handler);
@@ -43,7 +52,17 @@
         case "default_hotkeys": return keys;
         case "dock_visible": return true;
         case "dock_bounds": return { min_width: 320, max_width: 960 };
-        case "provider_status": case "list_conversations": return [];
+        case "provider_status": return [];
+        case "list_conversations": return strict && !deleted && !args.offset && "A".includes(args.query)
+          ? [{id:"a",title:"A",agent:"codex",updated_at:Date.now()}] : [];
+        case "delete_conversation": deleted = true; emit("conversation-deleted",args.id); return;
+        case "load_conversation": return {id:args.id,folder:"/mock",choice:{agent:"codex"},running:false,
+          messages:[{seq:1,role:"user",text:"A",images:[],tools:[]},{seq:2,role:"assistant",agent:"codex",text:"answer",images:[],tools:[]}]};
+        case "pick_folder": return calls(cmd) === 1 ? "/mock/picked" : calls(cmd) === 2 ? null : new Promise(r => finishFolder = r);
+        case "import_drop": return {files:[{path:"/mock/file.png",url:window.previewImage}],overflow:0};
+        case "save_attachment": return "/mock/file.png";
+        case "open_conversation": case "hotkey_error": case "glass_mode": case "glass_background":
+        case "set_choice": case "install_hint": case "focus_dock": case "plugin:event|unlisten": return null;
         case "quota_states": return quotas;
         case "refresh_quota": return quotas.find(q => q.agent === args.agent);
         case "refresh_provider": return { agent: args.agent, auth_status: "signed_in", login: "idle" };
@@ -54,12 +73,14 @@
         };
         case "switch_agent": switches.push(args.choice.agent); return;
         case "send_prompt":
-          setTimeout(() => {
+          setTimeout(async () => {
+            if (strict) emit("agent-event",{conv_id:args.convId,type:"text_delta",text:"First\n\n```js\nexample\n```\n\n"});
             emit("agent-event", { conv_id: args.convId, type: "text_delta", text: "Xin chào bạn!\n\nBạn cần hỗ trợ gì?" });
+            await held;
             emit("agent-event", { conv_id: args.convId, type: "turn_end", stop_reason: "end_turn" });
           }, 50);
           return 1;
-        default: return null;
+        default: if (strict) document.title = "WEBKIT FAIL unmocked " + cmd; return null;
       }
     },
   };
@@ -140,7 +161,7 @@
   async function run() {
     await until("dock ready", () => q("textarea") && events["open-settings"] && !q(".dock.away"));
     if (window.auditLong) return window.auditLong({ q, all, until, click, emit });
-    if (window.auditFocus) return window.auditFocus({ q, all, until, click, emit });
+    if (window.auditFocus) return window.auditFocus({ q, all, until, click, emit, calls, deferReply, finishFolder: path => finishFolder(path) });
     await settings();
     await checkToolbar();
     const box = q("textarea");
