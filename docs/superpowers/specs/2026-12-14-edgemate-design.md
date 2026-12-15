@@ -91,7 +91,7 @@ Lưu lịch sử: tham khảo T3 Code (SQLite riêng + lưu mã phiên CLI để
 | Giữ chỗ cạnh phải | Cửa sổ không viền + `_NET_WM_STRUT_PARTIAL` (không dùng type DOCK vì Muffin/nhiều WM không cho DOCK nhận bàn phím) | AppBar (`SHAppBarMessage`) | Không thể; panel nổi đè mép phải |
 | Ẩn khỏi taskbar / Alt+Tab | skip taskbar/pager | `WS_EX_TOOLWINDOW` | Activation policy Accessory |
 | Tray | khay hệ thống | system tray | menu bar |
-| Phím tắt mặc định | Super+A | Ctrl+Alt+A | Option+A |
+| Phím tắt mặc định | Ctrl+Alt+A | Ctrl+Alt+A | Ctrl+Option+A |
 
 Hiện dock → focus thẳng vào ô nhập. Ẩn → gỡ phần giữ chỗ. Wayland: không giữ chỗ (nổi đè), dùng `--toggle`.
 

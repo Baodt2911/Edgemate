@@ -1,6 +1,6 @@
 # Hardware test checklist
 
-Items for a tester with real hardware. Each phase 5 task appends `- [ ]` items below.
+Items for a tester with real hardware. Each phase 5 task appends `- [ ]` items below. When done, report results to the maintainer with your exact OS version and build number.
 
 ## Windows
 
@@ -14,6 +14,8 @@ Items for a tester with real hardware. Each phase 5 task appends `- [ ]` items b
 - [ ] Windows 11 22H2+: Acrylic stays blurred when the dock has no focus; Windows 10: solid dark.
 - [ ] Sign-in opens Windows Terminal (or `cmd`), including a CLI path with spaces; the terminal survives Edgemate quitting.
 - [ ] No console window flashes for any CLI; every CLI answers one prompt including `agy`.
+- [ ] Unsigned `.msi` / `.exe` installs through the Windows SmartScreen ("More info → Run anyway") flow.
+- [ ] Folder picker appears in front of the dock and returns cleanly.
 - [ ] The dock window has no title bar or border, is transparent where the glass shows, and is not resizable by the OS frame.
 - [ ] After the maintainer creates the repo: CI green on all three OSes; run Release via `workflow_dispatch` and confirm six packages in the artifacts; only then a real tag (`v<version>`); the draft has six packages and `SHA256SUMS.txt`.
 
@@ -28,6 +30,7 @@ Items for a tester with real hardware. Each phase 5 task appends `- [ ]` items b
 - [ ] Vibrancy stays blurred when the dock is not the active app; menu-bar icon is a monochrome template and follows light/dark.
 - [ ] Paste text and a PNG-only clipboard image (screenshot to clipboard) with `Cmd+V` in the input.
 - [ ] Folder picker appears in front of the dock and the dock returns to floating afterwards.
+- [ ] Send one prompt to each CLI (`claude`, `codex`, `agy`) and confirm Quit stops every running agent.
 - [ ] Record whether showing the dock pulls the user out of a full-screen Space; try the `tauri-nspanel` experiment of spec 6.1 and report.
 - [ ] Intel `.dmg`: ad-hoc signed app opens after download (Open Anyway flow).
 - [ ] The dock window has no title bar or border, is transparent where the glass shows, and is not resizable by the OS frame.

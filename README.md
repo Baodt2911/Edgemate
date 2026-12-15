@@ -1,7 +1,118 @@
-# Tauri + SvelteKit + TypeScript
+# Edgemate
 
-This template should help get you started developing with Tauri, SvelteKit and TypeScript in Vite.
+*Read this in Vietnamese: [README.vi.md](README.vi.md).*
 
-## Recommended IDE Setup
+## What it is
 
-[VS Code](https://code.visualstudio.com/) + [Svelte](https://marketplace.visualstudio.com/items?itemName=svelte.svelte-vscode) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer).
+Edgemate is an open-source right-edge chat dock for quickly asking multiple AI coding agents without leaving your workspace. It talks only to the official CLIs installed on your machine (`claude`, `codex`, and `agy`), keeps your chat history local, and runs as a slim edge panel rather than a full app window.
+
+![Edgemate dock](docs/screenshot.png)
+
+## Requirements
+
+Install and sign in to at least one of the official agent CLIs before using Edgemate:
+
+- **Claude Code (`claude`):** `npm install -g @anthropic-ai/claude-code` (needs Node.js), then `claude auth login`
+- **Codex (`codex`):** `npm install -g @openai/codex` (needs Node.js), then `codex login`
+- **Antigravity (`agy`):** download from the [official Antigravity CLI page](https://antigravity.google/product/antigravity-cli), then `agy login`
+
+## Install
+
+Each release provides six unsigned packages and a `SHA256SUMS.txt` checksum file.
+
+> **Experimental platforms:** Windows and macOS support is verified in CI and currently marked **experimental** until tested on real hardware. See [docs/hardware-test-checklist.md](docs/hardware-test-checklist.md) to help test.
+
+### Verify checksums
+
+Download `SHA256SUMS.txt` alongside your installer and verify it:
+
+```bash
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
+### Linux
+
+- `.deb` (Debian/Ubuntu/Mint)
+- `.AppImage` (portable Linux binary)
+
+### Windows *(experimental)*
+
+- `.msi` (Windows Installer)
+- `.exe` (NSIS installer)
+
+Because the packages are unsigned, Windows SmartScreen will show a warning. Click **More info → Run anyway** to install.
+
+### macOS *(experimental)*
+
+- `.dmg` for **Apple Silicon** (`aarch64-apple-darwin`)
+- `.dmg` for **Intel** (`x86_64-apple-darwin`)
+
+Because the `.app` is ad-hoc signed and not notarized:
+
+- **macOS 15 (Sequoia) and newer:** right-click → Open is no longer available. Open Edgemate once, click **Done**, then go to **System Settings → Privacy & Security → Open Anyway**.
+- **macOS 14 and older:** right-click the app in Applications and choose **Open**.
+- **Or remove only the quarantine attribute:**
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/Edgemate.app
+  ```
+
+## Shortcuts
+
+All shortcuts can be changed in **Settings → Shortcuts**.
+
+| Action | Linux | Windows | macOS |
+|---|---|---|---|
+| Show / hide dock (global) | `Ctrl+Alt+A` | `Ctrl+Alt+A` | `Ctrl+Option+A` |
+| New chat (in dock) | `Ctrl+N` | `Ctrl+N` | `Cmd+N` |
+| Switch model (in dock) | `Ctrl+Shift+M` | `Ctrl+Shift+M` | `Cmd+Shift+M` |
+
+*Note for European Windows keyboards:* `Ctrl+Alt` acts as `AltGr` on some layouts; rebind the global shortcut in Settings if it conflicts.
+
+## Wayland and `--toggle`
+
+Running `edgemate --toggle` shows or hides the dock (and starts Edgemate and shows the dock immediately if it is not running yet).
+
+- **Linux Wayland:** bind `edgemate --toggle` to a desktop shortcut in your compositor settings (Wayland does not allow global hotkeys or edge reservation, so the dock floats over the right edge).
+- **macOS:** call the binary inside the app bundle directly (`open -a` does not forward arguments):
+  ```bash
+  /Applications/Edgemate.app/Contents/MacOS/edgemate --toggle
+  ```
+
+## Limits
+
+- **Primary monitor only:** the dock always opens on the primary monitor's right edge.
+- **Windows UIPI:** Windows User Interface Privilege Isolation prevents an unprivileged app from taking focus from an Administrator window.
+- **macOS window activation:** the current macOS dock uses a floating `Accessory` window that activates Edgemate when shown; this keeps `Cmd+C`/`Cmd+V` working reliably, but showing the dock may switch you out of a full-screen Space.
+- **Child-process cleanup fallbacks:** Linux uses `setpriv --pdeathsig KILL` (falling back to the guard process if `setpriv` is missing); Windows assigns Edgemate to a kill-on-close Job Object (falling back to per-child Job Objects and process-tree snapshots if assignment fails); macOS uses an internal `--guard` helper process (if the guard fails to start, normal Quit still stops every agent).
+
+## Privacy
+
+- **No proxy or backend server:** Edgemate invokes your locally installed CLIs directly.
+- **No token reading:** Edgemate never reads your API keys, OAuth tokens, or credential files.
+- **Local history:** conversation history and pasted/dropped images stay on your machine.
+- **Switching agents mid-chat:** when you switch a conversation to a different agent, Edgemate sends the earlier conversation turns — including **previous command lines verbatim and the last 2,000 characters of command output** — to the new agent's provider so it can continue the thread. Earlier chat text is sent only to the agent you switched to.
+
+## Agent permissions
+
+Edgemate runs all three agents with **fully automatic permissions** (reading/editing files and running shell commands without interactive approval prompts). Only use Edgemate in folders where you trust the agent to act automatically.
+
+## Build from source
+
+Prerequisites: **Rust stable ≥ 1.88**, **Node.js 22+**, and the Tauri v2 system prerequisites for your OS (on Debian/Ubuntu: `build-essential curl wget file libxdo-dev libssl-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils`).
+
+```bash
+npm ci
+npm run tauri build
+```
+
+Run checks and tests (excluding `live_cli`, which talks to real paid accounts):
+
+```bash
+npm run check
+npx vitest run
+cargo test --manifest-path src-tauri/Cargo.toml --lib
+```
+
+## License
+
+Edgemate is licensed under the [MIT License](LICENSE).
