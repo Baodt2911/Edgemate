@@ -1232,3 +1232,36 @@ describe("collapsing the dock to a rail", () => {
     expect(document.activeElement).toBe(box())
   })
 })
+
+describe("scrolling with the conversation", () => {
+  const chatBox = () => {
+    const el = document.querySelector<HTMLElement>(".chat")!
+    // jsdom has no layout: a long transcript whose reader sits far above the end.
+    Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => 1000 })
+    Object.defineProperty(el, "clientHeight", { configurable: true, get: () => 400 })
+    return el
+  }
+  it("sending a message always shows it, even when the reader had scrolled up", async () => {
+    await launch()
+    const el = chatBox()
+    el.scrollTop = 100
+    type("new question")
+    enter()
+    await settle()
+    expect(el.scrollTop).toBe(1000)
+  })
+  it("a reply that streams in does not pull a reader who scrolled up back down", async () => {
+    await launch()
+    const el = chatBox()
+    type("question")
+    enter()
+    fake.sends[0].resolve(1)
+    await settle()
+    const conv = fake.sendPrompt.mock.calls[0][0]
+    el.scrollTop = 100
+    handlers.agent({ type: "text_delta", conv_id: conv, text: "partial answer" })
+    await new Promise((r) => setTimeout(r, 50)) // events are applied once per animation frame
+    await settle()
+    expect(el.scrollTop).toBe(100)
+  })
+})

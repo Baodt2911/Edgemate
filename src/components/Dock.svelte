@@ -852,6 +852,8 @@
       return false;
     }
     chat = userMessage(chat, raw, atts.map((a) => a.url), { agent, model: choice?.model ?? null });
+    // Whoever sends wants to see the message and its answer, wherever they were reading.
+    tick().then(() => { if (chatEl) chatEl.scrollTop = chatEl.scrollHeight; });
     // This send's own message (a refusal undoes only it) and what it was written for.
     const mine = chat.messages.findLast((m) => m.role === "user");
     const ctx = { agent, folder, choice: convChoice };

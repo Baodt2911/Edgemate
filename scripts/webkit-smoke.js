@@ -172,10 +172,18 @@
     box.focus();
     for (let i = 0; i < 30; i++) {
       if (i < 8) {
+        const log = q(".chat");
+        // From the 7th message on the reader is far up the transcript when sending.
+        if (i >= 6) {
+          if (log.scrollHeight < log.clientHeight + 200) throw Error("the transcript is too short to test sending from far up");
+          log.scrollTop = 0;
+        }
         box.value = "Kiểm tra " + i;
         box.dispatchEvent(new Event("input", { bubbles: true }));
         box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
         await until("mock reply " + i, () => all(".ai")[i]?.textContent.includes("Xin chào") && !q(".chipbtn").disabled);
+        await new Promise(resolve => setTimeout(resolve, 150));
+        if (log.scrollHeight - log.scrollTop - log.clientHeight > 4) throw Error("the new message and its reply are not in view after sending (" + i + ")");
       }
       const ring = q(".rings .ring");
       click(ring);
