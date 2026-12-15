@@ -5,6 +5,6 @@
 | HISTORY-1 | Conversations MUST be stored in SQLite (`history.sqlite`), written by Rust; the webview MUST NOT write to it directly. | Pass | `cargo test --lib history::`, `recorder::` |
 | HISTORY-2 | The list MUST group by day, filter by agent with chips that never wrap at 320 px, and show a recent-chats row. | Pass | `src/lib/conversations.test.ts`, `EDGE_CASE=list npm run test:focus`, `EDGE_WIDTH=320 npm run test:webkit` |
 | HISTORY-3 | Reopening a chat MUST show all messages and allow a follow-up; a follow-up with a different agent MUST carry the earlier context (handoff) of at most 16k tokens / 64 KB, with command output cut to 2,000 characters. | Pass | `cargo test --lib handoff::` |
-| HISTORY-4 | `/resume` MUST let the user pick and continue an earlier session of the selected agent. | Pass | `src/lib/autocomplete.test.ts` |
+| HISTORY-4 | `/resume` MUST let the user pick and continue an earlier session of the selected agent. | Not run | `src/lib/autocomplete.test.ts` only checks that `/resume` is listed; selecting and continuing a session is not tested |
 | HISTORY-5 | Deleting a chat MUST remove it from SQLite and it MUST NOT come back after renderer recovery. | Pass | `cargo test --lib history::`, `recovery::` |
 | HISTORY-6 | A long list MUST load more on scroll (`hasMore`) without freezing the UI. | Pass | `src/components/History.test.ts` |

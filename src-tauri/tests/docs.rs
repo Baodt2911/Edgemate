@@ -120,30 +120,52 @@ fn product_spec_is_tracked_and_follows_its_format() {
         assert!(index.contains(part), "docs/spec/README.md must define {part}");
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let runner = repo_file("docs/testing/linux-test-runner.md");
     let mut ids = std::collections::HashSet::new();
-    let mut files = 0;
+    let mut seen = Vec::new();
     for entry in std::fs::read_dir(root.join("docs/spec")).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        if name == "README.md" || !name.ends_with(".md") {
+        if name == "README.md" {
             continue;
         }
-        files += 1;
+        assert!(name.ends_with(".md"), "unexpected file in docs/spec: {name}");
+        let stem = name.trim_end_matches(".md").to_string();
+        assert!(index.contains(&format!("`{name}`")), "docs/spec/README.md must list {name}");
+        let area = stem.to_uppercase();
         let text = std::fs::read_to_string(&path).unwrap();
-        let area = name.trim_end_matches(".md").to_uppercase();
         let mut count = 0;
-        for line in text.lines().filter(|l| l.starts_with("| ") && !l.starts_with("| ID") && !l.starts_with("|--")) {
-            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-            let id = cells[1];
-            assert!(id.starts_with(&format!("{area}-")), "{name}: id {id} must start with {area}-");
-            assert!(id[area.len() + 1..].chars().all(|c| c.is_ascii_digit()), "{name}: bad id {id}");
+        for line in text.lines().filter(|l| l.trim_start().starts_with('|')) {
+            let cells: Vec<&str> = line.trim().trim_matches('|').split('|').map(str::trim).collect();
+            if cells[0] == "ID" || cells[0].chars().all(|c| c == '-') {
+                continue;
+            }
+            assert_eq!(cells.len(), 4, "{name}: row must be ID | Requirement | Status | Verification: {line}");
+            let id = cells[0];
+            let n = id.strip_prefix(&format!("{area}-")).unwrap_or_else(|| panic!("{name}: id {id} must start with {area}-"));
+            assert!(!n.is_empty() && n.chars().all(|c| c.is_ascii_digit()), "{name}: bad id {id}");
             assert!(ids.insert(id.to_string()), "duplicate requirement id {id}");
-            assert!(cells.len() >= 6, "{name}: {id} needs ID | requirement | status | verification");
-            assert!(["Pass", "Not run", "Not built"].contains(&cells[3]), "{name}: {id} has unknown status {}", cells[3]);
-            assert!(!cells[4].is_empty(), "{name}: {id} has no verification");
+            assert!(cells[1].len() > 20, "{name}: {id} has no requirement text");
+            assert!(cells[1].contains("MUST") || cells[1].contains("SHOULD") || cells[1].starts_with("Out of scope"), "{name}: {id} must use MUST, MUST NOT or SHOULD");
+            assert!(["Pass", "Not run", "Not built"].contains(&cells[2]), "{name}: {id} has unknown status {}", cells[2]);
+            assert!(!cells[3].is_empty(), "{name}: {id} has no verification");
+            // Every file named in the verification must exist, and every EDGE_CASE must be documented.
+            for code in cells[3].split('`').skip(1).step_by(2) {
+                for word in code.split_whitespace() {
+                    if word.starts_with("src/") || word.starts_with("scripts/") || word.starts_with("docs/") {
+                        assert!(root.join(word.trim_end_matches(&['.', ','][..])).exists(), "{name}: {id} cites a missing file {word}");
+                    }
+                    if let Some(case) = word.strip_prefix("EDGE_CASE=") {
+                        assert!(runner.contains(&format!("`{case}`")), "{name}: {id} cites an undocumented EDGE_CASE {case}");
+                    }
+                }
+            }
             count += 1;
         }
         assert!(count > 0, "{name} has no requirements");
+        seen.push(stem);
     }
-    assert!(files >= 5, "expected one spec file per area");
+    for area in ["product", "dock", "chat", "agents", "history", "settings", "reliability"] {
+        assert!(seen.iter().any(|s| s == area), "missing spec area {area}");
+    }
 }

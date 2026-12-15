@@ -10,7 +10,7 @@
 | DOCK-6 | Showing the dock (hotkey, tray, `--toggle`) MUST always open it fully, even if it was collapsed; hiding MUST clear the collapsed state. | Pass | `cargo test --lib dock::`, `src/components/Dock.history.test.ts`, `npm run test:rail` |
 | DOCK-7 | On show, the window MUST have its final size before it is mapped; the user MUST NOT see a small frame that then grows. | Pass | `npm run test:rail` (window-width watcher during show) |
 | DOCK-8 | On Linux the minimum-size hint MUST stay constant at the rail width (window managers read it asynchronously). | Pass | `npm run test:rail` under metacity |
-| DOCK-9 | The global hotkey (default `Ctrl+Alt+A`) and `edgemate --toggle` MUST show/hide the dock; hiding MUST NOT stop a running turn. | Pass | `npm run test:webkit` (hide/show) |
+| DOCK-9 | The global hotkey (default `Ctrl+Alt+A`) and `edgemate --toggle` MUST show/hide the dock; hiding MUST NOT stop a running turn. | Not run | Real hotkey and `--toggle`: `docs/testing/hardware-checklist.md`; `npm run test:webkit` only exercises mocked hide/show |
 | DOCK-10 | The glass background MUST follow what is behind the dock and refresh when the width changes; without glass it MUST fall back to a solid background. | Pass | `src/lib/glass.test.ts` |
 | DOCK-11 | Windows: the dock MUST be an AppBar reserving the right edge, and `show()` MUST set size before showing. | Not run | `docs/testing/hardware-checklist.md` |
 | DOCK-12 | macOS: the dock MUST be a floating panel against the right edge that does not cover the Dock or menu bar. | Not run | `docs/testing/hardware-checklist.md` |

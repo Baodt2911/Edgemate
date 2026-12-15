@@ -34,6 +34,6 @@ Each file is Markdown tables, one requirement per row:
   - `Pass`: covered by an automated check, or really run by hand on Linux X11, and green.
   - `Not run`: the code exists but has never run on real hardware (Windows, macOS) or cannot be checked automatically yet.
   - `Not built`: required, but the code does not exist yet.
-- **Verification** names how to check it: a test command (`npm run test:rail`, `cargo test ... dock::`), a Vitest file, an `EDGE_CASE=...` case, or an entry in `docs/testing/hardware-checklist.md`. Never empty.
+- **Verification** names how to check it: a test command (`npm run test:rail`, `cargo test ... dock::`), a Vitest file, an `EDGE_CASE=...` case, or an entry in `docs/testing/hardware-checklist.md`. Never empty. `cargo` commands run from `src-tauri/` (or add `--manifest-path src-tauri/Cargo.toml`).
 
-`src-tauri/tests/docs.rs` checks this format: IDs match their area and are unique, the status is valid, verification is present.
+`src-tauri/tests/docs.rs` checks this format: every area above has a file, every row has exactly four non-empty fields, IDs match their area and are unique, the requirement uses MUST / MUST NOT / SHOULD, the status is valid, and every file or `EDGE_CASE` named in Verification exists. It does not check that the claim is true; that is review work.

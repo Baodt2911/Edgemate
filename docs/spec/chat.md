@@ -3,7 +3,8 @@
 | ID | Requirement | Status | Verification |
 |---|---|---|---|
 | CHAT-1 | Sending MUST scroll to the end; if the send is refused, the previous reading position MUST be restored. | Pass | `src/components/Dock.history.test.ts`, `npm run test:webkit` |
-| CHAT-2 | The Stop button (a large centred square) MUST stop the turn within 5 seconds; a half-typed draft MUST NOT be lost. | Pass | `EDGE_CASE=stream npm run test:focus` |
+| CHAT-2 | While a turn runs, the Send button MUST become a large centred Stop square. | Pass | `EDGE_CASE=stream npm run test:focus` |
+| CHAT-13 | Stop MUST stop the turn within 5 seconds and a half-typed draft MUST NOT be lost. | Not run | No automated deadline or draft check yet; `EDGE_CASE=stream` only releases a fake reply |
 | CHAT-3 | A message MUST accept at most 10 images of at most 5 MB each; over the limit MUST give a clear error, never silently drop an image. | Pass | `src/lib/attachments.test.ts` |
 | CHAT-4 | Typing `/`, `$` or `@` MUST suggest the selected agent's commands, skills and files (including `/resume`). | Pass | `src/lib/autocomplete.test.ts` |
 | CHAT-5 | Every answer MUST carry a label with the agent icon and a dim model name. | Pass | `src/components/Message.test.ts` |
