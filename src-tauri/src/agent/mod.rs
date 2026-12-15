@@ -7,6 +7,7 @@ pub mod codex;
 pub mod guard;
 pub mod jsonl;
 pub mod launch;
+pub mod login_path;
 pub mod manager;
 pub mod probe;
 pub mod process;

@@ -171,7 +171,14 @@ pub fn find_program(p: &str) -> Option<PathBuf> {
     if path.components().count() > 1 {
         return is_executable(&path).then_some(path);
     }
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "macos")]
+    if let Some(cached) = super::login_path::cached() {
+        dirs.extend(std::env::split_paths(&cached));
+    }
+    if let Some(v) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&v));
+    }
     let os = Os::current();
     dirs.extend(extra_dirs(os, &|k| std::env::var(k).ok(), dirs::home_dir(), p, &list_dir_names));
     find_in(&dirs, &program_names(os, p))

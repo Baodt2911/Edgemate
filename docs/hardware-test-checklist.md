@@ -19,3 +19,5 @@ Items for a tester with real hardware. Each phase 5 task appends `- [ ]` items b
 
 - [ ] In the dock, `Cmd+N` starts a new chat and `Cmd+Shift+M` opens the model picker; `Ctrl+A`/`E` move the cursor in the input.
 - [ ] `kill -9` Edgemate during an answer: no `claude`/`codex`/`agy`/`node` process remains (guard). `Cmd+Q` and logout still stop agents and save history.
+- [ ] Launched from Finder (not a terminal), the dock finds `claude`, `codex` and `agy`, including `node` from `nvm`/`fnm`/`volta`; the first catalog probe does not report "not installed".
+- [ ] Sign-in opens Terminal through the `.command` file with no Automation permission prompt; the file is gone afterwards.

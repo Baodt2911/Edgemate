@@ -1,10 +1,65 @@
 //! Open a system terminal that runs a CLI's sign-in command (the fallback when the CLI cannot
 //! sign in without a terminal). Argument lists only: nothing goes through a shell.
 use crate::platform::Os;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+static LOGIN_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+static COMMAND_FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Configure where temporary macOS `.command` login launchers are written (`<app_data_dir>/login`).
+pub fn set_login_dir(dir: PathBuf) {
+    if let Ok(mut g) = LOGIN_DIR.lock() {
+        *g = Some(dir);
+    }
+}
+
+/// Remove any temporary `.command` files written for macOS Terminal login.
+pub fn cleanup_command_files() {
+    if let Ok(mut files) = COMMAND_FILES.lock() {
+        for p in files.drain(..) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// POSIX single-quote escaping: `'…'` with inner `'` escaped as `'\''`.
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Content of a macOS `.command` launcher file running `exec '<bin>' '<args>...'`.
+pub fn command_file_text(bin: &Path, args: &[String]) -> String {
+    let mut line = format!("exec {}", sh_quote(&bin.display().to_string()));
+    for a in args {
+        line.push(' ');
+        line.push_str(&sh_quote(a));
+    }
+    format!("#!/bin/bash\n{line}\n")
+}
+
+/// Create a random `edgemate-login-<uuid>.command` file with mode `0o700` inside `dir`.
+#[cfg(unix)]
+pub fn write_command_file(dir: &Path, bin: &Path, args: &[String]) -> io::Result<PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("edgemate-login-{}.command", uuid::Uuid::new_v4()));
+    let text = command_file_text(bin, args);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&path)?;
+    f.write_all(text.as_bytes())?;
+    Ok(path)
+}
 
 /// The terminals to try for `os`, in order: program and arguments that run `bin args…` in a new window.
-pub fn candidates_for(os: Os, bin: &Path, args: &[String], have: &dyn Fn(&str) -> bool) -> Vec<(String, Vec<String>)> {
+pub fn candidates_for(
+    os: Os,
+    bin: &Path,
+    args: &[String],
+    have: &dyn Fn(&str) -> bool,
+    command_file: Option<&Path>,
+) -> Vec<(String, Vec<String>)> {
     let bin = bin.display().to_string();
     let tail = |lead: &[&str]| -> Vec<String> {
         let mut v: Vec<String> = lead.iter().map(|s| s.to_string()).collect();
@@ -27,19 +82,49 @@ pub fn candidates_for(os: Os, bin: &Path, args: &[String], have: &dyn Fn(&str) -
             out.push(("cmd".into(), tail(&["/c", "start", "", "cmd", "/k"])));
             out
         }
-        Os::MacOs => vec![],
+        Os::MacOs => match command_file {
+            Some(f) => vec![("open".into(), vec!["-a".into(), "Terminal".into(), f.display().to_string()])],
+            None => vec![],
+        },
     }
 }
 
 /// The terminals to try, in order, for the current operating system.
 pub fn candidates(bin: &Path, args: &[String]) -> Vec<(String, Vec<String>)> {
-    candidates_for(Os::current(), bin, args, &|p| crate::agent::launch::find_program(p).is_some())
+    candidates_for(Os::current(), bin, args, &|p| crate::agent::launch::find_program(p).is_some(), None)
 }
 
 /// Start the first terminal that exists, running `bin args…`. False when none could be started.
 /// The terminal is not waited for: the caller reads the sign-in state instead.
 pub fn launch(bin: &Path, args: &[String]) -> bool {
-    for (program, argv) in candidates(bin, args) {
+    #[cfg(target_os = "macos")]
+    let command_file: Option<PathBuf> = {
+        let dir = LOGIN_DIR
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_else(|| std::env::temp_dir().join("edgemate-login"));
+        match write_command_file(&dir, bin, args) {
+            Ok(p) => {
+                if let Ok(mut files) = COMMAND_FILES.lock() {
+                    files.push(p.clone());
+                }
+                Some(p)
+            }
+            Err(_) => None,
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let command_file: Option<PathBuf> = None;
+
+    let list = candidates_for(
+        Os::current(),
+        bin,
+        args,
+        &|p| crate::agent::launch::find_program(p).is_some(),
+        command_file.as_deref(),
+    );
+    for (program, argv) in list {
         let Some(path) = crate::agent::launch::find_program(&program) else { continue };
         let mut cmd = std::process::Command::new(path);
         cmd.args(argv).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
@@ -55,6 +140,9 @@ pub fn launch(bin: &Path, args: &[String]) -> bool {
             });
             return true;
         }
+    }
+    if let Some(p) = command_file {
+        let _ = std::fs::remove_file(p);
     }
     false
 }
@@ -95,7 +183,7 @@ mod tests {
     fn windows_prefers_wt_then_cmd() {
         use crate::platform::Os;
         let args = vec!["auth".to_string(), "login".to_string()];
-        let c = candidates_for(Os::Windows, Path::new("C:\\bin\\claude.cmd"), &args, &|p| p == "wt");
+        let c = candidates_for(Os::Windows, Path::new("C:\\bin\\claude.cmd"), &args, &|p| p == "wt", None);
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].0, "wt");
         assert_eq!(c[0].1, vec!["C:\\bin\\claude.cmd", "auth", "login"]);
@@ -107,7 +195,7 @@ mod tests {
     fn windows_without_wt_uses_cmd_start() {
         use crate::platform::Os;
         let args = vec!["login".to_string()];
-        let c = candidates_for(Os::Windows, Path::new("C:\\bin\\codex.cmd"), &args, &|_| false);
+        let c = candidates_for(Os::Windows, Path::new("C:\\bin\\codex.cmd"), &args, &|_| false, None);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].0, "cmd");
         assert_eq!(c[0].1, vec!["/c", "start", "", "cmd", "/k", "C:\\bin\\codex.cmd", "login"]);
@@ -118,7 +206,7 @@ mod tests {
         use crate::platform::Os;
         let bin = Path::new("C:\\Program Files\\x\\claude.cmd");
         let args = vec!["auth".to_string(), "login".to_string()];
-        for (_, argv) in candidates_for(Os::Windows, bin, &args, &|_| true) {
+        for (_, argv) in candidates_for(Os::Windows, bin, &args, &|_| true, None) {
             assert_eq!(argv.iter().filter(|a| a.as_str() == "C:\\Program Files\\x\\claude.cmd").count(), 1, "{argv:?}");
         }
     }
@@ -126,7 +214,50 @@ mod tests {
     #[test]
     fn windows_has_no_posix_shell_in_the_list() {
         use crate::platform::Os;
-        let c = candidates_for(Os::Windows, Path::new("C:\\bin\\agy.exe"), &["login".into()], &|_| true);
+        let c = candidates_for(Os::Windows, Path::new("C:\\bin\\agy.exe"), &["login".into()], &|_| true, None);
         assert!(c.iter().all(|(p, _)| p != "sh" && p != "bash" && p != "zsh"));
+    }
+
+    #[test]
+    fn sh_quote_escapes_single_quotes() {
+        assert_eq!(sh_quote("a'b"), "'a'\\''b'");
+        assert_eq!(sh_quote("/opt/my tools/agy"), "'/opt/my tools/agy'");
+    }
+
+    #[test]
+    fn command_file_runs_exactly_one_exec_line() {
+        let text = command_file_text(Path::new("/usr/local/bin/claude"), &["auth".into(), "login".into()]);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text:?}");
+        assert_eq!(lines[0], "#!/bin/bash");
+        assert_eq!(lines[1], "exec '/usr/local/bin/claude' 'auth' 'login'");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_file_has_mode_0700_and_a_random_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let f1 = write_command_file(d.path(), Path::new("/usr/bin/agy"), &["login".into()]).unwrap();
+        let f2 = write_command_file(d.path(), Path::new("/usr/bin/agy"), &["login".into()]).unwrap();
+        assert_ne!(f1, f2);
+        assert!(f1.to_string_lossy().ends_with(".command"));
+        let mode = std::fs::metadata(&f1).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    fn macos_candidate_is_open_a_terminal() {
+        use crate::platform::Os;
+        let file = Path::new("/tmp/edgemate-login-123.command");
+        let c = candidates_for(Os::MacOs, Path::new("/usr/bin/agy"), &["login".into()], &|_| true, Some(file));
+        assert_eq!(c, vec![("open".into(), vec!["-a".into(), "Terminal".into(), "/tmp/edgemate-login-123.command".into()])]);
+    }
+
+    #[test]
+    fn macos_without_a_file_has_no_candidate() {
+        use crate::platform::Os;
+        let c = candidates_for(Os::MacOs, Path::new("/usr/bin/agy"), &["login".into()], &|_| true, None);
+        assert!(c.is_empty());
     }
 }

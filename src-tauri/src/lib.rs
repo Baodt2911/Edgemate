@@ -104,6 +104,10 @@ pub fn run() {
             // The history: a store that cannot open is replaced in memory (degraded: nothing on disk
             // is cleaned up then).
             let data_dir = app.path().app_data_dir().ok().filter(|d| std::fs::create_dir_all(d).is_ok());
+            if let Some(d) = &data_dir {
+                terminal::set_login_dir(d.join("login"));
+            }
+            agent::login_path::start();
             let opened = data_dir.as_ref().and_then(|d| history::History::open(&d.join("history.sqlite")).ok());
             let degraded = opened.is_none();
             let history = std::sync::Arc::new(match opened {

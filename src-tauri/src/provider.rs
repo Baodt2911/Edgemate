@@ -786,6 +786,13 @@ impl ProviderManager {
         if !(auth.terminal)(&bin, &spec.args) {
             return LoginState::ManualRequired;
         }
+        struct CleanupGuard;
+        impl Drop for CleanupGuard {
+            fn drop(&mut self) {
+                crate::terminal::cleanup_command_files();
+            }
+        }
+        let _cleanup = CleanupGuard;
         let deadline = tokio::time::Instant::now() + auth.limit;
         loop {
             tokio::select! {

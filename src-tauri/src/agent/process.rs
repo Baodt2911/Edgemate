@@ -199,6 +199,12 @@ pub fn init() {
 /// Start `spec`. The child dies with its handle (`kill_on_drop`).
 pub fn spawn(spec: SpawnSpec) -> io::Result<GuardedChild> {
     let mut cmd = Command::new(&spec.program);
+    #[cfg(target_os = "macos")]
+    if !spec.envs.iter().any(|(k, _)| k == "PATH") {
+        if let Some(path) = super::login_path::cached() {
+            cmd.env("PATH", path);
+        }
+    }
     cmd.args(&spec.args).envs(spec.envs.iter().map(|(k, v)| (k, v))).stdin(spec.stdin).stdout(spec.stdout).stderr(spec.stderr).kill_on_drop(true);
     if let Some(d) = &spec.cwd {
         cmd.current_dir(d);

@@ -342,10 +342,14 @@ fn refresh(app: &AppHandle, agent: AgentKind, cwd: PathBuf) {
 }
 
 pub fn refresh_all_catalogs(app: &AppHandle) {
-    let cwd = allowed_dir(app, None);
-    for a in [AgentKind::Agy, AgentKind::Codex, AgentKind::Claude] {
-        refresh(app, a, cwd.clone());
-    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = crate::agent::login_path::wait(std::time::Duration::from_secs(3)).await;
+        let cwd = allowed_dir(&app, None);
+        for a in [AgentKind::Agy, AgentKind::Codex, AgentKind::Claude] {
+            refresh(&app, a, cwd.clone());
+        }
+    });
 }
 
 /// The cached catalog (Loading at first); a stale one, one for another folder, or a failed one
@@ -1230,6 +1234,7 @@ pub fn quit(app: &AppHandle, force: bool) {
         providers.shutdown().await;
         probes.shutdown().await;
         catalogs.shutdown().await;
+        crate::terminal::cleanup_command_files();
         crate::agent::process::guard_quit();
         // Release the dock reservation synchronously on the main thread before exiting.
         let (tx, rx) = tokio::sync::oneshot::channel();
