@@ -5,6 +5,7 @@ import catalogs from "./fixtures/catalogs.json";
 
 // The dock with a saved history, against a fake Rust side.
 const handlers: Record<string, (p: unknown) => void> = {};
+const listeners: Record<string, ((p: unknown) => void)[]> = {};
 let config: Record<string, unknown>;
 function deferred<T>() {
   let resolve!: (v: T) => void, reject!: (e: unknown) => void;
@@ -53,7 +54,12 @@ function stored(id: string, running: boolean, answer: string) {
   ] };
 }
 vi.mock("$lib/api", async () => {
-  const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
+  // Several parts may listen to one event (the dock and its resize handle): each hears it.
+  const listen = (name: string) => (f: (p: unknown) => void) => {
+    (listeners[name] ??= []).push(f);
+    handlers[name] = (p) => listeners[name].forEach((fn) => fn(p));
+    return Promise.resolve(() => {});
+  };
   return {
     recoveryReady: async () => {},
     setDockCollapsed: (on: boolean) => fake.collapse(on),
@@ -154,6 +160,7 @@ afterEach(() => { if (dock) unmount(dock); dock = null; document.body.innerHTML 
 beforeEach(() => {
   fake.lease = {epoch:1,snapshot:null}; fake.leaseGate = null; fake.saveRecovery.mockClear(); fake.collapse.mockClear(); fake.startCollapsed = false;
   for (const k of Object.keys(handlers)) delete handlers[k];
+  for (const k of Object.keys(listeners)) delete listeners[k];
   fake.list = [OLD];
   fake.sends = [];
   fake.switchFail = false;
@@ -1341,7 +1348,11 @@ describe("showing the dock opens it fully", () => {
     await settle();
     fake.collapse.mockClear();
     handlers.hidden(undefined);
-    handlers.shown(undefined); // Rust already gave the window its full width
+    await settle();
+    // Already whole while hidden, so the next show has nothing small to start from.
+    expect(document.querySelector(".dock.collapsed")).toBeNull();
+    expect(document.querySelector(".rail")).toBeNull();
+    handlers.shown(undefined); // Rust gave the window its full width
     await settle();
     expect(document.querySelector(".dock.collapsed")).toBeNull();
     expect(document.querySelector(".rail")).toBeNull();

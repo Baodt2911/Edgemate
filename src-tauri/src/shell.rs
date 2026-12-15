@@ -158,6 +158,7 @@ pub fn hide(app: &AppHandle) {
 fn hide_now(app: &AppHandle) {
     let Some(win) = app.get_webview_window(DOCK) else { return };
     crate::dock::platform().hide(app, &win);
+    crate::dock::forget_collapsed(&crate::dock::COLLAPSED);
     // The page parks its content off to the side so the next show can slide it in.
     let _ = app.emit("dock-hidden", ());
 }

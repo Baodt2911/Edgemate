@@ -164,6 +164,8 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     await press("collapse for show", q(".collapse-toggle"), () => innerWidth === 52 && q(".rail.ready"));
     emit("dock-hidden");
     await until("hidden while collapsed", () => q(".dock.away"));
+    // Already whole while nobody sees it: the next show must not start from the rail.
+    await until("whole while hidden", () => !q(".rail") && !q(".dock.collapsed"));
     document.title = "RESIZE " + base; // what show_now does natively
     await until("full width", () => innerWidth === base);
     emit("dock-shown");

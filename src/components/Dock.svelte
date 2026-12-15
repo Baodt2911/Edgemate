@@ -406,7 +406,7 @@
     // Kept until dismissed: the dock may first be opened from the tray long after startup.
     api.hotkeyError().then((m) => { if (m) hotkeyWarn = m; }).catch(() => {});
     un.push(api.onDockShown(() => onShown(true)));
-    un.push(api.onDockHidden(() => { checkpoint(); void writer?.flush(); closeLightbox(true); away = true; hideTick++; recording = false; }));
+    un.push(api.onDockHidden(() => { checkpoint(); void writer?.flush(); closeLightbox(true); away = true; hideTick++; recording = false; collapsed = false; railShown = false; railReady = false; }));
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(arrive));
     un.push(api.onCatalogUpdated(keepCatalog));

@@ -82,6 +82,12 @@ pub fn width_for(collapsed: bool, saved: u32) -> u32 {
     if collapsed { RAIL_WIDTH } else { saved }
 }
 
+/// A hidden dock is not collapsed any more: the page opens up while nobody sees it, so the next
+/// show starts from the whole dock instead of the rail.
+pub fn forget_collapsed(collapsed: &AtomicBool) {
+    collapsed.store(false, Ordering::SeqCst);
+}
+
 /// The width a dock gets when it is shown: always the full saved one. Showing (hotkey, tray,
 /// `--toggle`) clears the collapsed state, since whoever asks for the dock wants all of it.
 pub fn width_on_show(collapsed: &AtomicBool, saved: u32) -> u32 {
@@ -278,6 +284,14 @@ mod tests {
         assert_eq!(width_on_show(&flag, 387), 387);
         assert!(!flag.load(Ordering::SeqCst)); // and it is not collapsed any more
         assert_eq!(width_on_show(&flag, 420), 420);
+    }
+
+    #[test]
+    fn hiding_the_dock_forgets_that_it_was_collapsed() {
+        use std::sync::atomic::AtomicBool;
+        let flag = AtomicBool::new(true);
+        forget_collapsed(&flag);
+        assert!(!flag.load(Ordering::SeqCst));
     }
 
     #[test]
