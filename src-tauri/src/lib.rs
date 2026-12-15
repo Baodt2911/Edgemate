@@ -2,6 +2,7 @@ pub mod agent;
 pub mod attachments;
 pub mod autostart;
 pub mod commands;
+mod recovery;
 pub mod config;
 pub mod context;
 pub mod files;
@@ -97,6 +98,7 @@ pub fn run() {
             }
             #[cfg(target_os = "linux")]
             glass::watch_wallpaper(app.handle());
+            app.manage(recovery::Shared::default());
             app.manage(shell::HotkeyStatus::default());
             shell::setup_tray(app.handle(), &cfg)?;
             let _ = shell::register_hotkey(app.handle(), &cfg.hotkey_toggle);
@@ -228,7 +230,7 @@ pub fn run() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![get_config, default_hotkeys, set_config, set_last_agent, set_agent_choice, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, glass::glass_mode, commands::send_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quota_state, commands::quota_states, commands::refresh_quota, commands::provider_status, commands::refresh_provider, commands::login, commands::cancel_login, commands::logout, commands::set_hotkey, commands::set_autostart, commands::choose_default_folder, commands::quit_app, commands::install_hint, dock::dock_bounds, dock::set_dock_width])
+        .invoke_handler(tauri::generate_handler![recovery::begin_recovery, recovery::save_recovery, get_config, default_hotkeys, set_config, set_last_agent, set_agent_choice, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, glass::glass_mode, commands::send_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quota_state, commands::quota_states, commands::refresh_quota, commands::provider_status, commands::refresh_provider, commands::login, commands::cancel_login, commands::logout, commands::set_hotkey, commands::set_autostart, commands::choose_default_folder, commands::quit_app, commands::install_hint, dock::dock_bounds, dock::set_dock_width])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, ev| {

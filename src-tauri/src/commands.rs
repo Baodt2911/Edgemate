@@ -897,6 +897,7 @@ pub async fn delete_conversation(app: AppHandle, id: String) -> Result<(), Strin
     // Forgotten and announced while the chat is still blocked (a send reusing the id comes after).
     let r = delete_now(&mgr, &history, &files, &dir, &id, |id| {
         recorder.forget(id);
+        if let Ok(mut r) = app.state::<crate::recovery::Shared>().lock() { r.forget(id); }
         let _ = app.emit("conversation-deleted", id.to_string());
     })
     .await;
@@ -915,6 +916,7 @@ pub async fn delete_all_conversations(app: AppHandle) -> Result<(), String> {
     let recorder = app.state::<Hist>().recorder.clone();
     let (_, failed, partial) = delete_many(&mgr, &history, &files, &dir, &ids, |id| {
         recorder.forget(id);
+        if let Ok(mut r) = app.state::<crate::recovery::Shared>().lock() { r.forget(id); }
         let _ = app.emit("conversation-deleted", id.to_string());
     })
     .await;

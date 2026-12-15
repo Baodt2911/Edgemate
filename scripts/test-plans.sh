@@ -50,7 +50,7 @@ step() {
 
 cargo_args=(--locked --manifest-path src-tauri/Cargo.toml)
 if [[ $mode != ui ]]; then
-  modules=(config:: shell:: dock:: terminal:: commands:: agent::catalog:: agent::probe:: agent::manager:: agent::claude::)
+  modules=(recovery:: config:: shell:: dock:: terminal:: commands:: agent::catalog:: agent::probe:: agent::manager:: agent::claude::)
   suites=(acp_fake catalog_fake claude_fake codex_fake provider_fake)
   if [[ $mode != 5 ]]; then
     modules+=(context:: quota:: provider:: history:: recorder:: agent::telemetry:: agent::tests agent::codex:: agent::acp::)
