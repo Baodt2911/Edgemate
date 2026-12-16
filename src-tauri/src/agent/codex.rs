@@ -126,6 +126,40 @@ fn tool_of(item: &Value) -> Option<(ToolKind, String)> {
     }
 }
 
+/// What a card shows for an approval request: the kind, a title like a tool row's, and whether
+/// the CLI can allow it for the whole session.
+fn approval_card(method: &str, p: &Value) -> (ToolKind, String, bool) {
+    let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let command = || match p.get("command") {
+        Some(Value::String(c)) => c.clone(),
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
+        _ => String::new(),
+    };
+    match method {
+        "item/commandExecution/requestApproval" | "execCommandApproval" => (ToolKind::Command, command(), true),
+        // The folder it may write to, else its reason (the paths come with the item itself).
+        "item/fileChange/requestApproval" | "applyPatchApproval" => {
+            let t = [s("grantRoot"), s("reason")].into_iter().find(|t| !t.is_empty()).unwrap_or_default();
+            (ToolKind::FileEdit, t, true)
+        }
+        // Network or file-system access beyond the sandbox, for this turn.
+        _ => {
+            let what: Vec<&str> = ["network", "fileSystem"].into_iter().filter(|k| p.pointer(&format!("/permissions/{k}")).is_some_and(|v| !v.is_null())).collect();
+            (ToolKind::Other, format!("{}: {}", "permissions", what.join(", ")), false)
+        }
+    }
+}
+
+/// The reply to an approval request once the user (or Stop) answered.
+fn user_reply(method: &str, p: &Value, a: super::approval::ApprovalAnswer) -> Value {
+    use super::approval::ApprovalAnswer::*;
+    match method {
+        "item/permissions/requestApproval" => approval_reply(method, p, !matches!(a, Once | Always)).unwrap_or(Value::Null),
+        "execCommandApproval" | "applyPatchApproval" => json!({ "decision": match a { Once => "approved", Always => "approved_for_session", Deny => "denied", Stop => "abort" } }),
+        _ => json!({ "decision": match a { Once => "accept", Always => "acceptForSession", Deny => "decline", Stop => "cancel" } }),
+    }
+}
+
 /// Answer for an approval request: allow while the turn runs, refuse after Stop.
 fn approval_reply(method: &str, params: &Value, stopping: bool) -> Option<Value> {
     match method {
@@ -291,29 +325,16 @@ impl Conn {
                 let tid = p.get("turnId").and_then(Value::as_str);
                 let thread = p.get("threadId").and_then(Value::as_str);
                 let stopping = !self.ours(thread, tid) || self.turn.as_ref().is_none_or(|t| t.flag.load(SeqCst));
-                // Not Full access: a command or a file change waits for the user; the reply goes
-                // once they answer (the read loop goes on meanwhile).
-                if !stopping && self.permission != crate::config::PermissionMode::Full && matches!(m.as_str(), "item/commandExecution/requestApproval" | "item/fileChange/requestApproval") {
-                    let (kind, title) = if m.starts_with("item/fileChange") {
-                        (ToolKind::FileEdit, p.get("reason").and_then(Value::as_str).unwrap_or("").to_string())
-                    } else {
-                        let cmd = match p.get("command") {
-                            Some(Value::String(c)) => c.clone(),
-                            Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
-                            _ => String::new(),
-                        };
-                        (ToolKind::Command, cmd)
-                    };
+                // Not Full access: every approval waits for the user; the reply goes once they
+                // answer (the read loop goes on meanwhile).
+                if !stopping && self.permission != crate::config::PermissionMode::Full && approval_reply(&m, &p, true).is_some() {
+                    let (kind, title, always) = approval_card(&m, &p);
                     let events = self.turn.as_ref().map(|t| t.events.clone());
-                    let (aid, rx) = super::approval::BROKER.ask(&self.conv_id, events.as_ref(), kind, title, true);
+                    let (aid, rx) = super::approval::BROKER.ask(&self.conv_id, events.as_ref(), kind, title, always, true);
                     let (child, conv) = (self.child.clone(), self.conv_id.clone());
                     tokio::spawn(async move {
-                        let decision = match super::approval::wait(&conv, &aid, rx, events).await {
-                            super::approval::ApprovalAnswer::Once => "accept",
-                            super::approval::ApprovalAnswer::Always => "acceptForSession",
-                            super::approval::ApprovalAnswer::Deny => "decline",
-                        };
-                        let _ = child.send(&json!({ "id": id, "result": { "decision": decision } })).await;
+                        let a = super::approval::wait(&conv, &aid, rx, events).await;
+                        let _ = child.send(&json!({ "id": id, "result": user_reply(&m, &p, a) })).await;
                     });
                     return;
                 }

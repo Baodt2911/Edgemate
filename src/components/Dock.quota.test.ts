@@ -71,6 +71,7 @@ vi.mock("$lib/api", async () => {
     cancelLogin: (...a: unknown[]) => { fake.cancelLogin(...a); return Promise.resolve(); },
     logout: () => Promise.resolve(),
     setPermission: () => Promise.resolve(config),
+    pendingApprovals: () => Promise.resolve([]),
     answerApproval: () => Promise.resolve(),
     openCliTerminal: () => Promise.resolve(),
     listConversations: () => Promise.resolve([]),

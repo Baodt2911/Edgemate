@@ -954,6 +954,9 @@ impl SessionManager {
         for b in backends {
             b.cancel(flag.clone()).await;
         }
+        // Again now the turn is flagged and every backend cancelled: a request that came in
+        // between the first sweep and the flag is answered too (ACP must answer it Cancelled).
+        super::approval::BROKER.deny_all(conv_id);
         true
     }
 

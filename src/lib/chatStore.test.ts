@@ -308,7 +308,7 @@ describe("permission requests", () => {
   it("a request shows until it is answered, and goes with the turn", () => {
     let s = userMessage(createChat("c1"), "q", [], { agent: "claude", model: null });
     s = applyEvent(s, ask);
-    expect(s.approvals).toEqual([{ id: "a1", kind: "command", title: "rm -rf build", always: false }]);
+    expect(s.approvals).toEqual([{ id: "a1", kind: "command", title: "rm -rf build", always: false, once: true }]);
     s = applyEvent(s, { type: "approval_done", conv_id: "c1", id: "a1" });
     expect(s.approvals ?? []).toEqual([]);
     s = applyEvent(s, ask);

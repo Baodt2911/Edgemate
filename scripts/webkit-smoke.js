@@ -85,6 +85,7 @@
         case "steer_prompt": return;
         case "open_cli_terminal": return;
         case "answer_approval": return;
+        case "pending_approvals": return [];
         case "set_permission": config.permissions = { ...config.permissions, [args.agent]: args.mode }; return config;
         case "send_prompt":
           window.__lastConv = args.convId;

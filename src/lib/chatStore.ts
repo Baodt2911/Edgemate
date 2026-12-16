@@ -15,11 +15,11 @@ export type AgentEvent =
   | { type: "turn_end"; conv_id: string; stop_reason: string }
   | { type: "error"; conv_id: string; code: ErrorCode; hint?: string | null }
   | { type: "notice"; conv_id: string; code: string }
-  | { type: "approval"; conv_id: string; id: string; kind: ToolKind; title: string; always: boolean }
+  | { type: "approval"; conv_id: string; id: string; kind: ToolKind; title: string; always: boolean; once?: boolean }
   | { type: "approval_done"; conv_id: string; id: string };
 
 /** A permission request waiting for the user (live only: never stored). */
-export type Approval = { id: string; kind: ToolKind; title: string; always: boolean };
+export type Approval = { id: string; kind: ToolKind; title: string; always: boolean; once?: boolean };
 
 export type TaskKind = "subagent" | "shell" | "other";
 export type TaskState = "running" | "done" | "failed" | "stopped";
@@ -215,7 +215,7 @@ export function applyEvent(s: ChatState, ev: AgentEvent, now = Date.now()): Chat
     case "error":
       return { ...s, running: false, approvals: [], messages: patchLast(s, (m) => ended(m, now, "error")), error: { code: ev.code, hint: ev.hint } };
     case "approval":
-      return { ...s, approvals: [...(s.approvals ?? []).filter((a) => a.id !== ev.id), { id: ev.id, kind: ev.kind, title: ev.title, always: ev.always }] };
+      return { ...s, approvals: [...(s.approvals ?? []).filter((a) => a.id !== ev.id), { id: ev.id, kind: ev.kind, title: ev.title, always: ev.always, once: ev.once ?? true }] };
     case "approval_done":
       return { ...s, approvals: (s.approvals ?? []).filter((a) => a.id !== ev.id) };
     case "notice": {

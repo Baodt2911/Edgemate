@@ -371,6 +371,14 @@
       markUnsaved(e.conv_id, e.code === "history_unsaved");
       return;
     }
+    // Permission requests of the chat on screen come and go live, also while it is followed or
+    // its final snapshot loads (their cards are never in the history).
+    if ((e.type === "approval" || e.type === "approval_done") && e.conv_id === chat.convId) {
+      if (e.type === "approval_done" && document.activeElement?.closest(".ap-card")) editor()?.focus({ preventScroll: true });
+      chat = applyEvent(chat, e);
+      if (e.type === "approval_done") { const b = new Set(approvalBusy); b.delete(e.id); approvalBusy = b; }
+      return;
+    }
     if (following === e.conv_id) {
       if (e.type === "turn_end" || e.type === "error") stopFollowing(true);
       return;
@@ -679,9 +687,16 @@
     followedTurn = c.running ? (c.turn ?? null) : null;
     view++;
     closeLightbox(true);
-    chat = { ...chatFromStored(c), running: c.running };
+    // Waiting permission cards are not in the history: they stay while the turn runs.
+    const approvals = c.running && chat.convId === c.id ? chat.approvals : [];
+    if (!approvals?.length && document.activeElement?.closest(".ap-card")) editor()?.focus({ preventScroll: true });
+    chat = { ...chatFromStored(c), running: c.running, approvals };
     loadImages(c.id);
     followEnd();
+  }
+  /** The chat's permission requests still waiting in Rust (a reopened, followed or reloaded chat). */
+  function loadApprovals(id: string) {
+    api.pendingApprovals(id).then((list) => { if (chat.convId === id && list.length) chat = { ...chat, approvals: list }; }).catch(() => {});
   }
   /** Read the first `limit` rows again (in pages Rust accepts); entries that arrived meanwhile win. */
   async function refreshList(limit = 50) {
@@ -770,7 +785,7 @@
     view++;
     closeLightbox(true);
     chat = { ...chatFromStored(c), running: c.running };
-    if (c.running) follow(id);
+    if (c.running) { follow(id); loadApprovals(id); }
     turns.reset();
     agent = c.choice.agent;
     convChoice = c.choice.model ? { model: c.choice.model, effort: c.choice.effort } : null;
@@ -1154,7 +1169,10 @@
   function answerApproval(id: string, a: "once" | "always" | "deny") {
     approvalBusy = new Set([...approvalBusy, id]);
     // A request no longer waiting (Stop came first) is not an error: its card goes with the event.
-    api.answerApproval(chat.convId, id, a).catch(() => {});
+    api.answerApproval(chat.convId, id, a).catch((e) => {
+      // Already answered (Stop came first): its card goes with the event. Anything else: try again.
+      if (!String(e).includes("not_found")) { const b = new Set(approvalBusy); b.delete(id); approvalBusy = b; }
+    });
   }
   /** Which of `/usage`, `/status`, `/context` is shown, for which agent: local, never sent, stored
    *  or checkpointed. The card itself follows the data as it arrives (a quota read, the context). */
@@ -1437,7 +1455,7 @@
       <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} tools={m.tools} startedAt={m.startedAt} elapsedMs={m.elapsedMs} thinking={m.thinking ?? false} tasks={m.tasks ?? []} plan={m.plan} agentStatus={m.agentStatus} now={nowMs} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} {from} {folder} />
     {/each}
     {#each chat.approvals ?? [] as ap (ap.id)}
-      <ApprovalCard {lang} {agentName} kind={ap.kind} title={ap.title} always={ap.always} busy={approvalBusy.has(ap.id)} {folder} onanswer={(a) => answerApproval(ap.id, a)} />
+      <ApprovalCard {lang} {agentName} kind={ap.kind} title={ap.title} always={ap.always} once={ap.once ?? true} busy={approvalBusy.has(ap.id)} {folder} onanswer={(a) => answerApproval(ap.id, a)} />
     {/each}
     {#if card}<CommandCard {card} {lang} onclose={closeCard} />{/if}
     {#if chat.error}

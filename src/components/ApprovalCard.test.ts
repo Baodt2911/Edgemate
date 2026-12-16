@@ -5,7 +5,7 @@ import ApprovalCard from "./ApprovalCard.svelte";
 let app: ReturnType<typeof mount> | null = null;
 const render = (props: Record<string, unknown>) => {
   const onanswer = vi.fn();
-  app = mount(ApprovalCard, { target: document.body, props: { lang: "en", agentName: "Claude", kind: "command", title: "rm -rf build", always: false, busy: false, onanswer, ...props } as never });
+  app = mount(ApprovalCard, { target: document.body, props: { lang: "en", agentName: "Claude", kind: "command", title: "rm -rf build", always: false, once: true, busy: false, onanswer, ...props } as never });
   flushSync();
   return onanswer;
 };
@@ -25,6 +25,11 @@ describe("approval card", () => {
     expect(btn("ap-always")).toBeNull();
     unmount(app!); app = null;
     render({ always: true });
+    expect(btn("ap-always")).not.toBeNull();
+  });
+  it("offers only Always when the agent cannot allow just once", () => {
+    render({ always: true, once: false });
+    expect(btn("ap-once")).toBeNull();
     expect(btn("ap-always")).not.toBeNull();
   });
   it("answers once and is disabled while the answer travels", () => {

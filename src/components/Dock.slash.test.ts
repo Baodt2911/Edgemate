@@ -54,7 +54,8 @@ vi.mock("$lib/api", async () => {
     cancelLogin: () => Promise.resolve(),
     logout: (a: string) => { fake.logout(a); return Promise.resolve(); },
     setPermission: () => Promise.resolve(config),
-    answerApproval: (...a: unknown[]) => { fake.answerApproval(...a); return Promise.resolve(); },
+    pendingApprovals: () => Promise.resolve([]),
+    answerApproval: (...a: unknown[]) => fake.answerApproval(...a) ?? Promise.resolve(),
     openCliTerminal: (...a: unknown[]) => { fake.openCliTerminal(...a); return fake.terminalFails ? Promise.reject(fake.terminalFails) : Promise.resolve(); },
     hotkeyError: () => Promise.resolve(null),
     dockVisible: () => Promise.resolve(true),
@@ -366,7 +367,7 @@ describe("dock / permission requests", () => {
     await firstLaunch("claude");
     await command("hi");
     const conv = fake.sendPrompt.mock.calls[0][0] as string;
-    handlers.agent({ type: "approval", conv_id: conv, id: "a1", kind: "command", title: "rm -rf build", always: true });
+    handlers.agent({ type: "approval", conv_id: conv, id: "a1", kind: "command", title: "rm -rf build", always: true, once: true });
     await new Promise((r) => setTimeout(r, 50));
     await settle();
     return conv;
@@ -381,6 +382,14 @@ describe("dock / permission requests", () => {
     await new Promise((r) => setTimeout(r, 50));
     await settle();
     expect(document.querySelector(".ap-card")).toBeNull();
+  });
+  it("a refused answer gives the buttons back", async () => {
+    const conv = await asking();
+    fake.answerApproval.mockImplementationOnce(() => Promise.reject("bad_request"));
+    (document.querySelector(".ap-card .ap-once") as HTMLButtonElement).click();
+    await settle();
+    expect((document.querySelector(".ap-card .ap-once") as HTMLButtonElement).disabled).toBe(false);
+    void conv;
   });
   it("a waiting card survives hide and show", async () => {
     await asking();

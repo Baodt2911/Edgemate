@@ -106,7 +106,8 @@ pub enum AgentEvent {
     AutoTurn { conv_id: String, agent: AgentKind },
     /// A permission request waits for the user (every mode but Full access): shown as a card in
     /// the running answer, never recorded. `always`: the CLI can also allow it for the session.
-    Approval { conv_id: String, id: String, kind: ToolKind, title: String, always: bool },
+    /// `once`: it can allow it this time only (an ACP agent may offer only "always").
+    Approval { conv_id: String, id: String, kind: ToolKind, title: String, always: bool, once: bool },
     /// That request was answered (or denied by Stop): its card goes.
     ApprovalDone { conv_id: String, id: String },
     /// The agent's plan (todo list) changed. Shown, not recorded.

@@ -35,6 +35,7 @@ const fake = {
   switchFail: false,
   loads: 0,
   oldRunning: false,
+  pending: [] as unknown[],
   /** When set, each load waits here until the test answers it. */
   loadGate: null as null | ReturnType<typeof deferred<unknown>>[],
   convFolder: "/w",
@@ -88,6 +89,7 @@ vi.mock("$lib/api", async () => {
     logout: () => Promise.resolve(),
     setPermission: () => Promise.resolve(config),
     answerApproval: () => Promise.resolve(),
+    pendingApprovals: () => Promise.resolve(fake.pending),
     openCliTerminal: () => Promise.resolve(),
     hotkeyError: () => Promise.resolve(null),
     dockVisible: () => Promise.resolve(true),
@@ -173,6 +175,7 @@ beforeEach(() => {
   fake.switchFail = false;
   fake.loads = 0;
   fake.oldRunning = false;
+  fake.pending = [];
   fake.loadGate = null;
   fake.convFolder = "/w";
   fake.userImages = [];
@@ -374,6 +377,28 @@ const openRow = async (i = 0) => { await openHistory(); (rows()[i].querySelector
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("review fixes", () => {
+  it("a reopened running chat shows the permission request still waiting, and its live answers", async () => {
+    fake.oldRunning = true;
+    fake.list = [{ ...OLD, running: true }];
+    fake.pending = [{ id: "p1", kind: "command", title: "rm -rf build", always: false, once: true }];
+    await launch();
+    await openRow();
+    await wait(50);
+    await settle();
+    expect(document.querySelector(".ap-card")).not.toBeNull();
+    // The chat is followed (its stream is ignored), but its requests still come and go.
+    handlers.agent({ type: "approval", conv_id: "c-old", id: "p2", kind: "command", title: "ls", always: false, once: true });
+    await settle();
+    expect(document.querySelectorAll(".ap-card").length).toBe(2);
+    handlers.agent({ type: "approval_done", conv_id: "c-old", id: "p1" });
+    await settle();
+    expect(document.querySelectorAll(".ap-card").length).toBe(1);
+    // The next history poll keeps the waiting card.
+    await wait(900);
+    await settle();
+    expect(document.querySelectorAll(".ap-card").length).toBe(1);
+    fake.oldRunning = false;
+  });
   it("a reopened running chat follows its history instead of the live stream", async () => {
     fake.oldRunning = true;
     fake.list = [{ ...OLD, running: true }];

@@ -268,7 +268,7 @@ pub fn ui_event(ev: AgentEvent) -> Option<AgentEvent> {
         AgentEvent::Tool { conv_id, call_id, kind, title } => Some(AgentEvent::Tool { conv_id, call_id, kind, title: crate::history::bound_title(&title) }),
         AgentEvent::ToolDone { conv_id, call_id, output, exit_code, ok } => Some(AgentEvent::ToolDone { conv_id, call_id, output: crate::history::bound_output(&output).0, exit_code, ok }),
         AgentEvent::Task { conv_id, id, kind, title, background, state, detail } => Some(AgentEvent::Task { conv_id, id, kind, title: crate::history::bound_title(&title), background, state, detail: detail.map(|d| crate::history::bound_title(&d)) }),
-        AgentEvent::Approval { conv_id, id, kind, title, always } => Some(AgentEvent::Approval { conv_id, id, kind, title: crate::history::bound_title(&title), always }),
+        AgentEvent::Approval { conv_id, id, kind, title, always, once } => Some(AgentEvent::Approval { conv_id, id, kind, title: crate::history::bound_title(&title), always, once }),
         AgentEvent::Session { .. } | AgentEvent::Accepted { .. } => None,
         // Notices reach the dock once, from the recorder (which decides what the user is told).
         AgentEvent::Notice { .. } => None,
@@ -581,7 +581,10 @@ pub fn observer(app: AppHandle, recorder: Arc<Recorder>) -> crate::agent::manage
         if let Some(s) = recorder.on_event(ev, now_ms()) {
             let _ = app.emit("conversation-updated", s);
         }
-        if matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. }) {
+        if let AgentEvent::TurnEnd { conv_id, .. } | AgentEvent::Error { conv_id, .. } = ev {
+            // A request still waiting when its turn ended (the CLI crashed, the session died) is
+            // answered Stop, so nothing waits on a card that can no longer matter.
+            crate::agent::approval::BROKER.deny_all(conv_id);
             refresh_running(&app);
         }
         for n in recorder.take_live() {
@@ -1466,6 +1469,16 @@ pub fn answer_approval(conv: String, id: String, answer: crate::agent::approval:
     if crate::agent::approval::BROKER.answer(&conv, &id, answer) { Ok(()) } else { Err("not_found".into()) }
 }
 
+/// The permission requests of a chat still waiting for the user (a chat opened again, a followed
+/// chat or a reloaded page shows their cards from this; titles bounded like tool titles).
+#[tauri::command]
+pub fn pending_approvals(conv: String) -> Vec<crate::agent::approval::Pending> {
+    if !valid_id(&conv) {
+        return vec![];
+    }
+    crate::agent::approval::BROKER.pending(&conv).into_iter().map(|mut p| { p.title = crate::history::bound_title(&p.title); p }).collect()
+}
+
 /// The agent's own interactive CLI, bare: no session to resume, no prompt, no permission flags
 /// (a terminal opened for a TUI-only `/` command never touches the chat's live session).
 pub fn cli_terminal_parts(agent: AgentKind) -> (String, Vec<String>) {
@@ -1605,7 +1618,7 @@ mod tests {
     #[test]
     fn an_approval_title_is_bounded_like_a_tool_title() {
         let long = "x".repeat(5000);
-        let e = ui_event(AgentEvent::Approval { conv_id: "c".into(), id: "a".into(), kind: crate::agent::ToolKind::Command, title: long, always: false }).unwrap();
+        let e = ui_event(AgentEvent::Approval { conv_id: "c".into(), id: "a".into(), kind: crate::agent::ToolKind::Command, title: long, always: false, once: true }).unwrap();
         let AgentEvent::Approval { title, .. } = e else { panic!() };
         assert!(title.chars().count() <= 300, "{}", title.len());
     }

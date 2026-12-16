@@ -528,12 +528,13 @@ impl Conn {
                     let block = json!({ "type": "tool_use", "name": v.pointer("/request/tool_name").cloned().unwrap_or(Value::Null), "input": input.clone() });
                     let (kind, title) = tool_of(&block).unwrap_or((ToolKind::Other, String::new()));
                     let events = self.turn.as_ref().map(|t| t.events.clone());
-                    let (aid, rx) = super::approval::BROKER.ask(&self.conv_id, events.as_ref(), kind, title, false);
+                    let (aid, rx) = super::approval::BROKER.ask(&self.conv_id, events.as_ref(), kind, title, false, true);
                     let (child, conv) = (self.child.clone(), self.conv_id.clone());
                     tokio::spawn(async move {
                         let a = super::approval::wait(&conv, &aid, rx, events).await;
                         let r = match a {
                             super::approval::ApprovalAnswer::Deny => json!({ "behavior": "deny", "message": "Denied by the user" }),
+                            super::approval::ApprovalAnswer::Stop => json!({ "behavior": "deny", "message": "Stopped by the user" }),
                             _ => json!({ "behavior": "allow", "updatedInput": input }),
                         };
                         let _ = child.send(&json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": r } })).await;

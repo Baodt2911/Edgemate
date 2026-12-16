@@ -54,8 +54,10 @@ pub fn spec_for(kind: AgentKind, mode: PermissionMode) -> LaunchSpec {
 pub fn codex_permission_params(mode: PermissionMode) -> serde_json::Value {
     match mode {
         PermissionMode::Full => serde_json::json!({ "sandbox": "danger-full-access", "approvalPolicy": "never" }),
-        PermissionMode::Ask => serde_json::json!({ "sandbox": "read-only", "approvalPolicy": "untrusted" }),
-        PermissionMode::AcceptEdits => serde_json::json!({ "sandbox": "workspace-write", "approvalPolicy": "on-request" }),
+        // `approvalsReviewer: user`: eligible accounts would otherwise default to automatic review.
+        PermissionMode::Ask => serde_json::json!({ "sandbox": "read-only", "approvalPolicy": "untrusted", "approvalsReviewer": "user" }),
+        // Edits inside the workspace go ahead (workspace-write); any command not known safe asks.
+        PermissionMode::AcceptEdits => serde_json::json!({ "sandbox": "workspace-write", "approvalPolicy": "untrusted", "approvalsReviewer": "user" }),
         PermissionMode::ApproveForMe => serde_json::json!({ "sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "auto_review" }),
     }
 }
@@ -356,8 +358,9 @@ mod tests {
         use crate::config::PermissionMode::*;
         let p = |m| codex_permission_params(m);
         assert_eq!(p(Full), serde_json::json!({ "sandbox": "danger-full-access", "approvalPolicy": "never" }));
-        assert_eq!(p(Ask), serde_json::json!({ "sandbox": "read-only", "approvalPolicy": "untrusted" }));
-        assert_eq!(p(AcceptEdits), serde_json::json!({ "sandbox": "workspace-write", "approvalPolicy": "on-request" }));
+        // The user answers (eligible accounts would otherwise default to Codex's automatic review).
+        assert_eq!(p(Ask), serde_json::json!({ "sandbox": "read-only", "approvalPolicy": "untrusted", "approvalsReviewer": "user" }));
+        assert_eq!(p(AcceptEdits), serde_json::json!({ "sandbox": "workspace-write", "approvalPolicy": "untrusted", "approvalsReviewer": "user" }));
         assert_eq!(p(ApproveForMe), serde_json::json!({ "sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "auto_review" }));
     }
 

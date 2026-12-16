@@ -422,17 +422,18 @@ impl AcpBackend {
                                 let kind = f.kind.as_ref().map(map_tool).unwrap_or(ToolKind::Other);
                                 let title = f.title.clone().unwrap_or_default();
                                 let pick = |ks: &[PermissionOptionKind]| ks.iter().find_map(|k| req.options.iter().find(|o| o.kind == *k).map(|o| o.option_id.clone()));
-                                let once = pick(&[PermissionOptionKind::AllowOnce, PermissionOptionKind::AllowAlways]);
+                                let once = pick(&[PermissionOptionKind::AllowOnce]);
                                 let always = pick(&[PermissionOptionKind::AllowAlways]);
                                 let reject = pick(&[PermissionOptionKind::RejectOnce, PermissionOptionKind::RejectAlways]);
                                 let events = s_perm.sink.lock().unwrap().clone();
                                 let conv = s_perm.conv.lock().unwrap().clone();
-                                let (aid, rx) = super::approval::BROKER.ask(&conv, events.as_ref(), kind, title, always.is_some());
+                                let (aid, rx) = super::approval::BROKER.ask(&conv, events.as_ref(), kind, title, always.is_some(), once.is_some());
                                 tokio::spawn(async move {
                                     let chosen = match super::approval::wait(&conv, &aid, rx, events).await {
                                         super::approval::ApprovalAnswer::Once => once,
-                                        super::approval::ApprovalAnswer::Always => always.or(once),
+                                        super::approval::ApprovalAnswer::Always => always,
                                         super::approval::ApprovalAnswer::Deny => reject,
+                                        super::approval::ApprovalAnswer::Stop => None,
                                     };
                                     let _ = responder.respond(RequestPermissionResponse::new(match chosen {
                                         Some(id) => RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id)),
