@@ -1465,6 +1465,7 @@ pub fn open_cli_terminal(app: AppHandle, agent: AgentKind, folder: Option<String
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[test]
     fn a_cli_terminal_is_the_bare_cli() {
@@ -1481,7 +1482,6 @@ mod tests {
         assert_eq!(terminal_folder(None, &d.path().display().to_string()), Ok(d.path().to_path_buf()));
         assert_eq!(terminal_folder(Some(d.path().join("gone").display().to_string()), "/x"), Err("bad_folder".to_string()));
     }
-    use super::*;
     use crate::agent::ToolKind;
     use crate::agent::telemetry::RateSource;
     use crate::quota::{QuotaState, QuotaStore, WindowKind};

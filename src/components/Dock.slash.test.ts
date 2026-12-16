@@ -19,7 +19,7 @@ const fake = {
   sendPrompt: vi.fn(),
   closeConversation: vi.fn(),
   openCliTerminal: vi.fn(),
-  terminalFails: false,
+  terminalFails: false as false | string,
   login: vi.fn(),
   logout: vi.fn(),
   refreshProvider: vi.fn(),
@@ -52,7 +52,7 @@ vi.mock("$lib/api", async () => {
     login: (a: string) => { fake.login(a); return Promise.resolve(); },
     cancelLogin: () => Promise.resolve(),
     logout: (a: string) => { fake.logout(a); return Promise.resolve(); },
-    openCliTerminal: (...a: unknown[]) => { fake.openCliTerminal(...a); return fake.terminalFails ? Promise.reject("terminal_failed") : Promise.resolve(); },
+    openCliTerminal: (...a: unknown[]) => { fake.openCliTerminal(...a); return fake.terminalFails ? Promise.reject(fake.terminalFails) : Promise.resolve(); },
     hotkeyError: () => Promise.resolve(null),
     dockVisible: () => Promise.resolve(true),
     glassBackground: () => Promise.resolve(null),
@@ -232,11 +232,46 @@ describe("dock / commands", () => {
     expect(fake.sendPrompt).not.toHaveBeenCalled();
     expect(toastText()).toContain("Opened Claude in a terminal: type /config");
   });
-  it("tier-3 failure toasts", async () => {
+  it("tier-3 failure toasts and gives the command back", async () => {
     await firstLaunch("claude");
-    fake.terminalFails = true;
+    fake.terminalFails = "terminal_failed";
     await command("/doctor");
     expect(toastText()).toContain("Couldn't open a terminal");
+    expect(ta().value).toBe("/doctor");
+  });
+  it("a missing CLI or folder says which", async () => {
+    await firstLaunch("claude");
+    fake.terminalFails = "not_found";
+    await command("/doctor");
+    expect(toastText()).toContain("The agent's CLI was not found");
+    fake.terminalFails = "bad_folder";
+    ta().value = "";
+    await command("/config");
+    expect(toastText()).toContain("The chat's folder no longer exists");
+  });
+  it("a refused send keeps the card", async () => {
+    // Codex's catalog never arrives: a `$skill` send is refused until it does.
+    config = { hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "en", default_agent: "codex", default_cwd: "/w", last_agent: "codex", choices: {}, hotkey_new_chat: "Ctrl+N", hotkey_model: "Ctrl+Shift+M", glass_opacity: 100, show_quota: true, autostart: false };
+    dock = mount(Dock, { target: document.body });
+    await settle();
+    await command("/usage");
+    expect(card()).not.toBeNull();
+    // Typed and sent with Enter only (an Escape would close the card by itself).
+    ta().value = "$x hi";
+    ta().dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    ta().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle();
+    expect(fake.sendPrompt).not.toHaveBeenCalled();
+    expect(card()).not.toBeNull();
+  });
+  it("/login when already signed in only opens the Provider tab", async () => {
+    await firstLaunch("claude");
+    handlers.provider({ agent: "claude", auth_status: "signed_in", version: "2", plan: "team", login: "idle" });
+    await settle();
+    await command("/login");
+    expect(fake.login).not.toHaveBeenCalled();
+    expect(document.querySelector(".pcard")).not.toBeNull();
   });
   it("after the terminal, the next show re-reads the provider and the catalog", async () => {
     await firstLaunch("claude");

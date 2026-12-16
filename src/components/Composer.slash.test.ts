@@ -8,9 +8,9 @@ import Composer from "./Composer.svelte";
 import { token } from "$lib/attachments";
 
 let app: ReturnType<typeof mount> | null = null;
-type Spies = { onsend: ReturnType<typeof vi.fn>; oncommand: ReturnType<typeof vi.fn>; onqueue: ReturnType<typeof vi.fn> };
+type Spies = { onsend: ReturnType<typeof vi.fn>; oncommand: ReturnType<typeof vi.fn>; onqueue: ReturnType<typeof vi.fn>; onsendnow: ReturnType<typeof vi.fn> };
 const render = (props: Record<string, unknown> = {}): Spies => {
-  const spies = { onsend: vi.fn(() => true), oncommand: vi.fn(), onqueue: vi.fn(() => true) };
+  const spies = { onsend: vi.fn(() => true), oncommand: vi.fn(), onqueue: vi.fn(() => true), onsendnow: vi.fn(() => true) };
   app = mount(Composer, {
     target: document.body,
     props: { lang: "en", agent: "claude", agentName: "Claude", folderLabel: "w", commands: [], onstop() {}, onfolder() {}, onerror() {}, onimage() {}, ...spies, ...props } as never,
@@ -145,6 +145,16 @@ describe("composer / commands", () => {
     (app as unknown as { setDraft: (t: string, a: unknown[]) => void }).setDraft("other chat", []);
     flushSync();
     expect(document.querySelector(".unknowncmd")).toBeNull();
+  });
+  it("Send as message keeps the Ctrl+Enter intent (into the running answer)", async () => {
+    const s = render({ running: true });
+    await type("/nope");
+    await press("Escape");
+    await press("Enter", { ctrlKey: true });
+    (document.querySelector(".unknowncmd .send") as HTMLButtonElement).click();
+    flushSync();
+    expect(s.onsendnow).toHaveBeenCalledWith("/nope", []);
+    expect(s.onqueue).not.toHaveBeenCalled();
   });
   it("markers", async () => {
     render({ commands: [{ name: "compact", description: "c" }] });

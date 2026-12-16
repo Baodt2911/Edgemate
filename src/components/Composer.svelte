@@ -52,6 +52,8 @@
   const slashCommands = $derived(commandsFor(agent, commands, describe));
   /** A `/token` that is no command: shown in a bar until the user says what it is. */
   let unknown = $state<string | null>(null);
+  /** The bar came from Ctrl+Enter: "Send as message" then sends into the running answer. */
+  let unknownNow = false;
   $effect(() => {
     agent; // another agent: the token may be one of its commands
     untrack(() => { unknown = null; });
@@ -337,7 +339,7 @@
     if (!asMessage) {
       const c = classify(wordsOf(text), slashCommands);
       if (c.kind === "command" && c.cmd.tier !== "agent") { runCommand(c.cmd); return; }
-      if (c.kind === "unknown") { unknown = c.token; closeAc(); return; }
+      if (c.kind === "unknown") { unknown = c.token; unknownNow = now; closeAc(); return; }
     }
     unknown = null;
     if (running && now && !text.trim() && atts.length === 0) { onsendfirst(); return; }
@@ -384,7 +386,7 @@
     <Suggest head={acHead} items={acItems} sel={acSel} empty={acEmpty} onpick={pickAc} />
   {/if}
   {#if unknown}
-    <UnknownCommandBar token={unknown} {agentName} {lang} onsend={() => { ta?.focus(); submit(false, true); }} onterminal={() => { const name = unknown!.slice(1); ta?.focus(); runCommand({ name, description: "", tier: "terminal" }); }} />
+    <UnknownCommandBar token={unknown} {agentName} {lang} onsend={() => { ta?.focus(); submit(unknownNow, true); }} onterminal={() => { const name = unknown!.slice(1); ta?.focus(); runCommand({ name, description: "", tier: "terminal" }); }} />
   {/if}
   <textarea onselect={onDraftChange} onselectionchange={onDraftChange} bind:this={ta} bind:value={text} rows="2" placeholder={t(running ? "runningPlaceholder" : "askPlaceholderImages", lang)} onkeydown={key} onkeyup={keyup} onpaste={paste} oninput={input} onclick={updateAc} onblur={() => setTimeout(closeAc, 120)}></textarea>
   <div class="crow">

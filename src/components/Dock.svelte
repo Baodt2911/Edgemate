@@ -997,7 +997,6 @@
   /** False when the dock refuses the send (the composer then keeps the draft). `raw` keeps the
    *  image markers: the transcript and a refused send use it, the agent gets the plain text. */
   function send(raw: string, atts: Att[] = [], fromQueue = false): boolean {
-    closeCard();
     const text = plainText(raw);
     if (!ready || switching) return false;
     // Images and skills depend on this folder's catalog (read, not failed): ask for it first.
@@ -1010,6 +1009,7 @@
       showToast(t("notice_images_unsupported", lang), 4000);
       return false;
     }
+    closeCard(); // only a send that goes ahead takes the card away
     chat = userMessage(chat, raw, atts.map((a) => a.url), { agent, model: choice?.model ?? null });
     // Whoever sends wants to see the message and its answer, wherever they were reading.
     const readingAt = chatEl?.scrollTop ?? null;
@@ -1158,7 +1158,13 @@
       const k = agent;
       api.openCliTerminal(k, folder ?? null).then(
         () => { pendingRefresh = k; showToast(t("openedTerminal", lang, { agent: agentMeta(k).name, cmd: "/" + c.name }), 6000); },
-        () => showToast(t("terminalFailed", lang), 4000),
+        (e) => {
+          const s = String(e);
+          showToast(t(s.includes("not_found") ? "err_not_found" : s.includes("bad_folder") ? "terminalNoFolder" : "terminalFailed", lang), 4000);
+          // The command goes back to the editor, unless something was typed there since.
+          const d = composer?.draft();
+          if (d && d.text.trim() === "" && d.atts.length === 0) composer?.setDraft("/" + c.name);
+        },
       );
       return;
     }
@@ -1175,13 +1181,14 @@
         card = contextCard(agent, ctxState, lang);
         return;
       case "login":
-        startLogin(agent);
+        // Already signed in: the Provider tab shows it; a second sign-in is never started.
+        if (providers.find((p) => p.agent === agent)?.auth_status !== "signed_in") startLogin(agent);
         settingsTab = "provider";
-        void openSettings();
+        void openSettings().then(() => { if (!settingsOpen) settingsTab = "general"; });
         return;
       case "logout":
         settingsTab = "provider";
-        void openSettings().then(() => { if (settingsOpen) logoutAsk = agent; });
+        void openSettings().then(() => { if (settingsOpen) logoutAsk = agent; else settingsTab = "general"; });
         return;
       default:
         local(c.name);

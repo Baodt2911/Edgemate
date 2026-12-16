@@ -105,6 +105,7 @@ const MESSAGES = {
   closeCard: { vi: "Đóng", en: "Close" },
   openedTerminal: { vi: "Đã mở {agent} trong terminal: gõ {cmd}", en: "Opened {agent} in a terminal: type {cmd}" },
   terminalFailed: { vi: "Không mở được terminal", en: "Couldn't open a terminal" },
+  terminalNoFolder: { vi: "Thư mục của chat không còn nữa", en: "The chat's folder no longer exists" },
   cmd_usage: { vi: "Hạn mức sử dụng", en: "Usage limits" },
   cmd_status: { vi: "Trạng thái", en: "Status" },
   cmd_context: { vi: "Context đã dùng", en: "Context used" },
