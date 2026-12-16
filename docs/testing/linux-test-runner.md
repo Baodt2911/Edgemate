@@ -72,11 +72,12 @@ Run `npm run build` to update the test UI. The standalone test `npm run test:foc
 | `overlays` | Shortcut warning, quit dialog with unsaved messages, History, Settings and image drag-and-drop at the same time: notices do not overlap, are not transparent, do not cover the search box, and the quit dialog is always clickable (run at 320 and 420 px) |
 | `rail` | The collapse button at the start of the title bar brings the dock to the 52 px vertical rail: only the rail buttons remain, the draft and focus are intact, and clicking the clock icon on the rail expands it and opens History |
 | `queue` | While a held reply runs: Enter queues two messages above the composer (no overflow at the dock width), Ctrl+Enter sends the first into the running answer, removing the focused row keeps a live focus, the next queued message goes when the turn ends |
+| `slash` | `/usage` shows a local card and keeps the editor focused, closing the card from its focused close button returns the focus to the editor, `/config` opens the agent's CLI in a terminal (`open_cli_terminal`) and sends nothing, `/nope` shows the unknown-command bar with the draft kept and "Send as message" sends it without leaving a caret in the bar |
 | `details` | A finished answer shows "Worked for Ns"; its tool-call summary is folded, opens to the list of calls, a call opens to its output, nothing overflows the dock, the draft is untouched |
 | `actions` | Filter and delete history (only that conversation, draft kept), Copy code, paste text, drop and remove an image. IPC and clipboard are both fake |
 | `stream` | While a reply is streaming: the model button is locked, no agent switch or extra send. Afterwards choose model, effort, folder (select, cancel, a late result does not change another chat) |
 
-The `test:plans` suite runs `saved`, `saved-outside`, `row`, `switch-chat`, `preview`, `actions`, `stream`, `menu`, `quota`, `dismiss`, `tab`, `new`, `list`, `overlays`, `rail`, `details` and `queue` one after another after the build.
+The `test:plans` suite runs `saved`, `saved-outside`, `row`, `switch-chat`, `preview`, `actions`, `stream`, `menu`, `quota`, `dismiss`, `tab`, `new`, `list`, `overlays`, `rail`, `details`, `queue` and `slash` one after another after the build.
 
 On Windows and macOS, repeat these actions with Narrator or VoiceOver on and off. After each action check that typing can continue, the caret position, the draft content, and whether the UI reloaded unexpectedly. The Xvfb test only represents Linux.
 

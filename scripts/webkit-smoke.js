@@ -276,6 +276,19 @@
     if (all(".switchline").length !== 7 || all(".notice").length) throw Error("switch lines: " + all(".switchline").length + ", expected 7");
     if (all(".switchline .sw").length !== 14) throw Error("each switch line names both agents");
     if (all(".who img.agico").length !== 8) throw Error("each answer shows its agent icon");
+    // Edgemate's own /usage: a local card, no message, nothing sent.
+    {
+      const before = calls("send_prompt"), msgs = all(".msg").length;
+      box.value = "/usage";
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 60));
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await until("usage card", () => q(".cmdcard"));
+      if (calls("send_prompt") !== before || all(".msg").length !== msgs) throw Error("/usage added a message");
+      click(q(".cmdcard .cx"));
+      await until("usage card closed", () => !q(".cmdcard"));
+    }
     for (const who of all(".who")) if (who.scrollWidth > who.clientWidth + 1) throw Error("answer label overflows at " + innerWidth);
     // A long chat should end above the floating editor, including when it grows.
     if (q(".qx")) click(q(".qx"));

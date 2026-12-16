@@ -302,6 +302,46 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     document.title = "WEBKIT PASS queue";
     return;
   }
+  if (target === "slash") {
+    // Edgemate's own command: a local card, the editor keeps the focus, nothing is sent.
+    const sends = calls("send_prompt");
+    box.focus();
+    type(box, "/usage");
+    await wait(80);
+    key("Escape"); // the suggestions
+    await until("suggestions closed", () => !q(".ac"));
+    key("Return");
+    await until("card", () => q(".cmdcard"));
+    if (document.activeElement !== box) throw Error("the card took the focus");
+    if (calls("send_prompt") !== sends) throw Error("/usage was sent");
+    // Closing the card from its focused close button: the focus goes to the editor first.
+    const x = q(".cmdcard .cx");
+    x.focus();
+    key("Return");
+    await until("card closed", () => !q(".cmdcard"));
+    if (document.activeElement !== box) throw Error("focus was lost when the card went away");
+    // A TUI-only command opens the agent's CLI in a terminal and sends nothing.
+    type(box, "/config");
+    await wait(80);
+    key("Escape");
+    await until("suggestions closed again", () => !q(".ac"));
+    key("Return");
+    await until("terminal opened", () => calls("open_cli_terminal") === 1);
+    if (calls("send_prompt") !== sends) throw Error("/config was sent");
+    // An unknown token: a bar, the draft kept; its buttons leave no caret behind.
+    type(box, "/nope");
+    await wait(80);
+    key("Escape");
+    await until("suggestions closed a third time", () => !q(".ac"));
+    key("Return");
+    await until("unknown bar", () => q(".unknowncmd"));
+    if (box.value !== "/nope") throw Error("the draft changed");
+    await press("send as message", q(".unknowncmd .send"), () => !q(".unknowncmd") && calls("send_prompt") === sends + 1);
+    const anchor = getSelection().anchorNode;
+    if (anchor && (anchor.nodeType === 1 ? anchor : anchor.parentElement)?.closest(".unknowncmd")) throw Error("a caret was left in the bar");
+    document.title = "WEBKIT PASS slash";
+    return;
+  }
   if (target === "details") {
     // A finished answer shows how long it ran; its tool calls stay folded until pressed.
     await until("time label", () => /Đã làm trong \d+s/.test(q(".msg.ai .turn")?.textContent || ""));

@@ -67,6 +67,16 @@ All shortcuts can be changed in **Settings → Shortcuts**.
 
 *Note for European Windows keyboards:* `Ctrl+Alt` acts as `AltGr` on some layouts; rebind the global shortcut in Settings if it conflicts.
 
+## Slash commands
+
+Typing `/` lists the selected agent's commands in three groups:
+
+- **Edgemate** (`/new`, `/clear`, `/model`, `/resume`, `/usage`, `/status`, `/context`, `/login`, `/logout`): answered in the dock. `/usage`, `/status` and `/context` show a small card that is never sent to the agent or saved.
+- **The agent's own** commands it supports without its terminal UI (for example Claude's custom commands and skills): sent to the agent as today.
+- **↗ Terminal** (for example `/config`, `/permissions`, `/mcp`, `/doctor`): these exist only in the CLI's own terminal UI, so Edgemate opens that CLI in a new terminal window in the chat's folder and tells you which command to type. It is a fresh session; nothing of the chat is passed to it.
+
+A `/word` that is none of these is not sent on its own: Edgemate asks whether to send it as a message or open the terminal.
+
 ## Wayland and `--toggle`
 
 Running `edgemate --toggle` shows or hides the dock (and starts Edgemate and shows the dock immediately if it is not running yet).
