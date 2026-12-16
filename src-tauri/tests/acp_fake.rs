@@ -1321,3 +1321,22 @@ async fn in_ask_mode_a_turn_permission_waits_and_deny_rejects() {
     assert!(std::fs::read_to_string(log.path()).unwrap().contains("turn-permission:no"));
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_mode_change_sets_agys_mode_and_full_answers_by_itself() {
+    use edgemate_lib::agent::manager::AgentBackend;
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let mut sp = cmd(&[("FAKE_PERM_IN_TURN", "1".into()), ("FAKE_LOG", log.path().display().to_string())]);
+    sp.permission = edgemate_lib::config::PermissionMode::Ask;
+    let (_c, crx) = tokio::sync::oneshot::channel();
+    std::mem::forget(_c);
+    let b = AcpBackend::spawn(sp, "c-live".into(), std::env::temp_dir(), SpawnOpts::default(), crx).await.expect("spawn");
+    b.set_permission(edgemate_lib::config::PermissionMode::Full);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::time::timeout(Duration::from_secs(5), b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false)))).await.expect("turn hung");
+    let l = std::fs::read_to_string(log.path()).unwrap();
+    assert!(l.contains("turn-permission:always") || l.contains("turn-permission:once"), "Full answers by itself: {l}");
+    assert!(!l.contains("config:mode=accept-edits"), "{l}");
+    b.set_permission(edgemate_lib::config::PermissionMode::Ask);
+    b.shutdown().await;
+}

@@ -76,9 +76,12 @@ fn set_permission(app: tauri::AppHandle, agent: config::AgentKind, mode: config:
     if !config::modes_for(agent).contains(&mode) {
         return Err("invalid".into());
     }
-    commit_config(&app, |c| {
+    let cfg = commit_config(&app, |c| {
         c.permissions.set(agent, mode);
-    })
+    })?;
+    // Live sessions of that agent take it from their next turn (no new chat needed).
+    app.state::<commands::Agents>().0.set_permission(agent, mode);
+    Ok(cfg)
 }
 
 /// The model and thinking level chosen for an agent.

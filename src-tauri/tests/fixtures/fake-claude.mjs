@@ -110,9 +110,10 @@ async function turn() {
   if (env.FAKE_ASK_PERMISSION === "1") {
     const r = await new Promise((res) => {
       pending.set("perm-1", res);
-      out({ type: "control_request", request_id: "perm-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "rm -rf build" } } });
+      out({ type: "control_request", request_id: "perm-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "rm -rf build" },
+        ...(env.FAKE_SUGGEST === "1" ? { permission_suggestions: [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "rm:*" }], behavior: "allow", destination: "session" }] } : {}) } });
     });
-    log("permission:" + r?.behavior);
+    log("permission:" + r?.behavior + (r?.updatedPermissions ? ":rules=" + r.updatedPermissions.length : ""));
   }
   // FAKE_RATE_EVENT: a rate_limit_event (the JSON given) in the turn, then again after it ended.
   if (env.FAKE_RATE_EVENT) out({ type: "rate_limit_event", rate_limit_info: JSON.parse(env.FAKE_RATE_EVENT), session_id: "s-1" });
@@ -156,6 +157,9 @@ rl.on("line", (line) => {
         ok(m.request_id, { still_queued: [] });
         if (busy) result({ subtype: "error_during_execution", is_error: true, stop_reason: null });
         return;
+      case "set_permission_mode":
+        log("set_permission_mode:" + q.mode);
+        return ok(m.request_id, { mode: q.mode });
       case "set_model":
         log("set_model:" + q.model);
         if (env.FAKE_REJECT_MODEL === "1") return out({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: "not_found" } });

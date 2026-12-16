@@ -24,6 +24,8 @@ enum Cmd {
 }
 
 pub struct CodexBackend {
+    /// The session's permission mode (Settings may change it; the next turn carries it).
+    mode: super::approval::ModeCell,
     conv_id: String,
     thread_id: String,
     tx: mpsc::UnboundedSender<Cmd>,
@@ -217,9 +219,9 @@ impl Turn {
 }
 
 struct Conn {
-    /// The session's permission mode: in Full access approvals are answered at once, otherwise
-    /// a command or file-change approval waits for the user (`approval::BROKER`).
-    permission: crate::config::PermissionMode,
+    /// The session's permission mode as set now: in Full access approvals are answered at once,
+    /// otherwise they wait for the user (`approval::BROKER`); each turn carries it.
+    mode: super::approval::ModeCell,
     telemetry: TelemetryTx,
     /// The model the thread runs on: from thread start/resume, a turn's `model`, or a reroute.
     current_model: Option<String>,
@@ -327,7 +329,7 @@ impl Conn {
                 let stopping = !self.ours(thread, tid) || self.turn.as_ref().is_none_or(|t| t.flag.load(SeqCst));
                 // Not Full access: every approval waits for the user; the reply goes once they
                 // answer (the read loop goes on meanwhile).
-                if !stopping && self.permission != crate::config::PermissionMode::Full && approval_reply(&m, &p, true).is_some() {
+                if !stopping && *self.mode.lock().unwrap() != crate::config::PermissionMode::Full && approval_reply(&m, &p, true).is_some() {
                     let (kind, title, always) = approval_card(&m, &p);
                     let events = self.turn.as_ref().map(|t| t.events.clone());
                     let (aid, rx) = super::approval::BROKER.ask(&self.conv_id, events.as_ref(), kind, title, always, true);
@@ -501,7 +503,12 @@ impl Conn {
                         } else {
                             let req = self.next;
                             self.next += 1;
-                            let msg = json!({ "id": req, "method": "turn/start", "params": turn_params(&self.thread_id, &p) });
+                            // The mode as set now goes with every turn (Settings may have changed it).
+                            let mut params = turn_params(&self.thread_id, &p);
+                            if let (Some(o), Value::Object(m)) = (params.as_object_mut(), super::launch::codex_turn_params(*self.mode.lock().unwrap())) {
+                                o.extend(m);
+                            }
+                            let msg = json!({ "id": req, "method": "turn/start", "params": params });
                             let model = p.model.clone();
                             if self.child.send(&msg).await.is_err() {
                                 let _ = events.send(self.error(ErrorCode::Crashed));
@@ -636,7 +643,8 @@ impl CodexBackend {
         };
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
-        let conn = Conn { permission: spec.permission, telemetry, current_model, child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default(), reads: Default::default(), steers: Default::default(), subagents: Default::default() };
+        let mode: super::approval::ModeCell = Arc::new(Mutex::new(spec.permission));
+        let conn = Conn { mode: mode.clone(), telemetry, current_model, child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default(), reads: Default::default(), steers: Default::default(), subagents: Default::default() };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {
@@ -645,7 +653,7 @@ impl CodexBackend {
                 child.kill_and_wait().await;
             }
         });
-        Ok(CodexBackend { conv_id, thread_id, tx, task: Mutex::new(Some(task)), child, dead })
+        Ok(CodexBackend { mode, conv_id, thread_id, tx, task: Mutex::new(Some(task)), child, dead })
     }
 }
 
@@ -694,6 +702,10 @@ impl AgentBackend for CodexBackend {
 
     fn native_id(&self) -> Option<String> {
         Some(self.thread_id.clone())
+    }
+
+    fn set_permission(&self, mode: crate::config::PermissionMode) {
+        *self.mode.lock().unwrap() = mode;
     }
 }
 

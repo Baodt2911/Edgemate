@@ -110,7 +110,7 @@ Each agent has a permission mode in **Settings → Provider**:
 - **Accept edits**: file edits go ahead; other actions ask you.
 - **Ask for approval**: every action the CLI would ask about waits for you.
 
-Antigravity offers only Ask for approval and Full access. When the agent asks, a card in the chat shows what it wants to do with **Allow once**, **Always allow** (where the CLI supports it) and **Deny**; Stop denies whatever is still waiting. A change applies to sessions started afterwards (a new chat, or the next time the agent starts).
+Antigravity offers only Ask for approval and Full access. When the agent asks, a card in the chat shows what it wants to do with **Allow once**, **Always allow** (where the CLI supports it) and **Deny**; Stop denies whatever is still waiting. A change applies from the next message, also in chats already open (the answer running keeps its mode). **Always allow** lasts for that agent's session (Claude: the rule it suggests, such as accepting edits; Codex: the same kind of action).
 
 ## Build from source
 

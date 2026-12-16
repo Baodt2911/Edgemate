@@ -17,8 +17,9 @@ pub struct LaunchSpec {
 }
 
 /// The official CLI and protocol flags for each agent, with Full access (what Edgemate always ran).
+/// Probes (catalog, quota) and anything that runs no tool use it; chats start with `spec_for`.
 pub fn default_spec(kind: AgentKind) -> LaunchSpec {
-    spec_for(kind, PermissionMode::Full)
+    full_spec(kind)
 }
 
 /// The CLI and flags for `kind` in permission mode `mode`. Checked against Claude 2.1.348
@@ -28,26 +29,57 @@ pub fn default_spec(kind: AgentKind) -> LaunchSpec {
 /// `--dangerously-skip-permissions` it asks with ACP `session/request_permission`) and Codex
 /// 0.178.0 (its mode goes in `thread/start`: `codex_permission_params`).
 pub fn spec_for(kind: AgentKind, mode: PermissionMode) -> LaunchSpec {
-    let claude_mode = match mode {
+    let mut spec = full_spec(kind);
+    spec.permission = mode;
+    match kind {
+        // Every Claude session can change mode while it lives (`set_permission_mode`, Full access
+        // included thanks to `--allow-dangerously-skip-permissions`) and sends what would prompt
+        // here (`--permission-prompt-tool stdio`); it starts in `mode`.
+        AgentKind::Claude => {
+            let at = spec.args.iter().position(|a| a == "bypassPermissions").expect("claude's mode flag");
+            spec.args[at] = claude_mode_name(mode).into();
+            spec.args.extend(["--permission-prompt-tool", "stdio", "--allow-dangerously-skip-permissions"].map(String::from));
+        }
+        // agy always asks; in Full access Edgemate answers for the user, so a live session can
+        // change mode without a restart.
+        AgentKind::Agy => spec.args.retain(|a| a != "--dangerously-skip-permissions"),
+        AgentKind::Codex => {}
+    }
+    spec
+}
+
+/// Claude's `--permission-mode` / `set_permission_mode` name for a mode (verified live, 2.1.348).
+pub fn claude_mode_name(mode: PermissionMode) -> &'static str {
+    match mode {
         PermissionMode::Ask => "manual",
         PermissionMode::AcceptEdits => "acceptEdits",
         PermissionMode::ApproveForMe => "auto",
         PermissionMode::Full => "bypassPermissions",
-    };
-    let mut spec = full_spec(kind);
-    spec.permission = mode;
-    match kind {
-        AgentKind::Claude => {
-            let at = spec.args.iter().position(|a| a == "bypassPermissions").expect("claude's mode flag");
-            spec.args[at] = claude_mode.into();
-            if mode != PermissionMode::Full {
-                spec.args.extend(["--permission-prompt-tool".to_string(), "stdio".to_string()]);
-            }
-        }
-        AgentKind::Agy if mode != PermissionMode::Full => spec.args.retain(|a| a != "--dangerously-skip-permissions"),
-        _ => {}
     }
-    spec
+}
+
+/// agy's ACP `mode` config option for a mode (1.5.31: `default`, `accept-edits`, `plan`).
+pub fn agy_mode_id(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::AcceptEdits => "accept-edits",
+        _ => "default",
+    }
+}
+
+/// Codex `turn/start` overrides for a mode (`TurnStartParams` at rust-v0.178.0: approval policy,
+/// reviewer and `SandboxPolicy` objects), so a live thread changes mode from its next turn.
+pub fn codex_turn_params(mode: PermissionMode) -> serde_json::Value {
+    let t = codex_permission_params(mode);
+    let sandbox = match t["sandbox"].as_str() {
+        Some("read-only") => "readOnly",
+        Some("workspace-write") => "workspaceWrite",
+        _ => "dangerFullAccess",
+    };
+    let mut v = serde_json::json!({ "approvalPolicy": t["approvalPolicy"], "sandboxPolicy": { "type": sandbox } });
+    if let Some(r) = t.get("approvalsReviewer") {
+        v["approvalsReviewer"] = r.clone();
+    }
+    v
 }
 
 /// Codex app-server `thread/start` fields for a mode (`app-server-protocol` v2 at rust-v0.178.0:
@@ -333,27 +365,29 @@ mod tests {
     #[test]
     fn each_permission_mode_gives_its_flags() {
         use crate::config::PermissionMode::*;
-        // Full access is exactly what Edgemate always ran.
         for k in [AgentKind::Claude, AgentKind::Codex, AgentKind::Agy] {
-            let full = spec_for(k, Full);
-            assert_eq!((full.program.clone(), full.args.clone()), (default_spec(k).program, default_spec(k).args));
-            assert_eq!(full.permission, Full);
+            assert_eq!(spec_for(k, Full).permission, Full);
         }
+        let claude = |m| spec_for(AgentKind::Claude, m).args;
         let mode = |m| {
-            let a = spec_for(AgentKind::Claude, m).args;
+            let a = claude(m);
             let i = a.iter().position(|x| x == "--permission-mode").unwrap();
-            // Verified live with claude 2.1.348: only `--permission-prompt-tool stdio` sends
-            // `can_use_tool` here; `--permission-prompts host` alone denies silently.
-            (a[i + 1].clone(), a.windows(2).any(|w| w[0] == "--permission-prompt-tool" && w[1] == "stdio"))
+            a[i + 1].clone()
         };
-        assert_eq!(mode(Ask), ("manual".to_string(), true));
-        assert_eq!(mode(AcceptEdits), ("acceptEdits".to_string(), true));
-        assert_eq!(mode(ApproveForMe), ("auto".to_string(), true));
-        assert_eq!(mode(Full), ("bypassPermissions".to_string(), false));
-        assert!(!spec_for(AgentKind::Agy, Ask).args.contains(&"--dangerously-skip-permissions".to_string()));
-        assert!(spec_for(AgentKind::Agy, Full).args.contains(&"--dangerously-skip-permissions".to_string()));
-        assert_eq!(spec_for(AgentKind::Codex, Ask).args, default_spec(AgentKind::Codex).args, "codex takes its mode in thread/start");
-        assert_eq!(spec_for(AgentKind::Codex, Ask).permission, Ask);
+        assert_eq!((mode(Ask), mode(AcceptEdits), mode(ApproveForMe), mode(Full)), ("manual".into(), "acceptEdits".into(), "auto".into(), "bypassPermissions".into()));
+        // Verified live with claude 2.1.348: `--permission-prompt-tool stdio` sends `can_use_tool`
+        // here (`--permission-prompts host` alone denies silently), and
+        // `--allow-dangerously-skip-permissions` lets a live session switch to bypassPermissions.
+        for m in [Ask, AcceptEdits, ApproveForMe, Full] {
+            let a = claude(m);
+            assert!(a.windows(2).any(|w| w[0] == "--permission-prompt-tool" && w[1] == "stdio"), "{a:?}");
+            assert!(a.contains(&"--allow-dangerously-skip-permissions".to_string()));
+            assert!(!spec_for(AgentKind::Agy, m).args.contains(&"--dangerously-skip-permissions".to_string()), "agy always asks; Edgemate answers in Full");
+        }
+        assert_eq!(spec_for(AgentKind::Codex, Ask).args, default_spec(AgentKind::Codex).args, "codex takes its mode in thread/turn params");
+        assert_eq!((agy_mode_id(Ask), agy_mode_id(AcceptEdits), agy_mode_id(Full)), ("default", "accept-edits", "default"));
+        assert_eq!(codex_turn_params(Full), serde_json::json!({ "approvalPolicy": "never", "sandboxPolicy": { "type": "dangerFullAccess" } }));
+        assert_eq!(codex_turn_params(Ask), serde_json::json!({ "approvalPolicy": "untrusted", "sandboxPolicy": { "type": "readOnly" }, "approvalsReviewer": "user" }));
     }
 
     #[test]

@@ -23,6 +23,8 @@ enum Cmd {
 }
 
 pub struct ClaudeBackend {
+    /// The session's permission mode (Settings may change it; the next turn applies it).
+    mode: super::approval::ModeCell,
     conv_id: String,
     native: Arc<Mutex<Option<String>>>,
     tx: mpsc::UnboundedSender<Cmd>,
@@ -226,9 +228,11 @@ struct Conn {
     ctx_wait: Option<PendingCtx>,
     child: Arc<Child>,
     conv_id: String,
-    /// The session's permission mode: in Full access a permission request is allowed at once,
-    /// otherwise it waits for the user (`approval::BROKER`).
-    permission: crate::config::PermissionMode,
+    /// The session's permission mode as set now: in Full access a permission request is allowed
+    /// at once, otherwise it waits for the user (`approval::BROKER`).
+    mode: super::approval::ModeCell,
+    /// The mode the CLI was last told (at start, then by `set_permission_mode` before a turn).
+    applied: crate::config::PermissionMode,
     /// The CLI's session id, from its latest `system`/`init` message.
     native: Arc<Mutex<Option<String>>>,
     /// This turn's tool calls that edit files and have not answered yet: only their paths are
@@ -523,18 +527,22 @@ impl Conn {
                 let stopping = self.turn.as_ref().is_none_or(|t| t.flag.load(SeqCst));
                 // Not Full access: the request waits for the user; the reply goes once they answer
                 // (the read loop goes on meanwhile).
-                if !stopping && self.permission != crate::config::PermissionMode::Full && v.pointer("/request/subtype").and_then(Value::as_str) == Some("can_use_tool") {
+                if !stopping && *self.mode.lock().unwrap() != crate::config::PermissionMode::Full && v.pointer("/request/subtype").and_then(Value::as_str) == Some("can_use_tool") {
                     let input = v.pointer("/request/input").cloned().unwrap_or(json!({}));
                     let block = json!({ "type": "tool_use", "name": v.pointer("/request/tool_name").cloned().unwrap_or(Value::Null), "input": input.clone() });
                     let (kind, title) = tool_of(&block).unwrap_or((ToolKind::Other, String::new()));
+                    // "Always allow" = the rules Claude suggests for this session (verified live:
+                    // sent back as `updatedPermissions`, the same request is not asked again).
+                    let rules = v.pointer("/request/permission_suggestions").filter(|r| r.as_array().is_some_and(|a| !a.is_empty())).cloned();
                     let events = self.turn.as_ref().map(|t| t.events.clone());
-                    let (aid, rx) = super::approval::BROKER.ask(&self.conv_id, events.as_ref(), kind, title, false, true);
+                    let (aid, rx) = super::approval::BROKER.ask(&self.conv_id, events.as_ref(), kind, title, rules.is_some(), true);
                     let (child, conv) = (self.child.clone(), self.conv_id.clone());
                     tokio::spawn(async move {
                         let a = super::approval::wait(&conv, &aid, rx, events).await;
                         let r = match a {
                             super::approval::ApprovalAnswer::Deny => json!({ "behavior": "deny", "message": "Denied by the user" }),
                             super::approval::ApprovalAnswer::Stop => json!({ "behavior": "deny", "message": "Stopped by the user" }),
+                            super::approval::ApprovalAnswer::Always if rules.is_some() => json!({ "behavior": "allow", "updatedInput": input, "updatedPermissions": rules }),
                             _ => json!({ "behavior": "allow", "updatedInput": input }),
                         };
                         let _ = child.send(&json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": r } })).await;
@@ -569,6 +577,14 @@ impl Conn {
         let mut waiting = vec![];
         let mut sends = vec![];
         let (mut pending_model, mut pending_effort) = (None, None);
+        // The mode changed in Settings since the CLI was last told: tell it before this turn.
+        let live = *self.mode.lock().unwrap();
+        if live != self.applied {
+            let id = self.next_id("mode");
+            sends.push(control(&id, json!({ "subtype": "set_permission_mode", "mode": super::launch::claude_mode_name(live) })));
+            waiting.push(id);
+            self.applied = live;
+        }
         if p.model.is_some() && p.model != self.model {
             let id = self.next_id("model");
             sends.push(control(&id, json!({ "subtype": "set_model", "model": p.model })));
@@ -740,7 +756,8 @@ impl ClaudeBackend {
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
         let native = Arc::new(Mutex::new(resume));
-        let conn = Conn { auto: false, bg_done: false, tasks: Default::default(), telemetry, ctx_wait: None, child: child.clone(), conv_id: conv_id.clone(), permission: spec.permission, native: native.clone(), edits: Default::default(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
+        let mode: super::approval::ModeCell = Arc::new(Mutex::new(spec.permission));
+        let conn = Conn { auto: false, bg_done: false, tasks: Default::default(), telemetry, ctx_wait: None, child: child.clone(), conv_id: conv_id.clone(), mode: mode.clone(), applied: spec.permission, native: native.clone(), edits: Default::default(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {
@@ -749,7 +766,7 @@ impl ClaudeBackend {
                 child.kill_and_wait().await;
             }
         });
-        Ok(ClaudeBackend { conv_id, native, tx, task: Mutex::new(Some(task)), child, dead })
+        Ok(ClaudeBackend { mode, conv_id, native, tx, task: Mutex::new(Some(task)), child, dead })
     }
 }
 
@@ -784,6 +801,10 @@ impl AgentBackend for ClaudeBackend {
 
     fn native_id(&self) -> Option<String> {
         self.native.lock().unwrap().clone()
+    }
+
+    fn set_permission(&self, mode: crate::config::PermissionMode) {
+        *self.mode.lock().unwrap() = mode;
     }
 
     async fn steer(&self, p: Prompt) -> Result<(), super::manager::SteerError> {

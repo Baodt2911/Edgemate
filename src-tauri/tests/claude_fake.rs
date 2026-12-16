@@ -245,9 +245,17 @@ async fn auth_error_gets_login_hint() {
 
 /// A permission mode other than Full: the request waits for the user's answer through the broker.
 async fn ask_mode_answer(answer: edgemate_lib::agent::approval::ApprovalAnswer) -> (String, Vec<AgentEvent>) {
+    ask_mode_answer_with(answer, false).await
+}
+
+async fn ask_mode_answer_with(answer: edgemate_lib::agent::approval::ApprovalAnswer, suggest: bool) -> (String, Vec<AgentEvent>) {
     use edgemate_lib::agent::approval::BROKER;
     let log = tmp();
-    let mut sp = spec(&[("FAKE_ASK_PERMISSION", "1".into()), ("FAKE_LOG", log.path().display().to_string())]);
+    let mut envs = vec![("FAKE_ASK_PERMISSION", "1".to_string()), ("FAKE_LOG", log.path().display().to_string())];
+    if suggest {
+        envs.push(("FAKE_SUGGEST", "1".into()));
+    }
+    let mut sp = spec(&envs);
     sp.permission = edgemate_lib::config::PermissionMode::Ask;
     let (_c, crx) = oneshot::channel();
     std::mem::forget(_c);
@@ -257,8 +265,9 @@ async fn ask_mode_answer(answer: edgemate_lib::agent::approval::ApprovalAnswer) 
     let turn = tokio::spawn(async move { b2.prompt(Prompt::text("hi"), tx, no_stop()).await });
     let id = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let Some(AgentEvent::Approval { id, kind, title, .. }) = rx.recv().await {
+            if let Some(AgentEvent::Approval { id, kind, title, always, .. }) = rx.recv().await {
                 assert_eq!((kind, title.as_str()), (ToolKind::Command, "rm -rf build"));
+                assert_eq!(always, suggest, "Always allow only when Claude suggests a rule");
                 break id;
             }
         }
@@ -279,6 +288,31 @@ async fn in_ask_mode_a_request_waits_for_allow() {
     let (l, evs) = ask_mode_answer(edgemate_lib::agent::approval::ApprovalAnswer::Once).await;
     assert!(l.contains("permission:allow"), "{l}");
     assert!(evs.iter().any(|e| matches!(e, AgentEvent::ApprovalDone { .. })), "{evs:?}");
+}
+
+#[tokio::test]
+async fn always_allow_sends_claudes_suggested_rules() {
+    let (l, _) = ask_mode_answer_with(edgemate_lib::agent::approval::ApprovalAnswer::Always, true).await;
+    assert!(l.contains("permission:allow:rules=1"), "{l}");
+}
+
+#[tokio::test]
+async fn a_mode_change_applies_to_the_next_turn_of_a_live_session() {
+    use edgemate_lib::agent::manager::AgentBackend;
+    let log = tmp();
+    let mut sp = spec(&[("FAKE_ASK_PERMISSION", "1".into()), ("FAKE_LOG", log.path().display().to_string())]);
+    sp.permission = edgemate_lib::config::PermissionMode::Ask;
+    let (_c, crx) = oneshot::channel();
+    std::mem::forget(_c);
+    let b = ClaudeBackend::spawn(sp, "c-live".into(), std::env::temp_dir(), SpawnOpts::default(), crx, &Prompt::text("hi")).await.expect("spawn");
+    b.set_permission(edgemate_lib::config::PermissionMode::Full);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::time::timeout(Duration::from_secs(5), b.prompt(Prompt::text("hi"), tx, no_stop())).await.expect("turn hung");
+    let l = logged(log.path());
+    assert!(l.contains("set_permission_mode:bypassPermissions"), "{l}");
+    assert!(l.contains("permission:allow"), "Full answers by itself: {l}");
+    assert!(!drain(&mut rx).iter().any(|e| matches!(e, AgentEvent::Approval { .. })));
+    b.shutdown().await;
 }
 
 #[tokio::test]

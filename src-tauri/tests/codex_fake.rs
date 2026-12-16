@@ -341,6 +341,24 @@ async fn in_ask_mode_a_sandbox_permission_request_waits_and_deny_grants_nothing(
 }
 
 #[tokio::test]
+async fn a_mode_change_goes_with_the_next_turn() {
+    use edgemate_lib::agent::manager::AgentBackend;
+    let log = tmp();
+    let mut sp = spec(&[("FAKE_APPROVAL", "1".into()), ("FAKE_LOG", log.path().display().to_string())]);
+    sp.permission = edgemate_lib::config::PermissionMode::Ask;
+    let (_c, crx) = oneshot::channel();
+    std::mem::forget(_c);
+    let b = CodexBackend::spawn(sp, "c-live".into(), std::env::temp_dir(), SpawnOpts::default(), crx).await.expect("spawn");
+    b.set_permission(edgemate_lib::config::PermissionMode::Full);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    tokio::time::timeout(Duration::from_secs(5), b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false)))).await.expect("turn hung");
+    let l = logged(log.path());
+    assert!(l.contains(r#"turn-perm:{"a":"never","s":"dangerFullAccess","r":null}"#), "{l}");
+    assert!(l.contains(r#"approval:"accept""#), "Full answers by itself: {l}");
+    b.shutdown().await;
+}
+
+#[tokio::test]
 async fn permissions_request_is_granted() {
     let log = tmp();
     let b = start(&[("FAKE_PERMISSIONS", "1".into()), ("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;

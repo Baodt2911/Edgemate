@@ -7,8 +7,12 @@
 use super::{AgentEvent, EventTx, ToolKind};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::oneshot;
+
+/// A live session's permission mode: set at start from its spec, changed by Settings
+/// (`SessionManager::set_permission`) and read at each turn and each permission request.
+pub type ModeCell = Arc<Mutex<crate::config::PermissionMode>>;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

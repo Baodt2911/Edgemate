@@ -54,8 +54,9 @@ enum Cmd {
 /// State shared between the backend handle and its connection task.
 #[derive(Default)]
 struct Shared {
-    /// Not Full access: a permission request waits for the user (`approval::BROKER`).
-    ask: AtomicBool,
+    /// The session's permission mode as set now: not Full access, a permission request waits for
+    /// the user (`approval::BROKER`); in Full access Edgemate answers it (agy always asks).
+    mode: Mutex<crate::config::PermissionMode>,
     /// The chat this session belongs to (for the approval broker).
     conv: Mutex<String>,
     sink: Mutex<Option<EventTx>>,
@@ -338,7 +339,7 @@ impl AcpBackend {
         let (ready_tx, ready_rx) = oneshot::channel::<Result<(), StartError>>();
         let ready = Arc::new(Mutex::new(Some(ready_tx)));
         let shared = Arc::new(Shared::default());
-        shared.ask.store(cmd.permission != crate::config::PermissionMode::Full, SeqCst);
+        *shared.mode.lock().unwrap() = cmd.permission;
         *shared.conv.lock().unwrap() = conv_id.clone();
         let cid = conv_id.clone();
         let grace = opts.cancel_grace;
@@ -417,7 +418,7 @@ impl AcpBackend {
                         async move |req: RequestPermissionRequest, responder, _c| {
                             // Not Full access: the user answers on a card; the reply goes once they
                             // do (this handler returns at once, so updates keep flowing).
-                            if !s_perm.stopping() && s_perm.ask.load(SeqCst) {
+                            if !s_perm.stopping() && *s_perm.mode.lock().unwrap() != crate::config::PermissionMode::Full {
                                 let f = &req.tool_call.fields;
                                 let kind = f.kind.as_ref().map(map_tool).unwrap_or(ToolKind::Other);
                                 let title = f.title.clone().unwrap_or_default();
@@ -472,6 +473,8 @@ impl AcpBackend {
                                 }
                             };
                             let (mut cur_model, mut cur_effort): (Option<String>, Option<String>) = (None, None);
+                            // agy starts in its `default` mode (asks before edits and commands).
+                            let mut cur_mode: Option<String> = Some("default".into());
                             let sid = match resume {
                                 Some(_) if !load_ok => {
                                     fail(StartError::ResumeFailed);
@@ -550,7 +553,9 @@ impl AcpBackend {
                                 // Model and thinking level are session config options; set only on change,
                                 // remembered only once the agent accepted them. Stop wins over a slow reply.
                                 let (mut setup_failed, mut abandoned) = (false, false);
-                                for (config, want, cur) in [("model", &prompt.model, &mut cur_model), ("thought_level", &prompt.effort, &mut cur_effort)] {
+                                // agy's own mode follows the session's (Settings may have changed it).
+                                let want_mode = Some(super::launch::agy_mode_id(*shared.mode.lock().unwrap()).to_string());
+                                for (config, want, cur) in [("model", &prompt.model, &mut cur_model), ("thought_level", &prompt.effort, &mut cur_effort), ("mode", &want_mode, &mut cur_mode)] {
                                     if want.is_none() || want == cur || turn_cancelled.load(SeqCst) {
                                         continue;
                                     }
@@ -564,6 +569,9 @@ impl AcpBackend {
                                     tokio::select! {
                                         r = req => match r {
                                             Ok(_) => *cur = want.clone(),
+                                            // An agy without a `mode` option still runs: Edgemate's
+                                            // own answers keep the chosen mode (only edits differ).
+                                            Err(_) if config == "mode" => *cur = want.clone(),
                                             Err(_) => { setup_failed = true; break; }
                                         },
                                         // Stopped with the request unanswered: the agent may still apply it
@@ -803,6 +811,10 @@ impl super::manager::AgentBackend for AcpBackend {
 
     fn is_alive(&self) -> bool {
         !self.shared.dead.load(SeqCst) && self.task.lock().unwrap().as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    fn set_permission(&self, mode: crate::config::PermissionMode) {
+        *self.shared.mode.lock().unwrap() = mode;
     }
 
     fn native_id(&self) -> Option<String> {

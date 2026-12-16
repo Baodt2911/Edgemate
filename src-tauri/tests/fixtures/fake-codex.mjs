@@ -120,6 +120,7 @@ rl.on("line", (line) => {
       if (env.FAKE_USAGE_ON_RESUME === "1") usage(thread, "tu-0", 7000, 258400);
       return out({ id: m.id, result: { thread: { id: thread, model: "gpt-fake", reasoningEffort: "medium" } } });
     case "turn/start": {
+      if (m.params.approvalPolicy || m.params.sandboxPolicy) log("turn-perm:" + JSON.stringify({ a: m.params.approvalPolicy ?? null, s: m.params.sandboxPolicy?.type ?? null, r: m.params.approvalsReviewer ?? null }));
       if (env.FAKE_TURN_START_ERR === "1") return out({ id: m.id, error: { code: -32600, message: "refused" } });
       log("prompt");
       log("turn:" + JSON.stringify({ input: m.params.input, model: m.params.model ?? null, effort: m.params.effort ?? null }));

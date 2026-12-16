@@ -39,6 +39,8 @@ pub trait AgentBackend: Send + Sync {
     async fn steer(&self, _p: Prompt) -> Result<(), SteerError> {
         Err(SteerError::Unsupported)
     }
+    /// The permission mode changed in Settings: it applies from this session's next turn.
+    fn set_permission(&self, _mode: crate::config::PermissionMode) {}
 }
 
 /// Why a message could not join the running turn.
@@ -923,6 +925,16 @@ impl SessionManager {
     }
 
     /// Stop the conversation's current turn (starting or running), whichever it is.
+    /// Every live session of `agent` takes `mode` from its next turn.
+    pub fn set_permission(&self, agent: AgentKind, mode: crate::config::PermissionMode) {
+        let g = self.lock();
+        for ((_, k), e) in g.sessions.iter() {
+            if *k == agent {
+                e.backend.set_permission(mode);
+            }
+        }
+    }
+
     pub async fn cancel(&self, conv_id: &str) {
         self.stop(conv_id, None).await;
     }
