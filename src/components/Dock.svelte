@@ -1205,6 +1205,12 @@
         return;
       case "status":
         showCard("status");
+        // The sign-in state is read at start and in Settings: read it now if the dock has none yet.
+        {
+          const k = agent;
+          const st = providers.find((p) => p.agent === k)?.auth_status;
+          if (st === undefined || st === "loading") api.refreshProvider(k).then((p) => (providers = putBy(providers, p))).catch(() => {});
+        }
         return;
       case "context":
         showCard("context");

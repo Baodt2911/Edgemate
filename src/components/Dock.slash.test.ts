@@ -205,6 +205,14 @@ describe("dock / commands", () => {
     await settle();
     expect(fake.refreshProvider).toHaveBeenCalledWith("claude");
   });
+  it("/status reads the sign-in state when the dock does not have it yet", async () => {
+    await firstLaunch("claude");
+    fake.refreshProvider.mockClear();
+    await command("/status");
+    expect(fake.refreshProvider).toHaveBeenCalledWith("claude");
+    await settle();
+    expect(card()!.textContent).not.toContain("loading");
+  });
   it("a dock command runs while an answer runs", async () => {
     await firstLaunch("claude");
     await command("hi");
