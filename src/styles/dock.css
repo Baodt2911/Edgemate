@@ -150,7 +150,7 @@ button{font:inherit;color:inherit}
 /* The sentence takes its own line; the two buttons sit under it, right-aligned, never wrapped inside. */
 .unknowncmd .ut{flex:1 1 100%;min-width:0;overflow-wrap:anywhere}
 .unknowncmd .qa{flex:none;white-space:nowrap;padding:3px 9px;font-size:11.5px;line-height:1.4}
-.unknowncmd .send{margin-left:auto}
+.unknowncmd .uc-send{margin-left:auto}
 .aci .d{color:var(--mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .aci.sel,.aci:hover{background:var(--g3, rgba(255,255,255,.08))}
 

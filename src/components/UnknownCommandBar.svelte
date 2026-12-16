@@ -6,6 +6,6 @@
 
 <div class="unknowncmd" role="status" data-focus="keep">
   <span class="ut">{t("unknownCmd", lang, { token, agent: agentName })}</span>
-  <button type="button" class="qa send" onclick={onsend}>{t("sendAsMessage", lang)}</button>
-  <button type="button" class="qa term" onclick={onterminal}>{t("openInTerminal", lang)}</button>
+  <button type="button" class="qa uc-send" onclick={onsend}>{t("sendAsMessage", lang)}</button>
+  <button type="button" class="qa uc-term" onclick={onterminal}>{t("openInTerminal", lang)}</button>
 </div>

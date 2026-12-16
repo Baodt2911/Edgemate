@@ -58,7 +58,9 @@ describe("composer / commands", () => {
     expect(document.querySelector(".unknowncmd")).not.toBeNull();
     expect(s.onsend).not.toHaveBeenCalled();
     expect(ta().value).toBe("/nope");
-    (document.querySelector(".unknowncmd .send") as HTMLButtonElement).click();
+    // Its buttons must not share a class with the composer's round Send button (`.send` sizes it 34 px).
+    expect(document.querySelector(".unknowncmd .send")).toBeNull();
+    (document.querySelector(".unknowncmd .uc-send") as HTMLButtonElement).click();
     flushSync();
     expect(s.onsend).toHaveBeenCalledWith("/nope", []);
     expect(document.querySelector(".unknowncmd")).toBeNull();
@@ -81,7 +83,7 @@ describe("composer / commands", () => {
     await type("/nope");
     await press("Escape");
     await press("Enter");
-    (document.querySelector(".unknowncmd .term") as HTMLButtonElement).click();
+    (document.querySelector(".unknowncmd .uc-term") as HTMLButtonElement).click();
     flushSync();
     expect(s.oncommand).toHaveBeenCalledWith({ name: "nope", description: "", tier: "terminal" });
   });
@@ -151,7 +153,7 @@ describe("composer / commands", () => {
     await type("/nope");
     await press("Escape");
     await press("Enter", { ctrlKey: true });
-    (document.querySelector(".unknowncmd .send") as HTMLButtonElement).click();
+    (document.querySelector(".unknowncmd .uc-send") as HTMLButtonElement).click();
     flushSync();
     expect(s.onsendnow).toHaveBeenCalledWith("/nope", []);
     expect(s.onqueue).not.toHaveBeenCalled();

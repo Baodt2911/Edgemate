@@ -339,7 +339,7 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     if (box.value !== "/nope") throw Error("the draft changed");
     for (const b of all(".unknowncmd .qa")) if (b.getBoundingClientRect().height > 30) throw Error("a bar button wraps: " + b.textContent);
     if (q(".cmdcard")) throw Error("a card is left");
-    await press("send as message", q(".unknowncmd .send"), () => !q(".unknowncmd") && calls("send_prompt") === sends + 1);
+    await press("send as message", q(".unknowncmd .uc-send"), () => !q(".unknowncmd") && calls("send_prompt") === sends + 1);
     const anchor = getSelection().anchorNode;
     if (anchor && (anchor.nodeType === 1 ? anchor : anchor.parentElement)?.closest(".unknowncmd")) throw Error("a caret was left in the bar");
     document.title = "WEBKIT PASS slash";
