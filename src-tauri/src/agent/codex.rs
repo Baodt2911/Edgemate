@@ -144,11 +144,12 @@ fn approval_card(method: &str, p: &Value) -> (ToolKind, String, bool) {
             let t = [s("grantRoot"), s("reason")].into_iter().find(|t| !t.is_empty()).unwrap_or_default();
             (ToolKind::FileEdit, t, true)
         }
-        // Network or file-system access beyond the sandbox, for this turn: the card shows exactly
-        // what is asked (the paths included), the grant being for this turn only.
+        // Network or file-system access beyond the sandbox: the card shows exactly what is asked
+        // (the paths included). Allow once grants it for this turn, Always for the session
+        // (`PermissionGrantScope` turn | session, app-server-protocol v2 at rust-v0.178.0).
         _ => {
             let asked: serde_json::Map<String, Value> = ["network", "fileSystem"].into_iter().filter_map(|k| p.pointer(&format!("/permissions/{k}")).filter(|v| !v.is_null()).map(|v| (k.to_string(), v.clone()))).collect();
-            (ToolKind::Other, format!("permissions (this turn): {}", Value::Object(asked)), false)
+            (ToolKind::Other, format!("permissions: {}", Value::Object(asked)), true)
         }
     }
 }
@@ -157,7 +158,13 @@ fn approval_card(method: &str, p: &Value) -> (ToolKind, String, bool) {
 fn user_reply(method: &str, p: &Value, a: super::approval::ApprovalAnswer) -> Value {
     use super::approval::ApprovalAnswer::*;
     match method {
-        "item/permissions/requestApproval" => approval_reply(method, p, !matches!(a, Once | Always)).unwrap_or(Value::Null),
+        "item/permissions/requestApproval" => {
+            let mut r = approval_reply(method, p, !matches!(a, Once | Always)).unwrap_or(Value::Null);
+            if a == Always {
+                r["scope"] = json!("session");
+            }
+            r
+        }
         "execCommandApproval" | "applyPatchApproval" => json!({ "decision": match a { Once => "approved", Always => "approved_for_session", Deny => "denied", Stop => "abort" } }),
         _ => json!({ "decision": match a { Once => "accept", Always => "acceptForSession", Deny => "decline", Stop => "cancel" } }),
     }

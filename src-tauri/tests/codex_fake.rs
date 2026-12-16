@@ -359,6 +359,34 @@ async fn a_mode_change_goes_with_the_next_turn() {
 }
 
 #[tokio::test]
+async fn in_ask_mode_always_grants_a_sandbox_permission_for_the_session() {
+    use edgemate_lib::agent::approval::{ApprovalAnswer, BROKER};
+    let log = tmp();
+    let mut sp = spec(&[("FAKE_PERMISSIONS", "1".into()), ("FAKE_LOG", log.path().display().to_string())]);
+    sp.permission = edgemate_lib::config::PermissionMode::Ask;
+    let (_c, crx) = oneshot::channel();
+    std::mem::forget(_c);
+    let b = Arc::new(CodexBackend::spawn(sp, "c-perm-s".into(), std::env::temp_dir(), SpawnOpts::default(), crx).await.expect("spawn"));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let b2 = b.clone();
+    let turn = tokio::spawn(async move { b2.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await });
+    let (id, always) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(AgentEvent::Approval { id, always, .. }) = rx.recv().await {
+                break (id, always);
+            }
+        }
+    })
+    .await
+    .expect("an approval event");
+    assert!(always, "Codex can grant it for the session");
+    assert!(BROKER.answer("c-perm-s", &id, ApprovalAnswer::Always));
+    tokio::time::timeout(Duration::from_secs(5), turn).await.expect("turn hung").unwrap();
+    assert!(logged(log.path()).contains(r#"permissions:{"permissions":{"network":{"enabled":true}},"scope":"session"}"#), "{}", logged(log.path()));
+    b.shutdown().await;
+}
+
+#[tokio::test]
 async fn permissions_request_is_granted() {
     let log = tmp();
     let b = start(&[("FAKE_PERMISSIONS", "1".into()), ("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
