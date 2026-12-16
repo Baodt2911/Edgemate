@@ -6,18 +6,23 @@
   import { composerHeight } from "$lib/composerSize";
   import { checkImage, fill, hasPlace, hasPlaces, removeImage, reserve, syncTokens, MAX_IMAGES, type Att } from "$lib/attachments";
   import * as api from "$lib/api";
-  import { acceptAt, edgemateCommands, rank, trigger, type Trigger } from "$lib/autocomplete";
+  import { acceptAt, rank, trigger, type Trigger } from "$lib/autocomplete";
+  import { classify, commandsFor, dockCommands, type SlashCommand } from "$lib/slashCommands";
+  import UnknownCommandBar from "./UnknownCommandBar.svelte";
   import { submitDraft } from "$lib/draft";
   import Suggest, { type SuggestItem } from "./Suggest.svelte";
 
-  let { onDraftChange = () => {}, onneed = () => {}, onorphan = () => {}, dragging = false, lang, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, onlocal, rings, onqueue = () => false, onsendnow = () => false, onsendfirst = () => {} }: {
+  let { onDraftChange = () => {}, onneed = () => {}, onorphan = () => {}, dragging = false, lang, agent, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, oncommand, rings, onqueue = () => false, onsendnow = () => false, onsendfirst = () => {} }: {
     onDraftChange?: () => void;
-    dragging?: boolean; lang: Lang; agentName: string; chip?: string; chipLocked?: boolean; onchip?: () => void; folderLabel: string; folderLocked?: boolean; running?: boolean;
+    dragging?: boolean; lang: Lang; agent: api.AgentKind; agentName: string; chip?: string; chipLocked?: boolean; onchip?: () => void; folderLabel: string; folderLocked?: boolean; running?: boolean;
     /** The agent's `/` commands; `skills` is null for agents without `$` (all but Codex). */
     commands?: api.CommandInfo[]; skills?: api.SkillInfo[] | null; cwd?: string;
     /** Returns false when the dock refused the send (the draft is then kept). */
     onsend: (text: string, atts: Att[]) => boolean; onstop: () => void; onfolder: () => void;
-    onerror: (key: MsgKey) => void; onimage: (url: string, label: string) => void; onlocal: (cmd: string) => void;
+    onerror: (key: MsgKey) => void; onimage: (url: string, label: string) => void;
+    /** A `/` command the dock answers or opens in a terminal (tier "dock" or "terminal"); the
+     *  agent's own commands are sent like a message. */
+    oncommand: (cmd: SlashCommand) => void;
     /** Images whose place is no longer in this draft (the user switched chats meanwhile). */
     /** While an answer runs: Enter queues the message, Ctrl+Enter sends it into the answer, or
      *  (with nothing typed) sends the first queued message now. */
@@ -42,6 +47,18 @@
 
   function closeAc() { trig = null; acItems = []; fileReq++; clearTimeout(fileTimer); }
 
+  // ---- / commands: Edgemate's, the agent's, and the TUI-only ones (opened in a terminal)
+  const describe = (n: string) => (dockCommands(agent).includes(n) ? t(("cmd_" + n) as MsgKey, lang) : t("cmd_terminal", lang, { agent: agentName }));
+  const slashCommands = $derived(commandsFor(agent, commands, describe));
+  /** A `/token` that is no command: shown in a bar until the user says what it is. */
+  let unknown = $state<string | null>(null);
+  function runCommand(cmd: SlashCommand) {
+    unknown = null;
+    closeAc();
+    text = "";
+    oncommand(cmd);
+  }
+
   function updateAc() {
     fileReq++; // a pending @ search belongs to the previous trigger
     clearTimeout(fileTimer);
@@ -58,11 +75,9 @@
       onneed();
     }
     if (tr.char === "/") {
-      const local = edgemateCommands.map((n) => ({ name: n, label: "/" + n, description: t(`cmd_${n}`, lang), insert: "/" + n, local: n }));
-      const own = new Set<string>(edgemateCommands);
-      const agent = commands.filter((c) => !own.has(c.name)).map((c) => ({ name: c.name, label: "/" + c.name, description: c.description, insert: "/" + c.name }));
+      const mark = { dock: t("mkDock", lang), agent: undefined, terminal: t("mkTerminal", lang) };
       acHead = t("acCommands", lang, { agent: agentName });
-      acItems = rank([...local, ...agent], tr.query);
+      acItems = rank(slashCommands.map((c) => ({ name: c.name, label: "/" + c.name, description: c.description, insert: "/" + c.name, mark: mark[c.tier], cmd: c })), tr.query);
     } else if (tr.char === "$") {
       if (!skills) {
         acHead = t("acNoDollar", lang, { agent: agentName });
@@ -94,10 +109,11 @@
     const now = trigger(text, caret);
     if (!now || now.char !== trig.char || now.start !== trig.start) { closeAc(); return; }
     if (now.char === "@" && "@" + now.start + ":" + now.query !== acFor) { closeAc(); return; }
-    if (it.local) {
-      text = text.slice(0, now.start) + text.slice(caret);
+    if (it.cmd && it.cmd.tier !== "agent") {
+      // The same path as typing it and pressing Enter.
+      text = text.slice(0, now.start) + "/" + it.cmd.name + text.slice(caret);
       closeAc();
-      onlocal(it.local);
+      submit(false);
       return;
     }
     const r = acceptAt(text, caret, now.char, it.insert);
@@ -284,6 +300,7 @@
 
   /** Typing may delete or duplicate a token: re-derive the images and keep the caret in place. */
   function input() {
+    unknown = null;
     queueMicrotask(updateAc);
     if (atts.length === 0) return;
     const caret = ta?.selectionStart ?? text.length;
@@ -302,9 +319,16 @@
     ta?.focus();
   }
 
-  function submit(now = false) {
+  function submit(now = false, asMessage = false) {
     // An image still being read (here or while this draft waited in another chat) is never sent as a placeholder.
     if (saving > 0 || hasPlaces(text)) { onerror("imagesSaving"); return; }
+    // A `/` command is classified once, here, before a send, a queue or a send into the answer.
+    if (!asMessage && atts.length === 0) {
+      const c = classify(text.trimEnd(), slashCommands);
+      if (c.kind === "command" && c.cmd.tier !== "agent") { runCommand(c.cmd); return; }
+      if (c.kind === "unknown") { unknown = c.token; closeAc(); return; }
+    }
+    unknown = null;
     if (running && now && !text.trim() && atts.length === 0) { onsendfirst(); return; }
     const r = submitDraft(text, atts, running ? (now ? onsendnow : onqueue) : onsend);
     if (r.text === "" && r.atts.length === 0) closeAc();
@@ -318,6 +342,7 @@
   function key(e: KeyboardEvent) {
     // Enter while an IME (e.g. Vietnamese Telex) is composing confirms the word, not the message.
     if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+    if (unknown && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); unknown = null; return; }
     if (trig) {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeAc(); return; }
       if (acItems.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
@@ -346,6 +371,9 @@
   {/if}
   {#if trig}
     <Suggest head={acHead} items={acItems} sel={acSel} empty={acEmpty} onpick={pickAc} />
+  {/if}
+  {#if unknown}
+    <UnknownCommandBar token={unknown} {agentName} {lang} onsend={() => { ta?.focus(); submit(false, true); }} onterminal={() => { const name = unknown!.slice(1); ta?.focus(); runCommand({ name, description: "", tier: "terminal" }); }} />
   {/if}
   <textarea onselect={onDraftChange} onselectionchange={onDraftChange} bind:this={ta} bind:value={text} rows="2" placeholder={t(running ? "runningPlaceholder" : "askPlaceholderImages", lang)} onkeydown={key} onkeyup={keyup} onpaste={paste} oninput={input} onclick={updateAc} onblur={() => setTimeout(closeAc, 120)}></textarea>
   <div class="crow">

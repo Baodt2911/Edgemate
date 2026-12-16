@@ -144,6 +144,10 @@ button{font:inherit;color:inherit}
 .ach{font-size:12px;color:var(--mut);padding:9px 12px 4px}
 .aci{display:flex;align-items:baseline;gap:10px;padding:7px 12px;cursor:pointer;font-size:13px}
 .aci .k{font-family:ui-monospace,monospace;color:var(--txt);white-space:nowrap}
+.aci .mk{margin-left:auto;flex:none;font-size:11px;color:var(--mut);opacity:.85;white-space:nowrap}
+/* A `/token` that is no command: a quiet bar above the editor, never a dialog. */
+.unknowncmd{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;padding:6px 10px 2px;font-size:12px;color:var(--mut)}
+.unknowncmd .ut{flex:1 1 140px;min-width:0;overflow-wrap:anywhere}
 .aci .d{color:var(--mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .aci.sel,.aci:hover{background:var(--g3, rgba(255,255,255,.08))}
 
