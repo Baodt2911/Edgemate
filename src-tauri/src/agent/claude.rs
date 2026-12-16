@@ -325,7 +325,7 @@ impl Conn {
             }
         });
         let (done, _) = oneshot::channel();
-        let _ = tx.send(AgentEvent::AutoTurn { conv_id: self.conv_id.clone() });
+        let _ = tx.send(AgentEvent::AutoTurn { conv_id: self.conv_id.clone(), agent: crate::config::AgentKind::Claude });
         self.auto = true;
         self.bg_done = false;
         self.turn = Some(Turn { events: tx, done, flag: Arc::new(AtomicBool::new(false)), deadline: None, auth_failed: false, rate_limited: false, waiting: vec![], queued: None, pending_model: None, pending_effort: None, accepted: true });

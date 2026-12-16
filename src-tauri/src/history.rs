@@ -586,23 +586,13 @@ impl History {
         Ok(seq)
     }
 
-    /// Move a saved conversation to another agent: its choice and the notice, in one write.
-    /// Returns false when there is no such conversation.
-    pub fn switch_choice(&self, conv: &str, c: &ConvChoice, code: &str, now: i64) -> R<bool> {
-        let mut db = self.db.lock().unwrap();
-        let tx = db.transaction()?;
-        let n = tx.execute("UPDATE conversations SET agent=?2, model=?3, effort=?4 WHERE id=?1", params![conv, agent_str(c.agent), c.model, c.effort])?;
-        if n == 0 {
-            return Ok(false);
-        }
-        let seq = Self::next_seq(&tx, conv)?;
-        tx.execute(
-            "INSERT INTO messages(conv, seq, role, text, agent, status, created_at) VALUES(?1, ?2, 'notice', ?3, ?4, 'done', ?5)",
-            params![conv, seq, code, agent_str(c.agent), now],
-        )?;
-        Self::touch(&tx, conv, now)?;
-        tx.commit()?;
-        Ok(true)
+    /// Move a saved conversation to another agent. Only its choice changes: the switch line is
+    /// written with the next question (`insert_send`), so switching without sending leaves no
+    /// trace in the transcript. Returns false when there is no such conversation.
+    pub fn switch_choice(&self, conv: &str, c: &ConvChoice) -> R<bool> {
+        let db = self.db.lock().unwrap();
+        let n = db.execute("UPDATE conversations SET agent=?2, model=?3, effort=?4 WHERE id=?1", params![conv, agent_str(c.agent), c.model, c.effort])?;
+        Ok(n > 0)
     }
 
     /// A send, all at once: the conversation (created on its first message), its choice, the
@@ -671,6 +661,19 @@ impl History {
             params![conv, now, folder, agent_str(c.agent), c.model, c.effort],
         )?;
         tx.execute("UPDATE conversations SET agent=?2, model=?3, effort=?4, running=1 WHERE id=?1", params![conv, agent_str(c.agent), c.model, c.effort])?;
+        // The first question to another agent than the one that answered last brings the switch
+        // line ("Claude → Codex"), just before it. The dock draws the same (`userMessage`).
+        let last: Option<Option<String>> =
+            tx.query_row("SELECT agent FROM messages WHERE conv=?1 AND role='assistant' ORDER BY seq DESC LIMIT 1", [conv], |r| r.get(0)).optional()?;
+        if let Some(Some(prev)) = last {
+            if prev != agent_str(c.agent) {
+                let n = Self::next_seq(tx, conv)?;
+                tx.execute(
+                    "INSERT INTO messages(conv, seq, role, text, agent, status, created_at) VALUES(?1, ?2, 'notice', ?3, ?4, 'done', ?5)",
+                    params![conv, n, format!("switched:{}", agent_str(c.agent)), agent_str(c.agent), now],
+                )?;
+            }
+        }
         let q = Self::next_seq(&tx, conv)?;
         tx.execute(
             "INSERT INTO messages(conv, seq, role, text, text_fold, status, created_at) VALUES(?1, ?2, 'user', ?3, ?4, 'done', ?5)",
@@ -1264,6 +1267,26 @@ mod tests {
         assert_eq!(c.messages[1].status, MsgStatus::Done);
         assert_eq!(c.messages[1].tools.len(), 1);
         assert_eq!(c.messages[2].text, "switched:claude");
+    }
+
+    #[test]
+    fn a_switch_line_is_written_with_the_first_question_to_the_new_agent() {
+        let h = mem();
+        let texts = |h: &History| h.load("c").unwrap().unwrap().messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+        let (_, a) = h.begin_send("c", "/w", &choice(AgentKind::Claude), "one", &[], 1).unwrap();
+        h.end_answer("c", a, MsgStatus::Done).unwrap();
+        // Switching (even back and forth) writes nothing to the transcript.
+        assert!(h.switch_choice("c", &choice(AgentKind::Agy)).unwrap());
+        assert!(h.switch_choice("c", &choice(AgentKind::Codex)).unwrap());
+        assert_eq!(texts(&h), vec!["one", ""]);
+        assert!(!h.switch_choice("gone", &choice(AgentKind::Codex)).unwrap());
+        // The question to the new agent brings the line, just before it.
+        let (_, a) = h.begin_send("c", "/w", &choice(AgentKind::Codex), "two", &[], 2).unwrap();
+        h.end_answer("c", a, MsgStatus::Done).unwrap();
+        assert_eq!(texts(&h), vec!["one", "", "switched:codex", "two", ""]);
+        // The same agent again, or back to the one that answered last: no line.
+        h.begin_send("c", "/w", &choice(AgentKind::Codex), "three", &[], 3).unwrap();
+        assert_eq!(texts(&h).iter().filter(|t| t.starts_with("switched:")).count(), 1);
     }
 
     #[test]

@@ -111,18 +111,22 @@ describe("collapseSwitchNotices", () => {
   const sw = (agent: string): Msg => ({ role: "notice", text: "switched:" + agent, tools: [] });
   const shown = (list: Msg[]) => collapseSwitchNotices(list).map((x) => x.m.text.startsWith("switched:") ? x.m.text : x.m.role);
   it("keeps only the last of several switches made in a row", () => {
-    expect(shown([user(), ai("codex"), sw("claude"), sw("agy"), sw("claude")])).toEqual(["user", "assistant", "switched:claude"]);
+    expect(shown([user(), ai("codex"), sw("claude"), sw("agy"), sw("claude"), user(), ai("claude")])).toEqual(["user", "assistant", "switched:claude", "user", "assistant"]);
+  });
+  it("hides a switch never sent to, or one the next answer did not come from (older chats)", () => {
+    expect(shown([user(), ai("codex"), sw("claude")])).toEqual(["user", "assistant"]);
+    expect(shown([user(), ai("claude"), sw("codex"), user(), ai("claude")])).toEqual(["user", "assistant", "user", "assistant"]);
   });
   it("shows nothing when the switches end where they began", () => {
     expect(shown([user(), ai("codex"), sw("claude"), sw("agy"), sw("codex")])).toEqual(["user", "assistant"]);
   });
-  it("keeps a switch that follows no answer of that agent yet", () => {
-    expect(shown([user(), ai("codex"), sw("claude"), user(), ai("claude"), sw("agy")])).toEqual(["user", "assistant", "switched:claude", "user", "assistant", "switched:agy"]);
+  it("keeps a switch followed by that agent's answer", () => {
+    expect(shown([user(), ai("codex"), sw("claude"), user(), ai("claude"), sw("agy"), user(), ai("agy")])).toEqual(["user", "assistant", "switched:claude", "user", "assistant", "switched:agy", "user", "assistant"]);
   });
   it("leaves other notices alone and keeps each message's own index", () => {
-    const list: Msg[] = [user(), ai("codex"), { role: "notice", text: "context_moved", tools: [] }, sw("claude"), sw("agy")];
+    const list: Msg[] = [user(), ai("codex"), { role: "notice", text: "context_moved", tools: [] }, sw("claude"), sw("agy"), user(), ai("agy")];
     const out = collapseSwitchNotices(list);
-    expect(out.map((x) => x.i)).toEqual([0, 1, 2, 4]);
+    expect(out.map((x) => x.i)).toEqual([0, 1, 2, 4, 5, 6]);
   });
 });
 
@@ -265,5 +269,36 @@ describe("work beside the answer", () => {
     expect(s.messages.at(-1)!.agentStatus).toEqual({ code: "retrying", attempt: 2, max: 10, delayMs: 8000 });
     s = applyEvent(s, { type: "status", conv_id: "c1", code: "clear", attempt: null, max: null, delay_ms: null });
     expect(s.messages.at(-1)!.agentStatus).toBeUndefined();
+  });
+});
+
+import { removeTurn } from "./chatStore";
+describe("the switch line comes with the first message to the new agent", () => {
+  const by = (agent: "claude" | "codex" | "agy") => ({ agent, model: null });
+  const answered = (s: ReturnType<typeof createChat>) => applyEvent(s, { type: "turn_end", conv_id: "c1" } as never);
+  it("a send to another agent than the last answer's is preceded by one line", () => {
+    let s = answered(userMessage(createChat("c1"), "one", [], by("claude")));
+    s = userMessage(s, "two", [], by("codex"));
+    expect(s.messages.map((m) => m.role === "notice" ? m.text : m.role)).toEqual(["user", "assistant", "switched:codex", "user", "assistant"]);
+    expect(collapseSwitchNotices(s.messages).find((x) => x.m.role === "notice")?.from).toBe("claude");
+  });
+  it("no line for the first message, the same agent, or the agent that answered last", () => {
+    let s = answered(userMessage(createChat("c1"), "one", [], by("claude")));
+    s = answered(userMessage(s, "two", [], by("claude")));
+    expect(s.messages.some((m) => m.role === "notice")).toBe(false);
+  });
+  it("a refused send takes its line off screen with it", () => {
+    const s = userMessage(answered(userMessage(createChat("c1"), "one", [], by("claude"))), "two", [], by("codex"));
+    const mine = s.messages.findLast((m) => m.role === "user")!;
+    expect(collapseSwitchNotices(removeTurn(s, mine).messages).map((x) => x.m.role)).toEqual(["user", "assistant"]);
+  });
+  it("an answer the old agent gives by itself after the switch keeps its own name, and the next send still draws the line", () => {
+    let s = answered(userMessage(createChat("c1"), "one", [], { agent: "claude", model: "opus" }));
+    s = answered(applyEvent(s, { type: "auto_turn", conv_id: "c1", agent: "claude" }));
+    expect(s.messages.at(-1)).toMatchObject({ agent: "claude", model: "opus" });
+    s = answered(applyEvent(s, { type: "auto_turn", conv_id: "c1", agent: "agy" }));
+    expect(s.messages.at(-1)).toMatchObject({ agent: "agy", model: null });
+    s = userMessage(s, "two", [], by("codex"));
+    expect(collapseSwitchNotices(s.messages).find((x) => x.m.role === "notice")?.from).toBe("agy");
   });
 });

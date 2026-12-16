@@ -103,7 +103,7 @@ fn conv_of(ev: &AgentEvent) -> &str {
     match ev {
         AgentEvent::TextDelta { conv_id, .. }
         | AgentEvent::Thinking { conv_id }
-        | AgentEvent::AutoTurn { conv_id }
+        | AgentEvent::AutoTurn { conv_id, .. }
         | AgentEvent::Plan { conv_id, .. }
         | AgentEvent::Status { conv_id, .. }
         | AgentEvent::Task { conv_id, .. }
@@ -129,14 +129,17 @@ impl Recorder {
         self.turns.lock().unwrap().contains_key(conv)
     }
 
-    /// The agent started a turn by itself: a new answer (no question) for the chat's choice, marked
-    /// by a notice, recorded like any turn from here. None when the chat is not in the history.
+    /// The agent started a turn by itself: a new answer (no question) by `agent`, marked by a
+    /// notice, recorded like any turn from here. None when the chat is not in the history.
     pub fn begin_auto_turn(&self, conv: &str, agent: AgentKind, now: i64) -> Option<i64> {
         if self.turns.lock().unwrap().contains_key(conv) {
             return None; // a turn of this chat is still open: its events go there
         }
         let choice = self.history.choice(conv).ok().flatten()?;
-        let seq = self.history.begin_answer(conv, &choice, now).ok()?;
+        // The answer is the agent's that gives it, also when the chat was switched to another one
+        // meanwhile (the choice's model and level then belong to that other agent).
+        let by = if choice.agent == agent { choice } else { ConvChoice { agent, model: None, effort: None } };
+        let seq = self.history.begin_answer(conv, &by, now).ok()?;
         self.turns.lock().unwrap().insert(conv.to_string(), Rec { seq, agent, slash: false, accepted: true, native: None, lost: false, buf: String::new(), last: Instant::now() });
         self.notice(conv, "background_turn", now, Some(seq));
         Some(seq)
@@ -974,6 +977,25 @@ mod tests {
 
     fn notices(r: &Recorder) -> Vec<String> {
         r.take_live().into_iter().filter_map(|e| if let AgentEvent::Notice { code, .. } = e { Some(code) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_turn_by_itself_after_a_switch_is_the_answering_agents_and_the_next_send_draws_the_line() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Claude, "q", &[session(AgentKind::Claude, "s-1"), ev("accepted"), delta("first"), ev("end")]);
+        // Switched to Codex, nothing sent yet; Claude's background task then ends.
+        assert!(h.switch_choice("c", &ConvChoice { agent: AgentKind::Codex, model: Some("gpt".into()), effort: None }).unwrap());
+        let seq = r.begin_auto_turn("c", AgentKind::Claude, 5).expect("recorded");
+        r.on_event(&delta("after the task"), 6);
+        r.on_event(&ev("end"), 7);
+        let c = h.load("c").unwrap().unwrap();
+        let auto = c.messages.iter().find(|m| m.seq == seq).unwrap();
+        assert_eq!((auto.agent, auto.model.as_deref()), (Some(AgentKind::Claude), None));
+        assert_eq!(c.choice.agent, AgentKind::Codex, "the choice is left as the user set it");
+        // So the question to Codex still brings "Claude → Codex", as the dock draws it live.
+        h.begin_send("c", "/w", &ConvChoice { agent: AgentKind::Codex, model: None, effort: None }, "next", &[], 8).unwrap();
+        assert!(h.load("c").unwrap().unwrap().messages.iter().any(|m| m.text == "switched:codex"));
     }
 
     #[test]

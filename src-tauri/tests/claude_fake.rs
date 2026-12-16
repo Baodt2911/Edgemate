@@ -781,7 +781,7 @@ async fn a_turn_the_agent_starts_by_itself_after_a_background_task_is_reported()
     assert_eq!(
         idle,
         vec![
-            AgentEvent::AutoTurn { conv_id: "c1".into() },
+            AgentEvent::AutoTurn { conv_id: "c1".into(), agent: AgentKind::Claude },
             AgentEvent::Session { conv_id: "c1".into(), agent: AgentKind::Claude, native_id: "s-1".into() },
             AgentEvent::TextDelta { conv_id: "c1".into(), text: "BG done".into() },
             AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "end_turn".into() },

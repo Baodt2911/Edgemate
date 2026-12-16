@@ -100,8 +100,9 @@ pub enum ErrorCode {
 pub enum AgentEvent {
     TextDelta { conv_id: String, text: String },
     /// The agent started a turn by itself (a background task it ran finished after the answer):
-    /// a new answer with no question. Its events follow as usual, up to its TurnEnd.
-    AutoTurn { conv_id: String },
+    /// a new answer with no question. Its events follow as usual, up to its TurnEnd. `agent` is
+    /// the one that answers, which may no longer be the chat's choice (switched meanwhile).
+    AutoTurn { conv_id: String, agent: AgentKind },
     /// The agent's plan (todo list) changed. Shown, not recorded.
     Plan { conv_id: String, steps: Vec<PlanStep> },
     /// The agent compacts its context or retries a request. Shown, not recorded.

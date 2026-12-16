@@ -1082,8 +1082,8 @@
     if (!cfg) return;
     applyStored(api.setAgentChoice(agent, c.model, c.effort));
   }
-  /** Another agent continues the same chat: nothing is sent now; the next message carries the
-   *  earlier conversation to it (handoff, in Rust). */
+  /** Another agent continues the same chat: nothing is sent or shown now; the next message carries
+   *  the earlier conversation to it (handoff, in Rust) and brings the switch line. */
   async function pickAgent(k: api.AgentKind): Promise<boolean> {
     if (k === agent || switching) return false; // one change at a time
     if (!canSwitchAgent(chat)) { showToast(t("err_busy", lang), 3000); return false; }
@@ -1091,15 +1091,13 @@
     if (chat.messages.length) {
       const c = cfg?.choices?.[k];
       const convId = chat.convId;
-      // Shown only once Rust recorded it (a refused switch changes nothing); no send meanwhile.
+      // Applied only once Rust recorded it (a refused switch changes nothing); no send meanwhile.
       switching = true;
       const err = await api.switchAgent(convId, { agent: k, model: c?.model ?? null, effort: c?.effort ?? null }).then(() => null, (e) => String(e));
       switching = false;
       if (err !== null) { showToast(t(err.includes("busy") ? "err_busy" : err.includes("storage_unavailable") ? "err_storage" : "err_history", lang), 3000); return false; }
       if (chat.convId !== convId) return false;
-      clearDocumentCaret();
-      chat = { ...chat, messages: [...chat.messages, { role: "notice", text: "switched:" + k, tools: [] }] };
-      followEnd(3);
+      // No line yet: "Claude → Codex" is drawn with the next message sent (userMessage).
     }
     agent = k;
     convChoice = null;
@@ -1317,8 +1315,8 @@
         {/if}
       </div>
     {/if}
-    {#each collapseSwitchNotices(chat.messages) as { m, i } (chat.convId + ":" + i)}
-      <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} tools={m.tools} startedAt={m.startedAt} elapsedMs={m.elapsedMs} thinking={m.thinking ?? false} tasks={m.tasks ?? []} plan={m.plan} agentStatus={m.agentStatus} now={nowMs} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} />
+    {#each collapseSwitchNotices(chat.messages) as { m, i, from } (chat.convId + ":" + i)}
+      <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} tools={m.tools} startedAt={m.startedAt} elapsedMs={m.elapsedMs} thinking={m.thinking ?? false} tasks={m.tasks ?? []} plan={m.plan} agentStatus={m.agentStatus} now={nowMs} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} {from} {folder} />
     {/each}
     {#if chat.error}
       <div class="err">

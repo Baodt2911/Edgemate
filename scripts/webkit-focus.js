@@ -309,8 +309,10 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     const btn = q("button.act");
     if (!btn || btn.getAttribute("aria-expanded") !== "false") throw Error("no folded summary");
     await press("open details", btn, () => q(".calls .call") && btn.getAttribute("aria-expanded") === "true");
-    const titles = [...all(".calls .call:not(.task) .ct")].map(e => e.textContent);
-    if (titles.join("|") !== "npm test|Skill: brainstorming") throw Error("calls: " + titles);
+    // One line per call: what it did, then the command or the tool's argument.
+    const titles = [...all(".calls .call:not(.task) .ch")].map(e => [...e.querySelectorAll(".cv, .cn")].map(x => x.textContent).join(" "));
+    if (titles.join("|") !== "Chạy npm test|Skill brainstorming") throw Error("calls: " + titles);
+    for (const ch of all(".calls .call:not(.task) .ch")) if (ch.getBoundingClientRect().height > 30) throw Error("a call takes more than one line");
     await press("open output", q(".calls .call button.ch:not(:disabled)"), () => q(".calls pre")?.textContent === "3 passed");
     const row = q(".calls .call").getBoundingClientRect();
     if (row.right > innerWidth || row.left < 0) throw Error("a call overflows the dock");

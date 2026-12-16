@@ -6,7 +6,7 @@ export type ErrorCode = "not_found" | "auth_required" | "start_timeout" | "start
 export type AgentEvent =
   | { type: "text_delta"; conv_id: string; text: string }
   | { type: "thinking"; conv_id: string }
-  | { type: "auto_turn"; conv_id: string }
+  | { type: "auto_turn"; conv_id: string; agent?: AgentKind }
   | { type: "task"; conv_id: string; id: string; kind: TaskKind; title: string; background: boolean; state: TaskState; detail: string | null }
   | { type: "plan"; conv_id: string; steps: PlanStep[] }
   | { type: "status"; conv_id: string; code: "compacting" | "retrying" | "clear"; attempt: number | null; max: number | null; delay_ms: number | null }
@@ -73,13 +73,17 @@ export function canStartNewChat(s: ChatState): boolean {
   return !s.running;
 }
 
-/** Add the user's message and an empty assistant message (by `by`) that events will fill. */
+/** Add the user's message and an empty assistant message (by `by`) that events will fill. When
+ *  the last answer came from another agent, the switch line goes first: a switch shows only once
+ *  a message is sent to the new agent (Rust records it the same way in `insert_send`). */
 export function userMessage(s: ChatState, text: string, images: string[] = [], by: { agent: AgentKind; model: string | null } | null = null, now = Date.now()): ChatState {
+  const prev = s.messages.findLast((m) => m.role === "assistant")?.agent;
+  const line: Msg[] = by && prev && prev !== by.agent ? [{ role: "notice", text: SWITCHED + by.agent, tools: [] }] : [];
   return {
     ...s,
     running: true,
     error: undefined,
-    messages: [...s.messages, { role: "user", text, tools: [], images }, { role: "assistant", text: "", tools: [], agent: by?.agent ?? null, model: by?.model ?? null, startedAt: now }],
+    messages: [...s.messages, ...line, { role: "user", text, tools: [], images }, { role: "assistant", text: "", tools: [], agent: by?.agent ?? null, model: by?.model ?? null, startedAt: now }],
   };
 }
 
@@ -123,7 +127,9 @@ export function revertLastTurn(s: ChatState, keepUser = false): ChatState {
   return { ...s, messages: msgs, running: false };
 }
 
-/** Undo exactly the send whose user message is `mine` (and its empty answer), wherever it is. */
+/** Undo exactly the send whose user message is `mine` (and its empty answer), wherever it is. A
+ *  switch line it brought stays in the list but is no longer shown: no answer follows it
+ *  (`collapseSwitchNotices`), and a line from an older version may sit in the same place. */
 export function removeTurn(s: ChatState, mine: Msg): ChatState {
   const i = s.messages.indexOf(mine);
   if (i < 0) return s;
@@ -153,9 +159,12 @@ export function applyEvent(s: ChatState, ev: AgentEvent, now = Date.now()): Chat
     case "thinking":
       return { ...s, messages: patchLast(s, (m) => ({ ...m, thinking: true })) };
     case "auto_turn": {
-      // The agent continues by itself (a background task it ran finished): a new answer, no question.
+      // The agent continues by itself (a background task it ran finished): a new answer, no question,
+      // by the agent that gives it (the chat may have been switched to another one meanwhile).
       const last = s.messages.findLast((m) => m.role === "assistant");
-      return { ...s, running: true, error: undefined, messages: [...s.messages, { role: "assistant", text: "", tools: [], agent: last?.agent ?? null, model: last?.model ?? null, startedAt: now }] };
+      const agent = ev.agent ?? last?.agent ?? null;
+      const model = last?.agent === agent ? last?.model ?? null : null;
+      return { ...s, running: true, error: undefined, messages: [...s.messages, { role: "assistant", text: "", tools: [], agent, model, startedAt: now }] };
     }
     case "task": {
       const t: TaskInfo = { id: ev.id, kind: ev.kind, title: ev.title, background: ev.background, state: ev.state, detail: ev.detail };
@@ -209,19 +218,26 @@ export function applyEvent(s: ChatState, ev: AgentEvent, now = Date.now()): Chat
 }
 
 const SWITCHED = "switched:";
-/** What the transcript shows: of several agent switches in a row only the last one counts, and
- *  none when it only leads back to the agent that answered last. Each item keeps its place `i`
- *  in the stored list (the stored messages are not changed). */
-export function collapseSwitchNotices(messages: Msg[]): { m: Msg; i: number }[] {
+/** What the transcript shows. A switch line counts only when the next answer after it is by the
+ *  agent it names and that agent is not the one that answered last: chats saved before switches
+ *  were recorded at send time can hold rows for switches never sent to, made in a row or undone,
+ *  and a refused send leaves its line with no answer. Each item keeps its place `i` in the stored
+ *  list (the stored messages are not changed); a switch line also gets `from`, the agent that
+ *  answered before it. */
+export function collapseSwitchNotices(messages: Msg[]): { m: Msg; i: number; from?: AgentKind | null }[] {
   const isSwitch = (m: Msg | undefined) => m?.role === "notice" && m.text.startsWith(SWITCHED);
-  const out: { m: Msg; i: number }[] = [];
+  const out: { m: Msg; i: number; from?: AgentKind | null }[] = [];
   let lastAnswer: string | null | undefined;
   messages.forEach((m, i) => {
     if (m.role === "assistant") lastAnswer = m.agent;
     if (!isSwitch(m)) { out.push({ m, i }); return; }
     if (isSwitch(messages[i + 1])) return; // a later switch replaces this one
-    if (m.text.slice(SWITCHED.length) === lastAnswer) return; // back where the last answer came from
-    out.push({ m, i });
+    const to = m.text.slice(SWITCHED.length);
+    if (to === lastAnswer) return; // back where the last answer came from
+    let next: Msg | undefined;
+    for (let j = i + 1; j < messages.length && !next; j++) if (messages[j].role === "assistant") next = messages[j];
+    if (next?.agent !== to) return; // never sent to, or the next answer came from someone else
+    out.push({ m, i, from: (lastAnswer ?? null) as AgentKind | null });
   });
   return out;
 }

@@ -247,6 +247,8 @@
       await until("switch " + i, () => switches.length === i + 1 && tab.matches(".on"));
       if (getSelection().anchorNode === tab || switches[i] !== ["claude", "agy", "codex"][i % 3])
         throw Error("stale caret or wrong agent at " + i);
+      // A switch draws nothing until a message goes to the new agent.
+      if (all(".switchline").length !== Math.min(i, 7)) throw Error("a switch line before its message at " + i);
       await until("model list", () => all(".mo").length === models.length);
       const modelIndex = i === 29 ? 0 : i % 2;
       click(all(".mo")[modelIndex]);
@@ -268,9 +270,10 @@
         await until("visible and focused", () => !q(".dock.away") && document.activeElement === box);
       }
     }
-    // 22 switches after the last reply are one line (or none), and every earlier gap is one line at most.
-    // One line after each of the 8 replies (the 22 switches after the last one are a single line), no boxed notice.
-    if (all(".switchline").length !== 8 || all(".notice").length) throw Error("switch lines: " + all(".switchline").length + ", expected 8");
+    // One "from → to" line before each of the 7 replies that came from another agent than the one
+    // before; the 22 switches after the last reply draw none (nothing was sent), no boxed notice.
+    if (all(".switchline").length !== 7 || all(".notice").length) throw Error("switch lines: " + all(".switchline").length + ", expected 7");
+    if (all(".switchline .sw").length !== 14) throw Error("each switch line names both agents");
     if (all(".who img.agico").length !== 8) throw Error("each answer shows its agent icon");
     for (const who of all(".who")) if (who.scrollWidth > who.clientWidth + 1) throw Error("answer label overflows at " + innerWidth);
     // A long chat should end above the floating editor, including when it grows.

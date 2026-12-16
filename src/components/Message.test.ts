@@ -26,6 +26,14 @@ describe("Message labels", () => {
     expect(document.querySelector(".switchline")!.textContent).toContain("Switched to Claude");
     expect(document.querySelector(".notice")).toBeNull();
   });
+  it("a switch after an answer reads from → to, with both agents' icons", () => {
+    render({ role: "notice", text: "switched:codex", from: "claude" });
+    const line = document.querySelector(".switchline")!;
+    expect(line.textContent!.replace(/\s+/g, " ").trim()).toBe("Claude → Codex");
+    expect(line.querySelectorAll("img.agico").length).toBe(2);
+    expect(line.querySelector(".to")!.textContent).toContain("Codex");
+    expect(line.getAttribute("aria-label")).toBe("Switched to Codex");
+  });
   it("other notices keep their box", () => {
     render({ role: "notice", text: "context_moved" });
     expect(document.querySelector(".notice")).not.toBeNull();

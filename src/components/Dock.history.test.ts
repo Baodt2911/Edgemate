@@ -356,10 +356,12 @@ describe("agent switch in a chat", () => {
     await settle();
     expect(selection.rangeCount).toBe(0);
     expect(fake.switchAgent).toHaveBeenCalledWith(conv, expect.objectContaining({ agent: "claude" }));
-    expect(document.body.textContent).toContain("Switched to Claude");
+    // Nothing is drawn until a message goes to the new agent; then "Codex → Claude".
+    expect(document.querySelector(".switchline")).toBeNull();
     type("next");
     enter();
     await settle();
+    expect(document.querySelector(".switchline")?.textContent?.replace(/\s+/g, " ").trim()).toBe("Codex → Claude");
     expect(fake.sendPrompt.mock.calls[1][0]).toBe(conv);
     expect(fake.sendPrompt.mock.calls[1][1]).toBe("claude");
   });

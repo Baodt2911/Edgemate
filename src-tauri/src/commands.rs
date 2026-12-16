@@ -600,10 +600,10 @@ fn emit_context(app: &AppHandle, recorder: &Recorder) {
 /// One event that came while no turn of the manager's ran (see `telemetry_sink`).
 async fn on_idle(app: &AppHandle, recorder: &Recorder, dropped: &mut HashSet<String>, agent: AgentKind, ev: AgentEvent) {
     let conv = match &ev {
-        AgentEvent::AutoTurn { conv_id } | AgentEvent::TurnEnd { conv_id, .. } | AgentEvent::Error { conv_id, .. } | AgentEvent::TextDelta { conv_id, .. } => conv_id.clone(),
+        AgentEvent::AutoTurn { conv_id, .. } | AgentEvent::TurnEnd { conv_id, .. } | AgentEvent::Error { conv_id, .. } | AgentEvent::TextDelta { conv_id, .. } => conv_id.clone(),
         _ => String::new(),
     };
-    if let AgentEvent::AutoTurn { conv_id } = &ev {
+    if let AgentEvent::AutoTurn { conv_id, .. } = &ev {
         // The previous turn's end may still be on its way to the history: wait for it (bounded).
         let mgr = app.state::<Agents>().0.clone();
         let mut opened = false;
@@ -956,16 +956,15 @@ pub fn send_target(h: &History, conv: &str, agent: AgentKind, fresh: bool) -> Re
     }
 }
 
-/// Switch a saved conversation to another agent: no turn may start meanwhile, none may be
-/// running, and the choice and its notice are written together.
+/// Switch a saved conversation to another agent: no turn may start meanwhile and none may be
+/// running. Only the choice is written; the switch line comes with the next question.
 pub fn switch_now(mgr: &SessionManager, h: &History, id: &str, choice: &ConvChoice) -> Result<(), String> {
     mgr.block(id);
     let r = (|| {
         if mgr.running(id) {
             return Err("busy".to_string());
         }
-        let code = format!("switched:{}", serde_json::to_value(choice.agent).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default());
-        match h.switch_choice(id, choice, &code, now_ms()) {
+        match h.switch_choice(id, choice) {
             Ok(true) => Ok(()),
             Ok(false) => Err("not_found".into()),
             Err(_) => Err("history_failed".into()),
@@ -1553,7 +1552,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_switch_is_written_whole_or_refused() {
+    async fn a_switch_changes_the_choice_or_is_refused() {
         use crate::agent::manager::SessionManager;
         use crate::config::AgentKind;
         let mgr = SessionManager::new(|_| crate::agent::launch::LaunchSpec { kind: AgentKind::Agy, program: "false".into(), args: vec![], envs: vec![] });
@@ -1565,8 +1564,8 @@ mod tests {
         mgr.release("c", t);
         assert_eq!(switch_now(&mgr, &h, "c", &claude), Ok(()));
         assert_eq!(h.choice("c").unwrap().unwrap().agent, AgentKind::Claude);
-        let last = h.load("c").unwrap().unwrap().messages.pop().unwrap();
-        assert_eq!(last.text, "switched:claude");
+        // No line yet: it comes with the next question (`insert_send`).
+        assert!(!h.load("c").unwrap().unwrap().messages.iter().any(|m| m.text.starts_with("switched:")));
         assert!(mgr.reserve_for("c", AgentKind::Claude).is_ok(), "the chat is not left blocked");
     }
 

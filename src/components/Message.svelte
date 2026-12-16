@@ -1,7 +1,8 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
   import { renderMarkdown } from "$lib/markdown";
-  import { activityLabel, type ActivitySummary } from "$lib/activity";
+  import type { ActivitySummary } from "$lib/activity";
+  import { rowHidesSomething, rowsSummary, rowVerb, toolRow } from "$lib/toolRow";
   import { noticeText, t, type Lang } from "$lib/i18n";
   import { splitTokens } from "$lib/attachments";
   import { agentMeta } from "$lib/agents";
@@ -9,7 +10,7 @@
   import type { AgentStatus, PlanStep, TaskInfo, ToolCall } from "$lib/chatStore";
   import { liveActivity, planProgress, turnTimeLabel } from "$lib/turnStatus";
 
-  let { role, text, agentName = "", agent = null, modelName = "", status = "done", activity = { commands: 0, files: 0, others: 0 }, running = false, lang, images = [], paths = [], onimage, tools = [], startedAt, elapsedMs, thinking = false, now = Date.now(), tasks = [], plan, agentStatus }: {
+  let { role, text, agentName = "", agent = null, modelName = "", status = "done", activity = { commands: 0, files: 0, others: 0 }, running = false, lang, images = [], paths = [], onimage, tools = [], startedAt, elapsedMs, thinking = false, now = Date.now(), tasks = [], plan, agentStatus, from = null, folder = null }: {
     role: "user" | "assistant" | "notice"; text: string; agentName?: string; agent?: AgentKind | null; modelName?: string; status?: MsgStatus; activity?: ActivitySummary; running?: boolean; lang: Lang;
     images?: string[]; paths?: string[]; onimage?: (url: string, label: string, path?: string) => void;
     /** The answer's tool calls, shown only when its summary is pressed. */
@@ -18,6 +19,10 @@
     tasks?: TaskInfo[]; plan?: PlanStep[]; agentStatus?: AgentStatus;
     /** The clock of a running turn (the dock ticks it once a second). */
     now?: number;
+    /** A switch line: the agent that answered before it (drawn as "from → to"). */
+    from?: AgentKind | null;
+    /** The chat's working folder: paths inside it are shown relative to it. */
+    folder?: string | null;
   } = $props();
 
   let open = $state(false);
@@ -28,11 +33,12 @@
     open = !open;
   }
   /** A call has something to show when it has output, or a title longer than the folded row. */
-  const expandable = (c: ToolCall) => !!c.output || c.title.includes("\n") || c.title.length > 80;
+  const rows = $derived(tools.map((c) => toolRow(c, folder)));
+  const expandable = (c: ToolCall, i: number) => !!c.output || rowHidesSomething(rows[i]);
   let openCalls = $state<Record<number, boolean>>({});
   const timeLabel = $derived(turnTimeLabel({ running, startedAt, elapsedMs, status }, now, lang));
   const live = $derived(running ? liveActivity({ thinking, text, tools, tasks, status: agentStatus }) : null);
-  const act = $derived(activityLabel(activity, lang));
+  const act = $derived(rowsSummary(rows, lang));
   const progress = $derived(planProgress(plan));
   const subagents = $derived(tasks.filter((x) => x.kind === "subagent"));
   const bg = $derived(tasks.filter((x) => x.kind !== "subagent"));
@@ -112,7 +118,18 @@
   </div>
 {:else if role === "notice"}
   {#if text.startsWith("switched:")}
-    <div class="switchline" role="separator">{noticeText(text, lang, (a) => agentMeta(a as AgentKind).name)}</div>
+    {@const label = noticeText(text, lang, (a) => agentMeta(a as AgentKind).name)}
+    {@const to = agentMeta(text.slice("switched:".length) as AgentKind)}
+    {#if from && from !== to.kind}
+      {@const f = agentMeta(from)}
+      <div class="switchline" role="separator" aria-label={label}>
+        <span class="sw"><img class="agico" class:inv={f.invert} src={f.icon} alt="" />{f.name}</span>
+        <span class="arrow" aria-hidden="true">→</span>
+        <span class="sw to"><img class="agico" class:inv={to.invert} src={to.icon} alt="" />{to.name}</span>
+      </div>
+    {:else}
+      <div class="switchline" role="separator">{label}</div>
+    {/if}
   {:else}
     <div class="notice">{noticeText(text, lang, (a) => agentMeta(a as AgentKind).name)}</div>
   {/if}
@@ -126,7 +143,7 @@
     {#if liveText}<div class="live" aria-live="polite"><span class="pulse" aria-hidden="true"></span>{liveText}</div>{/if}
     {#if text}<div class="md" use:codeButtons={html}>{@html html}</div>{/if}
     {#if summary}
-      <button type="button" class="act" aria-expanded={open} onclick={toggle}>{summary}<span class="chev" aria-hidden="true">{open ? "▾" : "▸"}</span></button>
+      <button type="button" class="act" aria-expanded={open} onclick={toggle}><span class="chev" aria-hidden="true">{open ? "▾" : "▸"}</span><span class="at">{summary}</span></button>
       {#if open}
         {#if plan?.length}
           <div class="sect">{t("sectionPlan", lang)}</div>
@@ -147,11 +164,18 @@
         {#if tools.length && (subagents.length || bg.length || plan?.length)}<div class="sect">{t("sectionCalls", lang)}</div>{/if}
         <div class="calls">
           {#each tools as c, i (i)}
+            {@const r = rows[i]}
             <div class="call" class:bad={c.ok === false}>
-              <button type="button" class="ch" aria-expanded={!!openCalls[i]} disabled={!expandable(c)} onclick={() => (openCalls[i] = !openCalls[i])}>
-                <span class="ct" class:full={openCalls[i]}>{c.title || c.kind}</span><span class="cs">{#if c.ok === false}<Icon name="x" />{#if c.exitCode != null}{" " + c.exitCode}{/if}{:else if c.ok}<Icon name="check" />{:else}…{/if}</span>
+              <button type="button" class="ch" aria-expanded={!!openCalls[i]} disabled={!expandable(c, i)} title={r.full} onclick={() => (openCalls[i] = !openCalls[i])}>
+                <span class="ci"><Icon name={r.verb === "ran" ? "term" : r.verb === "edited" ? "edit" : r.verb === "read" ? "file" : r.verb === "searched" ? "search" : "tool"} /></span>
+                {#if rowVerb(r, lang)}<span class="cv">{rowVerb(r, lang)}</span>{/if}
+                <span class="ct" class:mono={r.verb === "ran"}><span class="cn">{r.name || c.kind}{#if r.more}<span class="cm">{" +" + r.more}</span>{/if}</span>{#if r.dir}<span class="cd">{r.dir}</span>{/if}</span>
+                <span class="cs">{#if c.ok === false}<Icon name="x" />{#if c.exitCode != null}{" " + c.exitCode}{/if}{:else if c.ok}<Icon name="check" />{:else}…{/if}</span>
               </button>
-              {#if openCalls[i] && c.output}<pre>{c.output}</pre>{#if c.cut}<div class="cut">{t("outputCut", lang)}</div>{/if}{/if}
+              {#if openCalls[i]}
+                {#if r.full && rowHidesSomething(r)}<div class="cf">{r.full}</div>{/if}
+                {#if c.output}<pre>{c.output}</pre>{#if c.cut}<div class="cut">{t("outputCut", lang)}</div>{/if}{/if}
+              {/if}
             </div>
           {/each}
         </div>

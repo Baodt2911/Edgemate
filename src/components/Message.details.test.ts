@@ -24,8 +24,10 @@ describe("tool details", () => {
     expect(document.querySelector(".calls")).toBeNull();
     click(btn);
     expect(btn.getAttribute("aria-expanded")).toBe("true");
-    const rows = [...document.querySelectorAll(".calls .call")].map((r) => r.querySelector(".ct")!.textContent);
-    expect(rows).toEqual(["npm test", "Skill: superpowers:brainstorming", "src/a.rs"]);
+    // One line each: what it did, then the command, tool argument or file name, then its folder.
+    const rows = [...document.querySelectorAll(".calls .call")].map((r) => [...r.querySelectorAll(".cv, .cn, .cd")].map((e) => e.textContent).join(" "));
+    expect(rows).toEqual(["Ran npm test", "Skill superpowers:brainstorming", "Edited a.rs src"]);
+    expect(btn.textContent).toContain("Edited 1 file · ran 1 command · used 1 tool");
     click(btn);
     expect(document.querySelector(".calls")).toBeNull();
   });
@@ -52,14 +54,24 @@ describe("tool details", () => {
     expect(document.querySelector(".calls")).toBeNull();
     expect(document.activeElement).toBe(btn);
   });
-  it("let a call with several paths and no output show its whole title", () => {
+  it("let a call with several paths and no output show them all", () => {
     render({ text: "x", tools: [{ id: "a", kind: "file_edit", title: "a.rs\nb.rs\nc.rs\nd.rs", ok: true }], activity: { commands: 0, files: 1, others: 0 } });
+    expect(document.querySelector("button.act")!.textContent).toContain("Edited a.rs +3");
     click(document.querySelector("button.act"));
     const ch = document.querySelector(".calls .call button.ch") as HTMLButtonElement;
     expect(ch.disabled).toBe(false);
-    expect(document.querySelector(".call .ct.full")).toBeNull();
+    expect(document.querySelector(".call .cf")).toBeNull();
     click(ch);
-    expect(document.querySelector(".call .ct.full")).not.toBeNull();
+    expect(document.querySelector(".call .cf")!.textContent).toBe("a.rs\nb.rs\nc.rs\nd.rs");
+  });
+  it("show a read made by agy as its file name, the folder muted, the whole path on press", () => {
+    render({ text: "x", folder: "C:\\Users\\u", tools: [{ id: "a", kind: "other", title: "File /C:/Users/u/.gemini/skills/s/SKILL.md", ok: true }], activity: { commands: 0, files: 0, others: 1 } });
+    expect(document.querySelector("button.act")!.textContent).toContain("Read SKILL.md");
+    click(document.querySelector("button.act"));
+    expect(document.querySelector(".call .cn")!.textContent).toBe("SKILL.md");
+    expect(document.querySelector(".call .cd")!.textContent).toBe(".gemini/skills/s");
+    click(document.querySelector(".calls .call button.ch"));
+    expect(document.querySelector(".call .cf")!.textContent).toBe("C:/Users/u/.gemini/skills/s/SKILL.md");
   });
   it("show no summary button when nothing was used", () => {
     render({ text: "hi", tools: [], activity: { commands: 0, files: 0, others: 0 } });
@@ -110,7 +122,7 @@ describe("work beside the answer", () => {
       running: false, elapsedMs: 5000, status: "done",
     });
     const btn = document.querySelector("button.act")!;
-    expect(btn.textContent).toContain("Ran 1 command · 1 subagent(s) · 1/3 steps");
+    expect(btn.textContent).toContain("Ran ls · 1 subagent(s) · 1/3 steps");
     expect(document.querySelector(".turn")!.textContent).toContain("1/3 steps");
     click(btn);
     expect([...document.querySelectorAll(".sect")].map((e) => e.textContent)).toEqual(["Plan", "Subagents", "Background tasks", "Commands and tools"]);
