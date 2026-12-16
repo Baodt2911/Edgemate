@@ -2,7 +2,7 @@
   import Icon from "./Icon.svelte";
   import { canDismiss } from "$lib/focusReturn";
   import { installFocusPolicy, clearCollapsedCaret } from "$lib/focus";
-  import { installBrowserGuards } from "$lib/browserChrome";
+  import { installBrowserGuards, isMac } from "$lib/browserChrome";
   import { available, returnFocus } from "$lib/focusReturn";
   import { createCheckpointer, packDraft, restoreDraft, type Lease, type StoredDraft } from "$lib/recovery";
   import { tick, untrack, onMount } from "svelte";
@@ -542,7 +542,7 @@
     window.addEventListener("focus", backFromTerminal);
     const removePolicy = installFocusPolicy(dockEl);
     // After `hot`: a hotkey bound to F5 or Ctrl+R still runs before the webview's own action is blocked.
-    const removeGuards = installBrowserGuards(window, { dev: import.meta.env.DEV });
+    const removeGuards = installBrowserGuards(window, { dev: import.meta.env.DEV, mac: isMac() });
     return () => { leaseGeneration++; writer?.dispose(); removePolicy(); removeGuards(); turnTicker.setActive(false); ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("focus", backFromTerminal); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); window.removeEventListener("edgemate:close-menus", otherMenuOpened); un.forEach((p) => p.then((f) => f())); };
   });
 

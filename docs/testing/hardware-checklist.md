@@ -23,6 +23,7 @@ Actions on each row, with accessibility on and off:
 - [ ] Streaming: while a fixture reply runs the picker is locked, nothing is sent twice.
 - [ ] 100 cycles of the native global hotkey (hide, show): each time the content is visible, typing works at once and the draft is the right one.
 - [ ] Kill only the WebView process of a QA build during a running chat: one reload, draft and image back, no request replayed.
+- [ ] Installed release build (not dev), with a chat open and a draft typed: right-click a message shows no page menu, right-click in the composer and on selected text still offers Copy/Paste; F5, Ctrl+R (Command+R on macOS), Ctrl+Shift+R, Ctrl+P, Ctrl+F, F3, Alt+Left (Windows/Linux) and the mouse Back/Forward buttons do nothing: no reload (the draft stays, no recovery notice), no print, find or save dialog. On macOS Option+Left and Control+F still move the caret in the composer.
 - [ ] Linux only: `npm run test:resize` on Xvfb as prerequisite, then drag the real window edge on the desktop and record sizes. Windows and macOS: measure the same drag by hand.
 
 Record per run: OS version, runtime version, whether the accessibility tool was on, build id, each action as PASS / FAIL / NOT RUN with a filtered log (no chat text, paths, tokens or ids).

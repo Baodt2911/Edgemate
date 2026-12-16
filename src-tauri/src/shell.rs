@@ -341,6 +341,20 @@ pub fn navigation_allowed(url: &str) -> bool {
     }
 }
 
+// WebView2 acts on its browser shortcuts (F3, F5, Ctrl+R, Ctrl+P, Ctrl+F...) natively, some of them
+// without a cancelable DOM event. A release build turns them off; a dev build keeps reload and Inspect.
+// Linux and macOS have no such switch: there `src/lib/browserChrome.ts` cancels the DOM events.
+pub fn lock_browser_keys(windows: &mut [tauri::utils::config::WindowConfig], debug: bool) {
+    for w in windows {
+        w.browser_accelerator_keys = debug;
+    }
+}
+
+pub fn release_context<R: tauri::Runtime>(mut ctx: tauri::Context<R>) -> tauri::Context<R> {
+    lock_browser_keys(&mut ctx.config_mut().app.windows, cfg!(debug_assertions));
+    ctx
+}
+
 pub fn nav_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri::plugin::Builder::new("nav-guard").on_navigation(|_w, url| navigation_allowed(url.as_str())).build()
 }
@@ -348,6 +362,18 @@ pub fn nav_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_window_has_no_browser_shortcuts_and_a_dev_one_keeps_them() {
+        let conf: tauri::utils::config::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        let mut windows = conf.app.windows.clone();
+        assert!(!windows.is_empty() && windows.iter().all(|w| w.browser_accelerator_keys));
+        lock_browser_keys(&mut windows, false);
+        assert!(windows.iter().all(|w| !w.browser_accelerator_keys));
+        lock_browser_keys(&mut windows, true);
+        assert!(windows.iter().all(|w| w.browser_accelerator_keys));
+    }
 
     #[test]
     fn navigation_only_to_the_app_itself() {
