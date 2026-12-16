@@ -1143,6 +1143,11 @@
   let pendingRefresh: api.AgentKind | null = null;
   /** Settings opens on this tab (`/login`, `/logout` go to Provider). */
   let settingsTab = $state<"general" | "provider">("general");
+  /** Show a card: whoever asked wants to see it, wherever they were reading. */
+  function showCard(c: Card) {
+    card = c;
+    tick().then(() => { if (chatEl && card) chatEl.scrollTop = chatEl.scrollHeight; });
+  }
   function closeCard() {
     // A focused close button must not be removed under the focus (WebKitGTK): the editor first.
     if (document.activeElement?.closest(".cmdcard")) editor()?.focus({ preventScroll: true });
@@ -1171,14 +1176,14 @@
     const nowS = Math.floor(Date.now() / 1000);
     switch (c.name) {
       case "usage":
-        card = usageCard(agent, quotas.find((q) => q.agent === agent), nowS, lang);
+        showCard(usageCard(agent, quotas.find((q) => q.agent === agent), nowS, lang));
         askQuota();
         return;
       case "status":
-        card = statusCard(agent, providers.find((p) => p.agent === agent), choice?.model ?? null, choice?.effort ?? null, folder ?? cfg?.default_cwd ?? "", ctxState, lang);
+        showCard(statusCard(agent, providers.find((p) => p.agent === agent), choice?.model ?? null, choice?.effort ?? null, folder ?? cfg?.default_cwd ?? "", ctxState, lang));
         return;
       case "context":
-        card = contextCard(agent, ctxState, lang);
+        showCard(contextCard(agent, ctxState, lang));
         return;
       case "login":
         // Already signed in: the Provider tab shows it; a second sign-in is never started.

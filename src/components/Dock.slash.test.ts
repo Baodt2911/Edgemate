@@ -166,6 +166,18 @@ describe("dock / commands", () => {
     expect(fake.sendPrompt).not.toHaveBeenCalled();
     expect(document.querySelectorAll(".msg").length).toBe(0);
   });
+  it("a card scrolls into view, wherever the reader was", async () => {
+    await firstLaunch("claude");
+    const log = document.querySelector(".chat") as HTMLElement;
+    let top = 0;
+    Object.defineProperty(log, "scrollHeight", { configurable: true, get: () => 2000 });
+    Object.defineProperty(log, "clientHeight", { configurable: true, get: () => 300 });
+    Object.defineProperty(log, "scrollTop", { configurable: true, get: () => top, set: (v: number) => { top = v; } });
+    top = 0; // far up the transcript
+    await command("/status");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(top).toBe(2000);
+  });
   it("a dock command runs while an answer runs", async () => {
     await firstLaunch("claude");
     await command("hi");

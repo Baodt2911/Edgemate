@@ -312,6 +312,7 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     await until("suggestions closed", () => !q(".ac"));
     key("Return");
     await until("card", () => q(".cmdcard"));
+    { const log = q(".chat"); if (log.scrollHeight - log.scrollTop - log.clientHeight > 4) throw Error("the card is not in view"); }
     if (document.activeElement !== box) throw Error("the card took the focus");
     if (calls("send_prompt") !== sends) throw Error("/usage was sent");
     // Closing the card from its focused close button: the focus goes to the editor first.
@@ -336,6 +337,8 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     key("Return");
     await until("unknown bar", () => q(".unknowncmd"));
     if (box.value !== "/nope") throw Error("the draft changed");
+    for (const b of all(".unknowncmd .qa")) if (b.getBoundingClientRect().height > 30) throw Error("a bar button wraps: " + b.textContent);
+    if (q(".cmdcard")) throw Error("a card is left");
     await press("send as message", q(".unknowncmd .send"), () => !q(".unknowncmd") && calls("send_prompt") === sends + 1);
     const anchor = getSelection().anchorNode;
     if (anchor && (anchor.nodeType === 1 ? anchor : anchor.parentElement)?.closest(".unknowncmd")) throw Error("a caret was left in the bar");
