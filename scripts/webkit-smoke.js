@@ -264,6 +264,9 @@
         const levels = all(".eff button");
         if (levels.length !== efforts.length || levels[0].offsetTop !== levels[5].offsetTop)
           throw Error("thinking levels wrap onto a second line");
+        // The label has its own line and the levels the full width under it (for every agent).
+        { const label = q(".eff > span").getBoundingClientRect(), seg = q(".eff .seg").getBoundingClientRect(), eff = q(".eff").getBoundingClientRect();
+          if (seg.top < label.bottom - 1 || seg.width < eff.width - 30) throw Error("thinking levels are not on their own full-width line"); }
         const list = q(".models").getBoundingClientRect();
         for (const item of all(".mo")) {
           const row = item.getBoundingClientRect();
