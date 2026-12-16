@@ -113,7 +113,6 @@
 
 {#if role === "user"}
   <div class="merow">
-  <button type="button" class="mecopy" title={t(copied === null ? "copy" : copied ? "copied" : "copyFailed", lang)} aria-label={t("copy", lang)} onclick={copyText}><Icon name={copied ? "check" : "copy"} /></button>
   <div class="msg me">
     {#if images.length}
       <div class="imgs">
@@ -130,6 +129,7 @@
     {/if}
     {#each parts as p, i (i)}{#if p.img}<button type="button" class="itok" onclick={() => onimage?.(p.img!, p.text)}>{p.text}<img class="peekimg" src={p.img} alt="" /></button>{:else}{p.text}{/if}{/each}
   </div>
+  <button type="button" class="mecopy" title={t(copied === null ? "copy" : copied ? "copied" : "copyFailed", lang)} aria-label={t("copy", lang)} onclick={copyText}><Icon name={copied ? "check" : "copy"} /></button>
   </div>
 {:else if role === "notice"}
   {#if text.startsWith("switched:")}
