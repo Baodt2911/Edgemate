@@ -22,8 +22,9 @@ pub fn default_spec(kind: AgentKind) -> LaunchSpec {
 }
 
 /// The CLI and flags for `kind` in permission mode `mode`. Checked against Claude 2.1.348
-/// (`--permission-mode manual|acceptEdits|auto|bypassPermissions`; `--permission-prompts host`
-/// sends what would prompt to this host as `can_use_tool` control requests), agy 1.5.31 (without
+/// (`--permission-mode manual|acceptEdits|auto|bypassPermissions`; `--permission-prompt-tool stdio`
+/// sends what would prompt to this host as `can_use_tool` control requests — verified live;
+/// `--permission-prompts host` alone denies them), agy 1.5.31 (without
 /// `--dangerously-skip-permissions` it asks with ACP `session/request_permission`) and Codex
 /// 0.178.0 (its mode goes in `thread/start`: `codex_permission_params`).
 pub fn spec_for(kind: AgentKind, mode: PermissionMode) -> LaunchSpec {
@@ -40,7 +41,7 @@ pub fn spec_for(kind: AgentKind, mode: PermissionMode) -> LaunchSpec {
             let at = spec.args.iter().position(|a| a == "bypassPermissions").expect("claude's mode flag");
             spec.args[at] = claude_mode.into();
             if mode != PermissionMode::Full {
-                spec.args.extend(["--permission-prompts".to_string(), "host".to_string()]);
+                spec.args.extend(["--permission-prompt-tool".to_string(), "stdio".to_string()]);
             }
         }
         AgentKind::Agy if mode != PermissionMode::Full => spec.args.retain(|a| a != "--dangerously-skip-permissions"),
@@ -341,7 +342,9 @@ mod tests {
         let mode = |m| {
             let a = spec_for(AgentKind::Claude, m).args;
             let i = a.iter().position(|x| x == "--permission-mode").unwrap();
-            (a[i + 1].clone(), a.windows(2).any(|w| w[0] == "--permission-prompts" && w[1] == "host"))
+            // Verified live with claude 2.1.348: only `--permission-prompt-tool stdio` sends
+            // `can_use_tool` here; `--permission-prompts host` alone denies silently.
+            (a[i + 1].clone(), a.windows(2).any(|w| w[0] == "--permission-prompt-tool" && w[1] == "stdio"))
         };
         assert_eq!(mode(Ask), ("manual".to_string(), true));
         assert_eq!(mode(AcceptEdits), ("acceptEdits".to_string(), true));
