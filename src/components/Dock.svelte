@@ -39,6 +39,9 @@
   import { agentMeta } from "$lib/agents";
   import { canSwitchAgent, chipLabel, imagesAllowed, resolveChoice, effortForModel, acceptCatalog, type Choice } from "$lib/picker";
   import { skillRefs } from "$lib/autocomplete";
+  import type { SlashCommand } from "$lib/slashCommands";
+  import { contextCard, statusCard, usageCard, type Card } from "$lib/commandCard";
+  import CommandCard from "./CommandCard.svelte";
   import { createTurnTracker, nextRequestId } from "$lib/turns";
 
   let lang = $state<Lang>(detectLanguage(navigator.language));
@@ -434,7 +437,16 @@
     loadBounds();
     // Kept until dismissed: the dock may first be opened from the tray long after startup.
     api.hotkeyError().then((m) => { if (m) hotkeyWarn = m; }).catch(() => {});
-    un.push(api.onDockShown(() => onShown(true)));
+    un.push(api.onDockShown(() => {
+      onShown(true);
+      // Whatever was changed in the CLI's terminal (sign-in, MCP, its defaults) shows here now.
+      const k = pendingRefresh;
+      if (k) {
+        pendingRefresh = null;
+        api.refreshProvider(k).then((p) => (providers = putBy(providers, p))).catch(() => {});
+        api.refreshCatalog(k, folder ?? null).catch(() => {});
+      }
+    }));
     un.push(api.onDockHidden(() => { checkpoint(); void writer?.flush(); closeLightbox(true); away = true; hideTick++; recording = false; changesWidth = collapsed || railShown; collapsed = false; railShown = false; railReady = false; }));
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(arrive));
@@ -543,6 +555,7 @@
     { open: () => historyOpen, close: closeHistory },
     { open: () => menuOpen, close: () => { restore(".menu"); menuOpen = false; } },
     { open: () => settingsOpen, close: closeSettings },
+    { open: () => card !== null, close: closeCard },
   ];
 
   /** A new chat (the unsent one, with its draft, if there is one); the current chat keeps
@@ -984,6 +997,7 @@
   /** False when the dock refuses the send (the composer then keeps the draft). `raw` keeps the
    *  image markers: the transcript and a refused send use it, the agent gets the plain text. */
   function send(raw: string, atts: Att[] = [], fromQueue = false): boolean {
+    card = null;
     const text = plainText(raw);
     if (!ready || switching) return false;
     // Images and skills depend on this folder's catalog (read, not failed): ask for it first.
@@ -1123,6 +1137,56 @@
     else if (cmd === "resume") { if (!historyOpen) toggleHistory(); }
     else newChat();
   }
+  /** The answer to `/usage`, `/status` or `/context`: local, never sent, stored or checkpointed. */
+  let card = $state<Card | null>(null);
+  /** The agent whose CLI was opened in a terminal: its sign-in and catalog are re-read on the next show. */
+  let pendingRefresh: api.AgentKind | null = null;
+  /** Settings opens on this tab (`/login`, `/logout` go to Provider). */
+  let settingsTab = $state<"general" | "provider">("general");
+  function closeCard() {
+    // A focused close button must not be removed under the focus (WebKitGTK): the editor first.
+    if (document.activeElement?.closest(".cmdcard")) editor()?.focus({ preventScroll: true });
+    card = null;
+  }
+  $effect(() => {
+    chat.convId;
+    untrack(() => { card = null; });
+  });
+  /** A `/` command the dock answers itself, or one only the agent's own TUI has. */
+  function command(c: SlashCommand) {
+    if (c.tier === "terminal") {
+      const k = agent;
+      api.openCliTerminal(k, folder ?? null).then(
+        () => { pendingRefresh = k; showToast(t("openedTerminal", lang, { agent: agentMeta(k).name, cmd: "/" + c.name }), 6000); },
+        () => showToast(t("terminalFailed", lang), 4000),
+      );
+      return;
+    }
+    const nowS = Math.floor(Date.now() / 1000);
+    switch (c.name) {
+      case "usage":
+        card = usageCard(agent, quotas.find((q) => q.agent === agent), nowS, lang);
+        askQuota();
+        return;
+      case "status":
+        card = statusCard(agent, providers.find((p) => p.agent === agent), choice?.model ?? null, choice?.effort ?? null, folder ?? cfg?.default_cwd ?? "", ctxState, lang);
+        return;
+      case "context":
+        card = contextCard(agent, ctxState, lang);
+        return;
+      case "login":
+        startLogin(agent);
+        settingsTab = "provider";
+        void openSettings();
+        return;
+      case "logout":
+        settingsTab = "provider";
+        void openSettings().then(() => { if (settingsOpen) logoutAsk = agent; });
+        return;
+      default:
+        local(c.name);
+    }
+  }
   /** Collapsed to a thin rail: the content stays mounted (drafts, scroll, the running chat) and is only hidden. */
   let collapsed = $state(false);
   /** The rail is drawn a moment before the content hides, so the keyboard has somewhere visible to go. */
@@ -1221,6 +1285,7 @@
     });
   }
   function closeSettings() {
+    settingsTab = "general";
     glassPreview = null;
     settingsOpen = false;
     const generation = ++layerGeneration, hidden = hideTick;
@@ -1318,6 +1383,7 @@
     {#each collapseSwitchNotices(chat.messages) as { m, i, from } (chat.convId + ":" + i)}
       <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} tools={m.tools} startedAt={m.startedAt} elapsedMs={m.elapsedMs} thinking={m.thinking ?? false} tasks={m.tasks ?? []} plan={m.plan} agentStatus={m.agentStatus} now={nowMs} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} {from} {folder} />
     {/each}
+    {#if card}<CommandCard {card} {lang} onclose={closeCard} />{/if}
     {#if chat.error}
       <div class="err">
         <div>{t(`err_${chat.error.code}` as MsgKey, lang)}</div>
@@ -1351,7 +1417,7 @@
       </div>
     {/if}
     <QueueList queue={queueOf(chat.convId)} {lang} onsendnow={sendQueuedNow} onedit={editQueued} onremove={(id) => setQueue(chat.convId, queueRemove(queueOf(chat.convId), id))} onresume={() => { setQueue(chat.convId, resumeQueue(queueOf(chat.convId))); sendFromQueue(chat.convId); }} onclear={() => setQueue(chat.convId, emptyQueue())} onleave={() => composer?.focusEditor()} />
-    <Composer onDraftChange={checkpoint} bind:this={composer} onqueue={queueMessage} onsendnow={sendNow} onsendfirst={sendFirstNow} {rings} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? closePicker() : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} {agent} oncommand={(c) => { if (c.tier === "dock" && ["new", "clear", "model", "resume"].includes(c.name)) local(c.name); }} onorphan={orphan} onneed={() => { if (catalog?.status !== "ready") loadCatalog(agent); }} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={openLightbox} />
+    <Composer onDraftChange={checkpoint} bind:this={composer} onqueue={queueMessage} onsendnow={sendNow} onsendfirst={sendFirstNow} {rings} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? closePicker() : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} {agent} oncommand={command} onorphan={orphan} onneed={() => { if (catalog?.status !== "ready") loadCatalog(agent); }} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={openLightbox} />
     {#if pickerOpen || ringOpen}
       <!-- Keep the backdrop and popovers in the same stacking context during slide-in. -->
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -1367,7 +1433,7 @@
     <History {lang} items={convs} current={chat.convId} query={histQuery} onquery={searchList} onopen={openConv} ondelete={removeConv} ondeleteall={removeAll} onmore={moreList} hasMore={!histEnd} />
   {/if}
   {#if settingsOpen && cfg}
-    <Settings {lang} {cfg} {providers} {bounds} glassAvailable={glassKind === "native" || (glassKind === "image" && bg !== null)} bind:confirming={logoutAsk} resetTick={hideTick} onrecording={(on) => (recording = on)} onglasspreview={(v) => (glassPreview = v)} onclose={closeSettings} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} />
+    <Settings initialTab={settingsTab} {lang} {cfg} {providers} {bounds} glassAvailable={glassKind === "native" || (glassKind === "image" && bg !== null)} bind:confirming={logoutAsk} resetTick={hideTick} onrecording={(on) => (recording = on)} onglasspreview={(v) => (glassPreview = v)} onclose={closeSettings} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} />
   {/if}
   <Lightbox url={lightbox?.url ?? null} label={lightbox?.label ?? ""} {lang} onclose={() => closeLightbox()} />
 </div>

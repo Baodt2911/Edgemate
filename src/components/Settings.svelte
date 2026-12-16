@@ -9,10 +9,12 @@
   import type { AgentKind, AppConfig, ProviderStatus } from "$lib/api";
 
   /** The settings panel (over the chat). Every change is saved at once; the page shows the config Rust returns. */
-  let { lang, cfg, providers, bounds, glassAvailable, confirming = $bindable(null), resetTick = 0, onrecording, onglasspreview, onclose, onconfig, onprovider, onlogin, oncancel, ontoast }: {
+  let { initialTab = "general", lang, cfg, providers, bounds, glassAvailable, confirming = $bindable(null), resetTick = 0, onrecording, onglasspreview, onclose, onconfig, onprovider, onlogin, oncancel, ontoast }: {
     lang: Lang; cfg: AppConfig; providers: ProviderStatus[];
     bounds: { min_width: number; max_width: number } | null; glassAvailable: boolean;
     /** The agent whose sign-out question is open (the dock's Esc closes it first). */
+    /** The tab shown when the panel opens (`/login`, `/logout` open Provider). */
+    initialTab?: "general" | "provider";
     confirming?: AgentKind | null;
     /** Changes when the dock is hidden: a shortcut being recorded is cancelled. */
     resetTick?: number; onrecording: (on: boolean) => void;
@@ -29,6 +31,7 @@
   ];
 
   let tab = $state<"general" | "provider" | "shortcuts">("general");
+  onMount(() => { if (initialTab === "provider") openProvider(); });
   // The one shortcut being recorded: starting another stops it (the dock is told while any records).
   let recordingAction = $state<string | null>(null);
   const recorder = (action: string) => (on: boolean) => {
