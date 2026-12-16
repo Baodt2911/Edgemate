@@ -110,14 +110,19 @@ pub fn candidates_in(
         }
         Os::Windows => {
             let mut out = Vec::new();
-            if have("wt") {
+            // cmd.exe re-parses its command line: a path or argument with one of its special
+            // characters would be split or expanded there, so such a command never goes through cmd.
+            let cmd_safe = !std::iter::once(&bin).chain(args.iter()).any(|s| s.contains(['&', '|', '<', '>', '^', '%', '!', '"']));
+            let shim = Path::new(&bin).extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+            if have("wt") && (cmd_safe || !shim) {
                 // Windows Terminal starts programs, not batch files: an npm `.cmd` shim goes through cmd.
-                let shim = Path::new(&bin).extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
                 let lead: Vec<String> = dir.iter().flat_map(|d| ["-d".to_string(), d.clone()]).collect();
                 let run = if shim { tail(&["cmd", "/k"]) } else { tail(&[]) };
                 out.push(("wt".into(), lead.into_iter().chain(run).collect()));
             }
-            out.push(("cmd".into(), tail(&["/c", "start", "", "cmd", "/k"])));
+            if cmd_safe {
+                out.push(("cmd".into(), tail(&["/c", "start", "", "cmd", "/k"])));
+            }
             out
         }
         Os::MacOs => match command_file {
@@ -157,7 +162,7 @@ pub fn launch_in(bin: &Path, args: &[String], cwd: Option<&Path>) -> bool {
             .lock()
             .ok()
             .and_then(|g| g.clone())
-            .unwrap_or_else(|| std::env::temp_dir().join("edgemate-login"));
+            .unwrap_or_else(|| crate::private_dir::neutral_dir().join("edgemate-login"));
         match write_command_file_in(&dir, bin, args, cwd) {
             Ok(p) => {
                 if let Ok(mut files) = COMMAND_FILES.lock() {
@@ -251,6 +256,18 @@ pub fn launch_in(bin: &Path, args: &[String], cwd: Option<&Path>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_never_routes_cmd_special_characters_through_cmd() {
+        let args = vec!["login".to_string()];
+        let bad = Path::new(r"C:\Users\a&b\AppData\Roaming\npm\codex.cmd");
+        assert!(candidates_for(Os::Windows, bad, &args, &|_| true, None).is_empty());
+        let pct = Path::new(r"C:\Users\x%PATH%\codex.exe");
+        let c = candidates_for(Os::Windows, pct, &args, &|_| true, None);
+        assert_eq!(c.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), vec!["wt"]);
+        let ok = Path::new(r"C:\Users\me\AppData\Roaming\npm\codex.cmd");
+        assert_eq!(candidates_for(Os::Windows, ok, &args, &|_| true, None).len(), 2);
+    }
     use std::path::Path;
 
     #[test]

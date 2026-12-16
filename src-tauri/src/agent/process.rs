@@ -232,9 +232,21 @@ pub fn spawn(spec: SpawnSpec) -> io::Result<GuardedChild> {
     #[cfg(target_os = "macos")]
     if !spec.envs.iter().any(|(k, _)| k == "PATH") {
         if let Some(path) = super::login_path::cached() {
-            cmd.env("PATH", path);
+            cmd.env("PATH", super::launch::absolute_path_list(std::ffi::OsStr::new(&path)));
         }
     }
+    // The child starts in another folder: drop relative and empty PATH entries so a bare
+    // program name the CLI runs (e.g. `node` from a shebang or an npm shim) cannot be picked
+    // from that folder.
+    #[cfg(not(target_os = "macos"))]
+    if !spec.envs.iter().any(|(k, _)| k == "PATH") {
+        if let Some(path) = std::env::var_os("PATH") {
+            cmd.env("PATH", super::launch::absolute_path_list(&path));
+        }
+    }
+    // cmd.exe (which runs .cmd/.bat shims) otherwise looks in the current folder before PATH.
+    #[cfg(windows)]
+    cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
     cmd.args(&spec.args).envs(spec.envs.iter().map(|(k, v)| (k, v))).stdin(spec.stdin).stdout(spec.stdout).stderr(spec.stderr).kill_on_drop(true);
     if let Some(d) = &spec.cwd {
         cmd.current_dir(d);

@@ -15,14 +15,15 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
 const ALLOWED_TAGS = ["p", "br", "strong", "b", "em", "i", "del", "code", "pre", "blockquote", "ul", "ol", "li", "a", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "table", "thead", "tbody", "tr", "th", "td"];
 
 /** Markdown → sanitized HTML: text formatting only. No images, forms, styles, classes or data
- * attributes; links limited to http(s)/mailto. Copy buttons are added by the UI as real DOM nodes. */
+ * attributes; links limited to http(s) and plain mailto (no query). Copy buttons are added by the UI as real DOM nodes. */
 export function renderMarkdown(src: string): string {
   const raw = marked.parse(src, { async: false }) as string;
   const frag = DOMPurify.sanitize(raw, {
     ALLOWED_TAGS,
     ALLOWED_ATTR: ["href", "title"],
     ALLOW_DATA_ATTR: false,
-    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:)/i,
+    // mailto: without a query (no ?attach=, ?body= handed to the mail client).
+    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:[^?]*$)/i,
     RETURN_DOM_FRAGMENT: true,
   }) as DocumentFragment;
   // A link must never wrap a code block: its Copy button would sit inside the link.

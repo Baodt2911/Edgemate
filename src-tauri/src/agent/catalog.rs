@@ -453,6 +453,12 @@ impl CatalogStore {
         self.bump(agent);
     }
 
+    /// The agent now runs under another account (a sign-in, also without a sign-out first): a
+    /// probe still running for the previous one no longer reports.
+    pub fn account_changed(&self, agent: AgentKind) {
+        self.bump(agent);
+    }
+
     pub fn is_sealed(&self, agent: AgentKind) -> bool {
         self.sealed.lock().unwrap().contains(&agent)
     }
@@ -527,10 +533,7 @@ impl CatalogStore {
         };
         if std::fs::create_dir_all(&self.dir).is_ok() {
             if let Ok(b) = serde_json::to_vec(&all) {
-                let tmp = self.dir.join(format!(".{FILE}.tmp"));
-                if std::fs::write(&tmp, b).is_ok() {
-                    let _ = std::fs::rename(tmp, self.dir.join(FILE));
-                }
+                let _ = crate::config::write_atomic(&self.dir.join(FILE), &b);
             }
         }
     }
@@ -650,10 +653,7 @@ impl CatalogStore {
         };
         if std::fs::create_dir_all(&self.dir).is_ok() {
             if let Ok(b) = serde_json::to_vec(&all) {
-                let tmp = self.dir.join(format!(".{FILE}.tmp"));
-                if std::fs::write(&tmp, b).is_ok() {
-                    let _ = std::fs::rename(tmp, self.dir.join(FILE));
-                }
+                let _ = crate::config::write_atomic(&self.dir.join(FILE), &b);
             }
         }
     }

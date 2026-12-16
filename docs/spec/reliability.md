@@ -10,3 +10,7 @@
 | RELIABILITY-6 | A stale writer (expired epoch) MUST be rejected when checkpointing a draft. | Pass | `cargo test --lib recovery::`, `src/lib/recovery.test.ts` |
 | RELIABILITY-7 | 100 consecutive hide/show/agent/model cycles MUST NOT crash WebKit. | Pass | `npm run test:stress` |
 | RELIABILITY-8 | The webview MUST only navigate to the app's own page (debug builds also allow `localhost:1420`). | Pass | `cargo test --lib shell::` |
+| RELIABILITY-9 | Assistant markdown MUST be sanitized before it is shown: no script, images, forms, styles or data attributes; links only `http(s)` and `mailto` without a query, opened in the system browser. | Pass | `src/lib/markdown.test.ts` |
+| RELIABILITY-10 | The dock webview MUST only get the permissions the page uses: app commands, listening to events, and opening `http(s)`/`mailto`/`tel` links. | Not run | Reviewed in `src-tauri/capabilities/default.json`; checked by hand in `npm run tauri dev` (no automated check) |
+| RELIABILITY-11 | Edgemate's data and config folders MUST be private to the user (0700 on Unix), and files it rewrites MUST go through a new, unpredictable temp file that is never reached through a symlink. | Pass | `cargo test --lib private_dir::`, `config::` |
+| RELIABILITY-12 | `image_data` MUST give the same error for every path outside Edgemate's attachments folder, whether the path exists or not; a dropped image MUST be read without following a symlink. | Pass | `cargo test --lib commands::`, `attachments::` |

@@ -62,8 +62,21 @@ pub fn import_file(data_dir: &Path, src: &Path) -> Result<(PathBuf, &'static str
     if !meta.file_type().is_file() || mime_for_path(src).is_none() {
         return Err("unsupported");
     }
+    // Opened without following a link (the entry could be swapped for one after the check),
+    // and the opened handle must still be a regular file.
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let f = opts.open(src).map_err(|_| "unsupported")?;
+    if !f.metadata().is_ok_and(|m| m.is_file()) {
+        return Err("unsupported");
+    }
     let mut bytes = Vec::new();
-    std::fs::File::open(src).and_then(|f| f.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)).map_err(|_| "unsupported")?;
+    f.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|_| "unsupported")?;
     if bytes.len() > MAX_BYTES {
         return Err("too_large");
     }
@@ -396,7 +409,7 @@ pub fn remove_owned(data_dir: &Path, files: Vec<PathBuf>) -> (usize, Vec<PathBuf
 }
 
 /// A name Edgemate gives a saved image: `<uuid>.<png|jpg|gif|webp>`.
-fn managed_name(p: &Path) -> bool {
+pub(crate) fn managed_name(p: &Path) -> bool {
     let (Some(stem), Some(ext)) = (p.file_stem().and_then(|s| s.to_str()), p.extension().and_then(|s| s.to_str())) else { return false };
     matches!(ext, "png" | "jpg" | "gif" | "webp") && uuid::Uuid::parse_str(stem).is_ok_and(|u| u.hyphenated().to_string() == stem)
 }

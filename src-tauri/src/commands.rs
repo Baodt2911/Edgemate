@@ -354,7 +354,7 @@ fn allowed_dir(app: &AppHandle, asked: Option<&str>) -> PathBuf {
 fn refresh(app: &AppHandle, agent: AgentKind, cwd: PathBuf) {
     let store = app.state::<Catalogs>().0.clone();
     let app2 = app.clone();
-    store.refresh(default_spec(agent), cwd, std::time::Duration::from_secs(20), move |c| {
+    store.refresh(crate::agent::launch::probe_spec(agent), cwd, std::time::Duration::from_secs(20), move |c| {
         if c.agent == AgentKind::Agy && c.status == crate::agent::catalog::CatalogStatus::Ready {
             app2.state::<Providers>().0.on_agy_plan(c.plan.clone());
         }
@@ -816,6 +816,11 @@ pub async fn logout(providers: State<'_, Providers>, agent: AgentKind) -> Result
 
 /// A sign-in or sign-out finished: the catalog (models, commands) and Codex's quota are read again.
 pub fn agent_changed(app: &AppHandle, agent: AgentKind) {
+    // The account may be another one now: nothing read under the previous one stays or arrives late.
+    app.state::<Catalogs>().0.account_changed(agent);
+    let quotas = &app.state::<Quotas>().0;
+    quotas.clear(agent);
+    let _ = app.emit("quota-updated", quotas.get(agent, 0));
     refresh(app, agent, allowed_dir(app, None));
     if agent == AgentKind::Codex {
         request_quota_read(app, agent, true);
@@ -1077,7 +1082,12 @@ pub fn image_url(data_dir: &Path, path: &Path, max: Option<u32>) -> Result<Strin
     let real = match classify(data_dir, path) {
         Owned::Mine(r) => r,
         Owned::Unknown => return Err("read_failed".into()),
-        Owned::Not => return Err(if std::fs::symlink_metadata(path).is_err_and(|e| gone(&e)) { "not_found" } else { "bad_attachment" }.into()),
+        // "not_found" only for a name Edgemate gives in its own folder: any other path gets the
+        // same answer whether it exists or not (the page learns nothing about the user's files).
+        Owned::Not => {
+            let ours = crate::attachments::managed_name(path) && path.parent().and_then(|p| p.canonicalize().ok()).is_some_and(|p| Some(p) == crate::attachments::owned_dir(data_dir));
+            return Err(if ours && std::fs::symlink_metadata(path).is_err_and(|e| gone(&e)) { "not_found" } else { "bad_attachment" }.into());
+        }
     };
     let bytes = std::fs::read(&real).map_err(|e| if gone(&e) { "not_found" } else { "read_failed" }.to_string())?;
     let bad = || "bad_attachment".to_string();
@@ -1973,6 +1983,11 @@ mod tests {
         assert!(t.width() <= 320 && t.height() <= 320, "{}x{}", t.width(), t.height());
         assert!(small.len() < full.len());
         assert_eq!(image_url(d.path(), &att.join("6f2b8c1e-5a6d-4e7f-8a9b-0c1d2e3f4a5b.png"), Some(320)), Err("not_found".to_string()));
+        // A path outside the folder gets one answer whether it exists or not.
+        let outside = d.path().join("elsewhere.png");
+        std::fs::write(&outside, b"x").unwrap();
+        assert_eq!(image_url(d.path(), &outside, None), Err("bad_attachment".to_string()));
+        assert_eq!(image_url(d.path(), &d.path().join("missing.png"), None), Err("bad_attachment".to_string()));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

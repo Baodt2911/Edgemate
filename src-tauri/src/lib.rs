@@ -11,6 +11,7 @@ pub mod glass;
 pub mod handoff;
 pub mod history;
 pub mod platform;
+pub mod private_dir;
 pub mod provider;
 pub mod quota;
 pub mod recorder;
@@ -105,9 +106,12 @@ pub fn run() {
             app.manage(attachments::Drops::default());
             // The history: a store that cannot open is replaced in memory (degraded: nothing on disk
             // is cleaned up then).
-            let data_dir = app.path().app_data_dir().ok().filter(|d| std::fs::create_dir_all(d).is_ok());
+            // Edgemate's folders hold the history and caches: private to the user (0700 on Unix).
+            let data_dir = app.path().app_data_dir().ok().filter(|d| private_dir::make_private(d).is_ok());
+            let _ = private_dir::make_private(&config_dir(app.handle()));
             if let Some(d) = &data_dir {
                 terminal::set_login_dir(d.join("login"));
+                private_dir::set_neutral_dir(d.join("run"));
             }
             agent::login_path::start();
             let opened = data_dir.as_ref().and_then(|d| history::History::open(&d.join("history.sqlite")).ok());

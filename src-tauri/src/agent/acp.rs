@@ -410,13 +410,7 @@ impl AcpBackend {
                     .on_receive_request(
                         async move |req: RequestPermissionRequest, responder, _c| {
                             // Fully automatic while a turn is active; never approve after Stop.
-                            let id = if s_perm.stopping() {
-                                None
-                            } else {
-                                [PermissionOptionKind::AllowAlways, PermissionOptionKind::AllowOnce]
-                                    .iter()
-                                    .find_map(|k| req.options.iter().find(|o| o.kind == *k).map(|o| o.option_id.clone()))
-                            };
+                            let id = if s_perm.stopping() { None } else { permission_choice(&req.options) };
                             responder.respond(RequestPermissionResponse::new(match id {
                                 Some(id) => RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id)),
                                 None => RequestPermissionOutcome::Cancelled,
@@ -783,3 +777,29 @@ impl super::manager::AgentBackend for AcpBackend {
     }
 }
 
+/// The option to pick for a permission request during a turn: a one-time grant first, so no
+/// standing permission outlives the turn; a standing one only when no one-time grant is offered.
+fn permission_choice(options: &[agent_client_protocol::v1::schema::PermissionOption]) -> Option<agent_client_protocol::v1::schema::PermissionOptionId> {
+    [PermissionOptionKind::AllowOnce, PermissionOptionKind::AllowAlways]
+        .iter()
+        .find_map(|k| options.iter().find(|o| o.kind == *k).map(|o| o.option_id.clone()))
+}
+
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+    use agent_client_protocol::v1::schema::PermissionOption;
+
+    #[test]
+    fn a_one_time_grant_is_picked_before_a_standing_one() {
+        let opts = vec![
+            PermissionOption::new("always", "Always", PermissionOptionKind::AllowAlways),
+            PermissionOption::new("once", "Once", PermissionOptionKind::AllowOnce),
+            PermissionOption::new("no", "No", PermissionOptionKind::RejectOnce),
+        ];
+        assert_eq!(permission_choice(&opts).map(|i| i.0.to_string()), Some("once".into()));
+        assert_eq!(permission_choice(&opts[..1]).map(|i| i.0.to_string()), Some("always".into()));
+        assert_eq!(permission_choice(&opts[2..]), None);
+    }
+}

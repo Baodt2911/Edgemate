@@ -26,6 +26,26 @@ pub fn default_spec(kind: AgentKind) -> LaunchSpec {
     LaunchSpec { kind, program: program.into(), args: args.iter().map(|s| s.to_string()).collect(), envs: vec![] }
 }
 
+/// The CLI started only to read its catalog (models, commands, skills): it never gets a prompt,
+/// so it is started without the automatic-permission flags a chat uses.
+pub fn probe_spec(kind: AgentKind) -> LaunchSpec {
+    let mut s = default_spec(kind);
+    let mut out = Vec::with_capacity(s.args.len());
+    let mut it = s.args.drain(..);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--dangerously-skip-permissions" => {}
+            "--permission-mode" => {
+                it.next();
+            }
+            _ => out.push(a),
+        }
+    }
+    drop(it);
+    s.args = out;
+    s
+}
+
 /// Candidate file names for a CLI on `os` (Windows checks `.exe`, `.cmd`, `.bat` in order).
 pub fn program_names(os: Os, name: &str) -> Vec<String> {
     match os {
@@ -166,22 +186,35 @@ fn list_dir_names(dir: &Path) -> Vec<String> {
 
 /// Look in PATH plus the usual per-user bin dirs (apps started from the desktop menu
 /// often get a PATH without ~/.local/bin).
+/// Always returns an absolute path: relative or empty PATH entries are skipped, because the
+/// child starts in another folder (the chat folder, or the temp dir for sign-in) and a relative
+/// name would resolve there instead of where it was checked.
 pub fn find_program(p: &str) -> Option<PathBuf> {
     let path = PathBuf::from(p);
     if path.components().count() > 1 {
-        return is_executable(&path).then_some(path);
+        return (path.is_absolute() && is_executable(&path)).then_some(path);
     }
     let mut dirs: Vec<PathBuf> = Vec::new();
     #[cfg(target_os = "macos")]
     if let Some(cached) = super::login_path::cached() {
-        dirs.extend(std::env::split_paths(&cached));
+        dirs.extend(absolute_dirs(&cached));
     }
     if let Some(v) = std::env::var_os("PATH") {
-        dirs.extend(std::env::split_paths(&v));
+        dirs.extend(absolute_dirs(&v));
     }
     let os = Os::current();
-    dirs.extend(extra_dirs(os, &|k| std::env::var(k).ok(), dirs::home_dir(), p, &list_dir_names));
+    dirs.extend(extra_dirs(os, &|k| std::env::var(k).ok(), dirs::home_dir(), p, &list_dir_names).into_iter().filter(|d| d.is_absolute()));
     find_in(&dirs, &program_names(os, p))
+}
+
+/// The absolute entries of a PATH-style list, in order (relative and empty entries dropped).
+pub fn absolute_dirs(list: &std::ffi::OsStr) -> Vec<PathBuf> {
+    std::env::split_paths(list).filter(|d| d.is_absolute()).collect()
+}
+
+/// `list` without its relative and empty entries, for the PATH a child inherits.
+pub fn absolute_path_list(list: &std::ffi::OsStr) -> std::ffi::OsString {
+    std::env::join_paths(absolute_dirs(list)).unwrap_or_default()
 }
 
 /// Program and arguments to launch. On Linux the agent is started through `setpriv --pdeathsig KILL`
@@ -218,6 +251,17 @@ pub fn resolve(spec: &LaunchSpec) -> Result<(PathBuf, Vec<String>), StartError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probes_start_without_automatic_permissions() {
+        for k in [AgentKind::Agy, AgentKind::Codex, AgentKind::Claude] {
+            let p = probe_spec(k);
+            assert!(!p.args.iter().any(|a| a.contains("permission")), "{k:?}: {:?}", p.args);
+            assert_eq!(p.program, default_spec(k).program);
+        }
+        assert_eq!(probe_spec(AgentKind::Agy).args, vec!["acp".to_string()]);
+        assert!(probe_spec(AgentKind::Claude).args.contains(&"stream-json".to_string()));
+    }
 
     #[test]
     fn default_specs_use_official_clis() {
@@ -271,6 +315,24 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn absolute_dirs_drops_relative_and_empty_entries() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let abs = std::env::temp_dir();
+        let list = format!("{sep}node_modules/.bin{sep}{}{sep}.{sep}", abs.display());
+        assert_eq!(absolute_dirs(std::ffi::OsStr::new(&list)), vec![abs.clone()]);
+        assert_eq!(absolute_path_list(std::ffi::OsStr::new(&list)), abs.into_os_string());
+    }
+
+    #[test]
+    fn find_program_never_returns_a_relative_path() {
+        assert_eq!(find_program("node_modules/.bin/claude"), None);
+        assert_eq!(find_program("./claude"), None);
+        if let Some(p) = find_program("sh") {
+            assert!(p.is_absolute(), "{p:?}");
+        }
+    }
+
     #[test]
     fn find_in_skips_non_executable_files() {
         use std::os::unix::fs::PermissionsExt;

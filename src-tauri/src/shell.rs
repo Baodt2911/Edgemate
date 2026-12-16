@@ -286,8 +286,9 @@ pub fn follow_language(app: &AppHandle, start: &AppConfig) {
     use tauri::Listener;
     let last = std::sync::Mutex::new(is_vi(start));
     let h = app.clone();
-    app.listen("config-updated", move |ev| {
-        let Ok(cfg) = serde_json::from_str::<AppConfig>(ev.payload()) else { return };
+    // The page can emit events too: the stored config is read, never the event's payload.
+    app.listen("config-updated", move |_ev| {
+        let Some(cfg) = h.try_state::<crate::AppState>().map(|s| s.config.lock().unwrap().clone()) else { return };
         let vi = is_vi(&cfg);
         let mut l = last.lock().unwrap();
         if *l != vi {
@@ -327,11 +328,17 @@ pub fn on_second_instance(app: &AppHandle, args: &[String]) {
 /// The dock may only show its own UI: dev server, Tauri's local origins. Everything else
 /// (a link that slipped through, a form) is blocked; links open in the system browser instead.
 pub fn navigation_allowed(url: &str) -> bool {
-    let mut allowed = vec!["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"];
-    if cfg!(debug_assertions) {
-        allowed.extend(["http://localhost:1420", "http://127.0.0.1:1420"]); // dev server only
+    // Compared as a parsed URL (scheme, host, port), never by string prefix.
+    let Ok(u) = tauri::Url::parse(url) else { return false };
+    if !u.username().is_empty() || u.password().is_some() {
+        return false;
     }
-    allowed.iter().any(|p| url == *p || url.starts_with(&format!("{p}/")))
+    match (u.scheme(), u.host_str(), u.port_or_known_default()) {
+        ("tauri", Some("localhost"), None) => true,
+        ("http", Some("tauri.localhost"), Some(80)) | ("https", Some("tauri.localhost"), Some(443)) => true,
+        ("http", Some("localhost" | "127.0.0.1"), Some(1420)) => cfg!(debug_assertions), // dev server only
+        _ => false,
+    }
 }
 
 pub fn nav_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
@@ -350,6 +357,13 @@ mod tests {
         assert!(!navigation_allowed("https://example.com/"));
         assert!(!navigation_allowed("http://localhost:14200/"));
         assert!(!navigation_allowed("http://127.0.0.1:1420.evil.example/"));
+        assert!(navigation_allowed("http://tauri.localhost/index.html"));
+        assert!(!navigation_allowed("http://tauri.localhost.evil.example/"));
+        assert!(!navigation_allowed("http://tauri.localhost:8080/"));
+        assert!(!navigation_allowed("tauri://localhost@evil.example/"));
+        assert!(!navigation_allowed("tauri://user@localhost/"));
+        assert!(!navigation_allowed("file:///etc/passwd"));
+        assert!(!navigation_allowed("not a url"));
     }
 
     #[test]

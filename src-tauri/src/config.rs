@@ -161,11 +161,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    // A fresh, unpredictable temp name opened with create_new and no symlink following, so a
+    // file or link left in the folder is never written through.
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
     let tmp = PathBuf::from(tmp);
     let r = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = crate::private_dir::create_new(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);

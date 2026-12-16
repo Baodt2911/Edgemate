@@ -41,3 +41,9 @@ test("code blocks are never inside a link", () => {
   expect(doc.querySelector("a pre")).toBeNull();
   expect(doc.querySelector("pre")?.textContent).toBe("sample");
 });
+
+test("mailto links keep no query (no attach= or body= for the mail client)", () => {
+  const h = renderMarkdown("[a](mailto:me@example.com) [b](mailto:me@example.com?attach=/etc/passwd)");
+  expect(h).toContain('href="mailto:me@example.com"');
+  expect(h).not.toContain("attach=");
+});

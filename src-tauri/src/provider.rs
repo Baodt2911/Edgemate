@@ -634,7 +634,7 @@ impl CodexRpc {
     /// not answer in time or the future is dropped (the process is then gone and not listed).
     async fn open(spec: &LaunchSpec, live: &Mutex<HashSet<u32>>, wait: Duration) -> Option<CodexRpc> {
         let (program, args) = resolve(spec).ok()?;
-        let (child, rx) = Child::spawn(&program, &args, &spec.envs, &std::env::temp_dir()).await.ok()?;
+        let (child, rx) = Child::spawn(&program, &args, &spec.envs, &crate::private_dir::neutral_dir()).await.ok()?;
         let listed = child.pid().map(|pid| {
             live.lock().unwrap().insert(pid);
             ListedPid(live, pid)
