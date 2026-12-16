@@ -291,7 +291,7 @@ mod tests {
     #[test]
     fn windows_wt_starts_in_the_folder() {
         let c = candidates_in(Os::Windows, Path::new("C:\\bin\\claude.cmd"), &[], &|p| p == "wt", None, Some(Path::new("D:\\w s")));
-        assert_eq!(c[0], ("wt".to_string(), vec!["-d".to_string(), "D:\\w s".into(), "cmd".into(), "/k".into(), "C:\\bin\\claude.cmd".into()]));
+        assert_eq!(c[0], ("wt".to_string(), vec!["-d".to_string(), "D:\\w s".into(), comspec(), "/k".into(), "C:\\bin\\claude.cmd".into()]));
         // The cmd fallback inherits the folder from the spawn's current_dir (no `cd` in its payload).
         assert_eq!(c[1], candidates_for(Os::Windows, Path::new("C:\\bin\\claude.cmd"), &[], &|p| p == "wt", None)[1]);
     }
@@ -300,7 +300,7 @@ mod tests {
     fn windows_runs_a_cmd_shim_through_cmd() {
         // npm installs `claude.cmd`: Windows Terminal cannot start a batch file by itself.
         let c = candidates_in(Os::Windows, Path::new("C:\\npm\\claude.cmd"), &[], &|p| p == "wt", None, Some(Path::new("D:\\w")));
-        assert_eq!(c[0].1, vec!["-d", "D:\\w", "cmd", "/k", "C:\\npm\\claude.cmd"]);
+        assert_eq!(c[0].1, vec!["-d", "D:\\w", &comspec(), "/k", "C:\\npm\\claude.cmd"]);
         let exe = candidates_in(Os::Windows, Path::new("C:\\bin\\agy.exe"), &[], &|p| p == "wt", None, None);
         assert_eq!(exe[0].1, vec!["C:\\bin\\agy.exe"]);
     }
@@ -364,9 +364,9 @@ mod tests {
         let c = candidates_for(Os::Windows, Path::new("C:\\bin\\claude.cmd"), &args, &|p| p == "wt", None);
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].0, "wt");
-        assert_eq!(c[0].1, vec!["cmd", "/k", "C:\\bin\\claude.cmd", "auth", "login"]);
+        assert_eq!(c[0].1, vec![comspec().as_str(), "/k", "C:\\bin\\claude.cmd", "auth", "login"]);
         assert_eq!(c[1].0, "cmd");
-        assert_eq!(c[1].1, vec!["/c", "start", "", "cmd", "/k", "C:\\bin\\claude.cmd", "auth", "login"]);
+        assert_eq!(c[1].1, vec!["/c", "start", "", comspec().as_str(), "/k", "C:\\bin\\claude.cmd", "auth", "login"]);
     }
 
     #[test]
@@ -376,7 +376,7 @@ mod tests {
         let c = candidates_for(Os::Windows, Path::new("C:\\bin\\codex.cmd"), &args, &|_| false, None);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].0, "cmd");
-        assert_eq!(c[0].1, vec!["/c", "start", "", "cmd", "/k", "C:\\bin\\codex.cmd", "login"]);
+        assert_eq!(c[0].1, vec!["/c", "start", "", comspec().as_str(), "/k", "C:\\bin\\codex.cmd", "login"]);
     }
 
     #[test]
