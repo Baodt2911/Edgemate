@@ -9,7 +9,6 @@ const NOW = Math.floor(Date.now() / 1000);
 const win = (o: Record<string, unknown> = {}) => ({ id: "w", kind: "five_hour", window_mins: 300, bucket_name: null, used_percent: 94, resets_at: NOW + 4800, status: "ok", expired: false, ...o });
 const quota = (agent: string, windows: unknown[] = []) => ({ agent, windows, exhausted: false, warning: false, plan: null, fetched_at: 1, source: "live" });
 const fake = {
-  quotaReads: [] as string[],
   quotas: [] as unknown[],
   providers: [] as unknown[],
   catalogs: catalogs as { agent: string; status: string }[],
@@ -65,7 +64,7 @@ vi.mock("$lib/api", async () => {
     contextOf: () => Promise.resolve(null),
     quotaState: (agent: string) => Promise.resolve(quota(agent)),
     quotaStates: () => Promise.resolve(fake.quotas),
-    refreshQuota: (agent: string) => { fake.quotaReads.push(agent); return Promise.resolve(quota(agent)); },
+    refreshQuota: (agent: string) => Promise.resolve(quota(agent)),
     providerStatus: () => Promise.resolve(fake.providers),
     refreshProvider: (agent: string) => Promise.resolve({ agent, auth_status: "unknown", version: null, plan: null, login: "idle" }),
     login: (...a: unknown[]) => { fake.login(...a); return Promise.resolve(); },
@@ -263,22 +262,18 @@ describe("sign-in prompts", () => {
     expect(fake.login).toHaveBeenCalledWith("codex");
     expect(box()).not.toBeNull(); // the composer stays usable
   });
-  it("an_agy_turn_that_ends_reads_agy_quota_again_and_another_agent_does_not", async () => {
-    await launch("agy");
-    const conv = await sendFirst();
-    fake.quotaReads.length = 0;
-    handlers.agent({ type: "turn_end", conv_id: conv, stop_reason: "end_turn" });
-    await frame();
-    await settle();
-    expect(fake.quotaReads).toEqual(["agy"]);
-  });
-  it("a_codex_turn_that_ends_reads_no_quota", async () => {
+  it("a_red_ring_clears_at_its_reset_with_no_popover_open", async () => {
     await launch("codex");
-    const conv = await sendFirst();
-    fake.quotaReads.length = 0;
-    handlers.agent({ type: "turn_end", conv_id: conv, stop_reason: "end_turn" });
-    await frame();
+    // The dock is on screen, nothing open: 100% used, resetting in a second.
+    handlers.shown?.(undefined);
+    const now = Math.floor(Date.now() / 1000);
+    handlers.quota({ ...quota("codex", [win({ used_percent: 100, status: "rejected", resets_at: now + 1 })]), exhausted: true });
     await settle();
-    expect(fake.quotaReads).toEqual([]);
+    const ring = () => document.querySelectorAll<HTMLElement>(".rings .ring")[1];
+    expect(ring().textContent).toContain("!");
+    document.querySelector<HTMLElement>(".qx")?.click(); // the band (it would run the clock) is dismissed
+    await new Promise((r) => setTimeout(r, 2200));
+    await settle();
+    expect(ring().textContent).not.toContain("!");
   });
 });

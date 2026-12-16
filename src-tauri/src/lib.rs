@@ -196,6 +196,7 @@ pub fn run() {
                 providers.set_hooks(provider::Hooks {
                     emit: Some(std::sync::Arc::new(move |s| {
                         let _ = emit_app.emit("provider-updated", s);
+                        commands::on_provider_status(&emit_app, s);
                     })),
                     plan_of: Some(std::sync::Arc::new(move |a| plan_catalogs.plan_of(a))),
                     probe_codex: Some(std::sync::Arc::new(move || commands::request_codex_probe(&probe_app))),

@@ -44,7 +44,7 @@
         </div>
         {#if mine && mine.windows.length}
           {#each windowGroups(mine) as g (g.name ?? "")}
-            {#if g.name}<div class="rgrp">{g.name}</div>{/if}
+            {#if g.name}<div class="rgrp" role="heading" aria-level="3">{g.name}</div>{/if}
             {#each g.windows as w (w.id)}
             {@const reset = w.expired ? t("quotaExpired", lang) : resetText(w, now, lang)}
             {@const pct = !w.expired && w.used_percent !== null ? w.used_percent : null}
@@ -70,11 +70,12 @@
             <div class="rother" style:--acc={a.accent}>
               <img class="agico" class:inv={a.invert} src={a.icon} alt="" />
               <span class="rname">{a.name}</span>
-              {#if provider?.auth_status !== "not_found" && provider?.auth_status !== "signed_out" && w && w.used_percent !== null}
-                <!-- The weekly window for every agent, named without its group (agy's is Gemini): no "…". -->
+              {#if provider?.auth_status !== "not_found" && provider?.auth_status !== "signed_out" && w}
+                <!-- The weekly window for every agent, named without its group (agy's is Gemini); without
+                     a number, its status and an empty bar (never another window's figures). -->
                 <span class="rwn" title={windowLabel(w, lang)}>{windowLabel(w, lang, false)}</span>
-                <div class="rbar"><i class={ringLevel(w.used_percent)} style:width={w.used_percent + "%"}></i></div>
-                <span class="rwp">{w.used_percent}%</span>
+                <div class="rbar"><i class={ringLevel(w.used_percent)} style:width={(w.used_percent ?? 0) + "%"}></i></div>
+                <span class="rwp">{w.used_percent === null ? statusText(w, lang) : w.used_percent + "%"}</span>
               {:else}
                 <span class="rwr">{agentSummary(state, provider, lang)}</span>
               {/if}

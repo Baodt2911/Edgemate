@@ -243,8 +243,10 @@
         // Every bar is as long as the others: the windows' full-width bars, and the other agents' bars.
         for (const sel of [".rwin .rbar", ".rother .rbar"]) {
           const widths = all(sel).map(b => Math.round(b.getBoundingClientRect().width));
-          if (widths.some(w => w !== widths[0]) || widths[0] < 40) throw Error("quota bars of different lengths " + sel + ": " + widths.join(","));
+          if (widths.length < 2 || widths.some(w => w !== widths[0]) || widths[0] < 40) throw Error("quota bars missing or of different lengths " + sel + ": " + widths.join(","));
         }
+        // No label is cut: every window name in the other agents' rows shows whole.
+        for (const l of all(".rother .rwn")) if (l.scrollWidth > l.clientWidth + 1) throw Error("a window label is cut: " + l.textContent);
         { const pop = q(".rpop").getBoundingClientRect(), bar = q(".rwin .rbar").getBoundingClientRect();
           if (bar.width < pop.width * 0.7) throw Error("a window bar is not full width: " + bar.width + " of " + pop.width); }
         await snapshot("quota");
@@ -273,6 +275,20 @@
           if (row.top < list.bottom && row.bottom > list.bottom + 1)
             throw Error("partial model at bottom of list");
         }
+      }
+      if (i === 2) {
+        // agy (picked in the round before): its groups, each with equal full-width bars.
+        click(q(".chipbtn"));
+        await until("picker closed for agy quota", () => !q(".picker"));
+        const quota = all(".rings .ring")[1];
+        click(quota);
+        await until("agy quota groups", () => all(".rpop .rgrp").length === 2);
+        const widths = all(".rwin .rbar").map(b => Math.round(b.getBoundingClientRect().width));
+        if (widths.length !== 3 || widths.some(w => w !== widths[0])) throw Error("agy quota bars differ: " + widths.join(","));
+        click(quota);
+        await until("agy quota close", () => !q(".rpop"));
+        click(q(".chipbtn"));
+        await until("picker again", () => all(".picker .ag").length === 3);
       }
       const tab = all(".picker .ag")[[0, 2, 1][i % 3]];
       click(tab);

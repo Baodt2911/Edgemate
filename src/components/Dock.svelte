@@ -316,11 +316,21 @@
     if (on) nowMs = Date.now();
     turnTicker.setActive(on);
   });
-  // The clock runs only while the dock is on screen and a popover shows times.
+  // The clock runs only while the dock is on screen and a popover, the band or a /usage card shows times.
   $effect(() => {
-    const on = !away && (ringOpen !== null || bandOn);
+    const on = !away && (ringOpen !== null || bandOn || cardFor?.cmd === "usage");
     if (on) nowSec = Math.floor(Date.now() / 1000);
     ticker.setActive(on);
+  });
+  // Otherwise the clock is woken at the next reset of the agent's windows, so a red ring never
+  // outlives its window (a reset already passed wakes it at once).
+  $effect(() => {
+    if (away) return;
+    const q = quotas.find((x) => x.agent === agent);
+    const next = Math.min(...(q?.windows ?? []).map((w) => (w.resets_at !== null && !w.expired ? w.resets_at : Infinity)));
+    if (!Number.isFinite(next)) return;
+    const id = setTimeout(() => (nowSec = Math.floor(Date.now() / 1000)), Math.min(Math.max(0, (next - nowSec) * 1000 + 500), 2 ** 31 - 1));
+    return () => clearTimeout(id);
   });
   const bandOn = $derived.by(() => {
     const q = quotas.find((x) => x.agent === agent);
@@ -392,8 +402,6 @@
     }
     chat = s;
     if (ended) turnEnded(s.convId, ended === "done");
-    // agy's quota is read with a command (Claude's comes with its turns, Codex pushes): a turn used some.
-    if (ended && agent === "agy") askQuota();
     // Only this chat's replies scroll, and only when the reader is at the end.
     if (mine) followEnd();
   });

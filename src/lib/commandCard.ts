@@ -3,13 +3,14 @@
 import type { AgentKind, ContextState, ProviderStatus, QuotaState } from "./api";
 import { agentMeta } from "./agents";
 import { t, type Lang } from "./i18n";
-import { contextPercent, fmtTokens, planLabel, resetText, statusText, windowLabel } from "./quota";
+import { contextPercent, fmtTokens, planLabel, resetText, settleQuota, statusText, windowLabel } from "./quota";
 
 export type CardRow = { label: string; value: string; meter?: number };
 export type Card = { cmd: "usage" | "status" | "context"; agent: AgentKind; rows: CardRow[]; empty?: string };
 
 export function usageCard(agent: AgentKind, q: QuotaState | undefined, now: number, lang: Lang): Card {
-  const rows = (q?.windows ?? [])
+  // Settled against the dock's clock: a window whose reset has come since it was read is gone.
+  const rows = (q ? settleQuota(q, now).windows : [])
     .filter((w) => !w.expired)
     .map((w) => {
       const pct = w.used_percent === null ? statusText(w, lang) : `${w.used_percent}%`;

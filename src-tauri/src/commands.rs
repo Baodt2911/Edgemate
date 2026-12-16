@@ -373,15 +373,9 @@ pub fn refresh_all_catalogs(app: &AppHandle) {
         let providers = app.state::<Providers>().0.clone();
         for a in [AgentKind::Agy, AgentKind::Codex, AgentKind::Claude] {
             refresh(&app, a, cwd.clone());
+            providers.refresh(a);
             if a == AgentKind::Agy {
-                // agy's quota needs its version (`agy usage` is new): read after its status.
-                let (app, providers) = (app.clone(), providers.clone());
-                tauri::async_runtime::spawn(async move {
-                    providers.refresh_now(AgentKind::Agy).await;
-                    refresh_quota_app(&app, AgentKind::Agy, false).await;
-                });
-            } else {
-                providers.refresh(a);
+                request_quota_read(&app, a, false);
             }
         }
     });
@@ -575,6 +569,10 @@ pub async fn send_prompt(
         };
         mgr.run_with(&conv_id, agent, cwd, prompt, start, tx).await;
         let _ = forward.await;
+        // Whichever chat is on screen: the turn used some of the account's quota.
+        if reads_quota_after_turn(agent) {
+            request_quota_read(&app, agent, false);
+        }
     });
     Ok(turn)
 }
@@ -770,52 +768,89 @@ pub fn agy_usage_spec() -> crate::agent::launch::LaunchSpec {
     }
 }
 
-/// agy's quota after an attempt to read it (and whether what the dock shows changed). `version` is
-/// agy's as last read (None: not read yet, nothing is asked). An agy older than `usage` is marked
-/// unsupported; one that answers with a model turn is never asked again until the next start.
-pub async fn refresh_agy_quota_with<F, Fut>(store: &crate::quota::QuotaStore, version: Option<&str>, force: bool, now: i64, run: F) -> (crate::quota::QuotaState, bool)
+/// The version `agy --version` printed: the first token of its first line, numbers only
+/// (`1.5.32`, `v1.5.32`). Anything else (an update notice, a banner) is not trusted: no read.
+pub fn strict_version(out: &str) -> Option<String> {
+    let first = out.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let token = first.split_whitespace().next()?.trim_start_matches(['v', 'V']);
+    let parts: Vec<&str> = token.split('.').collect();
+    (parts.len() >= 2 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))).then(|| token.to_string())
+}
+
+/// How long automatic reads wait after an answer that may have cost a model turn (unreadable
+/// output, no answer in time); opening the popover still reads.
+const AGY_PAUSE_SECS: i64 = 30 * 60;
+
+/// agy's quota after an attempt to read it (and whether what the dock shows changed). Right
+/// before `agy usage`, `version` runs `agy --version` (the same executable, now): an agy older than
+/// `usage`, or one whose version cannot be read for sure, is never asked (an old one would take
+/// `usage` for a prompt). One read at a time; an answer that is a model turn stops all reads until
+/// the next start; one that may have been (unreadable, timed out) pauses automatic reads.
+pub async fn refresh_agy_quota_with<FV, FutV, FR, FutR>(store: &crate::quota::QuotaStore, force: bool, now: i64, version: FV, run: FR) -> (crate::quota::QuotaState, bool)
 where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = crate::provider::OneShotResult>,
+    FV: FnOnce() -> FutV,
+    FutV: std::future::Future<Output = crate::provider::OneShotResult>,
+    FR: FnOnce() -> FutR,
+    FutR: std::future::Future<Output = crate::provider::OneShotResult>,
 {
+    use crate::provider::OneShotResult;
     use crate::quota::{from_agy, parse_agy_usage, AgyUsage};
     let agent = AgentKind::Agy;
     if store.agy_turned() {
         return (store.get(agent, now), false);
     }
-    let Some(v) = version else { return (store.get(agent, now), false) };
-    if !version_at_least(v, AGY_USAGE_SINCE) {
+    let Some(ticket) = store.begin_read(agent, now, force) else { return (store.get(agent, now), false) };
+    let v = match version().await {
+        OneShotResult::Stdout(out) => strict_version(&out),
+        _ => None,
+    };
+    let Some(v) = v else { return (store.get(agent, now), false) };
+    if !version_at_least(&v, AGY_USAGE_SINCE) {
         let changed = store.set_unsupported(agent, true);
         return (store.get(agent, now), changed);
     }
     let mut changed = store.set_unsupported(agent, false);
-    if !store.due(agent, now, force) {
-        return (store.get(agent, now), changed);
-    }
-    store.note_read(agent, now);
-    let generation = store.generation(agent);
-    if let crate::provider::OneShotResult::Stdout(out) = run().await {
-        match parse_agy_usage(&out) {
-            AgyUsage::Windows(w) => changed |= store.put_if_current(generation, from_agy(w, now)),
+    match run().await {
+        OneShotResult::Stdout(out) => match parse_agy_usage(&out) {
+            AgyUsage::Windows(w) => changed |= store.put_if_current(ticket.generation, from_agy(w, now)),
             AgyUsage::ModelTurn => {
                 store.mark_agy_turned();
                 changed |= store.set_unsupported(agent, true);
             }
-            AgyUsage::Unreadable => {}
-        }
+            AgyUsage::SignedOut => changed |= store.forget_signed_out(agent, now).is_some(),
+            AgyUsage::Unreadable => store.pause(agent, now + AGY_PAUSE_SECS),
+        },
+        OneShotResult::TimedOut => store.pause(agent, now + AGY_PAUSE_SECS),
+        _ => {}
     }
+    drop(ticket);
     (store.get(agent, now), changed)
+}
+
+/// After a turn of `agent` ends (on screen or not), whether its quota is read: agy's comes from a
+/// command; Claude's arrives with its turns and Codex pushes its own.
+pub fn reads_quota_after_turn(agent: AgentKind) -> bool {
+    agent == AgentKind::Agy
+}
+
+/// A CLI reports itself signed out (also when Edgemate did not sign it out): its numbers belong to
+/// no account now.
+pub fn on_provider_status(app: &AppHandle, s: &crate::provider::ProviderStatus) {
+    if s.auth_status != crate::provider::AuthStatus::SignedOut {
+        return;
+    }
+    if let Some(q) = app.try_state::<Quotas>().and_then(|q| q.0.forget_signed_out(s.agent, now_secs_i64())) {
+        let _ = app.emit("quota-updated", q);
+    }
 }
 
 async fn refresh_quota_app(app: &AppHandle, agent: AgentKind, force: bool) -> crate::quota::QuotaState {
     let store = app.state::<Quotas>().0.clone();
     if agent == AgentKind::Agy {
-        let version = app.state::<Providers>().0.status(AgentKind::Agy).version;
         let now = now_secs_i64();
-        let (q, changed) = refresh_agy_quota_with(&store, version.as_deref(), force, now, || async {
-            crate::provider::run_oneshot(&agy_usage_spec(), std::time::Duration::from_secs(30), true).await
-        })
-        .await;
+        let version = || async { crate::provider::run_oneshot(&crate::provider::default_oneshot(AgentKind::Agy, crate::provider::OneShot::Version), std::time::Duration::from_secs(5), true).await };
+        let usage = || async { crate::provider::run_oneshot(&agy_usage_spec(), std::time::Duration::from_secs(30), true).await };
+        let (q, changed) = refresh_agy_quota_with(&store, force, now, version, usage).await;
         if changed {
             let _ = app.emit("quota-updated", &q);
         }
@@ -2220,44 +2255,150 @@ mod tests {
         assert!(s.envs.contains(&("AGY_CLI_DISABLE_AUTO_UPDATE".to_string(), "true".to_string())));
     }
 
+    #[test]
+    fn only_a_plain_version_line_is_trusted() {
+        assert_eq!(strict_version("1.5.32\n").as_deref(), Some("1.5.32"));
+        assert_eq!(strict_version("v1.5.32 (abc)\n").as_deref(), Some("1.5.32"));
+        assert_eq!(strict_version("\n  1.5.32").as_deref(), Some("1.5.32"));
+        for bad in ["A new version 1.6.0 is available\n1.5.10", "agy", "", "1", "1..2", "1.5.x"] {
+            assert_eq!(strict_version(bad), None, "{bad}");
+        }
+    }
+
+    fn stdout(s: &str) -> crate::provider::OneShotResult {
+        crate::provider::OneShotResult::Stdout(s.into())
+    }
+    const USAGE: &str = r#"{"status":"SUCCESS","num_turns":0,"conversation_id":"","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.75,"reset_time":"2026-12-16T22:08:09Z"}]}]}}}"#;
+
     #[tokio::test]
-    async fn agy_quota_is_read_only_from_an_agy_that_has_usage_and_never_after_a_model_turn() {
-        use crate::provider::OneShotResult;
+    async fn agy_quota_is_read_only_from_an_agy_that_has_usage_checked_right_before() {
         use crate::quota::QuotaSource;
         let d = tempfile::tempdir().unwrap();
         let st = crate::quota::QuotaStore::new(d.path().to_path_buf());
         let ran = std::cell::Cell::new(0);
-        let usage = r#"{"status":"SUCCESS","num_turns":0,"conversation_id":"","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.75,"reset_time":"2026-12-16T22:08:09Z"}]}]}}}"#;
-        let out = |text: &'static str| { ran.set(ran.get() + 1); async move { OneShotResult::Stdout(text.into()) } };
-        // Version not read yet: nothing runs.
-        assert_eq!(refresh_agy_quota_with(&st, None, false, 1000, || out(usage)).await.1, false);
-        // Too old: nothing runs, the dock is told it cannot report.
-        let (q, changed) = refresh_agy_quota_with(&st, Some("1.5.21"), false, 1000, || out(usage)).await;
+        let usage = |text: &'static str| {
+            ran.set(ran.get() + 1);
+            async move { stdout(text) }
+        };
+        let ver = |v: &'static str| move || async move { stdout(v) };
+        // A version that cannot be read for sure: nothing runs, nothing changes.
+        assert!(!refresh_agy_quota_with(&st, true, 1000, ver("Update available: 1.9.0"), || usage(USAGE)).await.1);
+        // Too old (also after a downgrade since the last read): not run, said unsupported.
+        let (q, changed) = refresh_agy_quota_with(&st, true, 1000, ver("1.5.21"), || usage(USAGE)).await;
         assert!(changed && q.source == QuotaSource::Unsupported && ran.get() == 0);
         // New enough: the numbers.
-        let (q, changed) = refresh_agy_quota_with(&st, Some("1.5.31"), false, 1000, || out(usage)).await;
+        let (q, changed) = refresh_agy_quota_with(&st, true, 1000, ver("1.5.31"), || usage(USAGE)).await;
         assert!(changed && ran.get() == 1);
         assert_eq!((q.source, q.windows[0].used_percent, q.windows[0].bucket_name.as_deref()), (QuotaSource::Live, Some(25), Some("Gemini Models")));
-        // Within 60 s: not asked again unless forced.
-        refresh_agy_quota_with(&st, Some("1.5.31"), false, 1030, || out(usage)).await;
+        // Downgraded later: the stored numbers give way to "cannot report".
+        let (q, _) = refresh_agy_quota_with(&st, true, 1100, ver("1.4.0"), || usage(USAGE)).await;
+        assert!(q.source == QuotaSource::Unsupported && q.windows.is_empty());
+        // Within 60 s and not forced: not asked.
+        refresh_agy_quota_with(&st, false, 1130, ver("1.5.31"), || usage(USAGE)).await;
         assert_eq!(ran.get(), 1);
-        // A model turn: agy is never asked again, even forced.
-        let turn = r#"{"status":"SUCCESS","num_turns":1,"conversation_id":"c1","response":"..."}"#;
-        refresh_agy_quota_with(&st, Some("1.5.31"), true, 1100, || out(turn)).await;
-        assert!(st.agy_turned() && ran.get() == 2);
-        refresh_agy_quota_with(&st, Some("1.5.31"), true, 1200, || out(usage)).await;
-        assert_eq!(ran.get(), 2);
     }
 
     #[tokio::test]
-    async fn an_agy_read_started_before_a_sign_out_is_not_stored() {
+    async fn a_model_turn_anywhere_in_the_answer_stops_every_later_read() {
+        let d = tempfile::tempdir().unwrap();
+        let st = crate::quota::QuotaStore::new(d.path().to_path_buf());
+        let ran = std::cell::Cell::new(0);
+        let usage = |text: String| {
+            ran.set(ran.get() + 1);
+            async move { crate::provider::OneShotResult::Stdout(text) }
+        };
+        let ver = || async { stdout("1.5.31") };
+        // A usage answer and a turn in one output: the turn wins.
+        let mixed = format!("{USAGE}\n{{\"status\":\"SUCCESS\",\"num_turns\":1,\"conversation_id\":\"c\"}}");
+        refresh_agy_quota_with(&st, true, 1000, ver, || usage(mixed)).await;
+        assert!(st.agy_turned());
+        refresh_agy_quota_with(&st, true, 2000, ver, || usage(USAGE.into())).await;
+        assert_eq!(ran.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_may_have_cost_a_turn_pauses_automatic_reads() {
         use crate::provider::OneShotResult;
         let d = tempfile::tempdir().unwrap();
         let st = crate::quota::QuotaStore::new(d.path().to_path_buf());
-        let usage = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.5}]}]}}}"#;
-        let (_, changed) = refresh_agy_quota_with(&st, Some("1.5.31"), true, 1000, || { st.clear(AgentKind::Agy); async { OneShotResult::Stdout(usage.into()) } }).await;
-        assert!(!changed);
-        assert!(st.raw(AgentKind::Agy).is_none());
+        let ver = || async { stdout("1.5.31") };
+        refresh_agy_quota_with(&st, false, 1000, ver, || async { OneShotResult::TimedOut }).await;
+        let ran = std::cell::Cell::new(false);
+        refresh_agy_quota_with(&st, false, 1100, ver, || {
+            ran.set(true);
+            async { stdout(USAGE) }
+        })
+        .await;
+        assert!(!ran.get(), "paused for automatic reads");
+        refresh_agy_quota_with(&st, true, 1100, ver, || {
+            ran.set(true);
+            async { stdout(USAGE) }
+        })
+        .await;
+        assert!(ran.get(), "the popover still reads");
+        // Plain text that is no usage answer pauses too.
+        refresh_agy_quota_with(&st, true, 1200, ver, || async { stdout("Sure! Here is your usage ...") }).await;
+        let again = std::cell::Cell::new(false);
+        refresh_agy_quota_with(&st, false, 1300, ver, || {
+            again.set(true);
+            async { stdout(USAGE) }
+        })
+        .await;
+        assert!(!again.get());
+    }
+
+    #[tokio::test]
+    async fn two_triggers_at_once_run_one_read() {
+        let d = tempfile::tempdir().unwrap();
+        let st = crate::quota::QuotaStore::new(d.path().to_path_buf());
+        let ran = std::sync::atomic::AtomicU32::new(0);
+        let gate = tokio::sync::Notify::new();
+        let ver = || async { stdout("1.5.31") };
+        let first = refresh_agy_quota_with(&st, true, 1000, ver, || async {
+            ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            gate.notified().await;
+            stdout(USAGE)
+        });
+        let second = async {
+            tokio::task::yield_now().await;
+            let r = refresh_agy_quota_with(&st, true, 1000, ver, || async {
+                ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                stdout(USAGE)
+            })
+            .await;
+            gate.notify_one();
+            r
+        };
+        let ((a, _), (b, changed_b)) = tokio::join!(first, second);
+        assert_eq!(ran.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(!changed_b && b.windows.is_empty() && a.windows.len() == 1);
+    }
+
+    #[tokio::test]
+    async fn signed_out_drops_the_numbers_and_a_read_during_a_sign_out_is_not_stored() {
+        let d = tempfile::tempdir().unwrap();
+        let st = crate::quota::QuotaStore::new(d.path().to_path_buf());
+        let ver = || async { stdout("1.5.31") };
+        refresh_agy_quota_with(&st, true, 1000, ver, || async { stdout(USAGE) }).await;
+        assert!(st.raw(AgentKind::Agy).is_some());
+        let (_, changed) = refresh_agy_quota_with(&st, true, 1100, ver, || async { stdout("AGY_ERROR: {\"error\":\"Not logged in. Run agy login\"}") }).await;
+        assert!(changed && st.raw(AgentKind::Agy).is_none());
+        let (_, changed) = refresh_agy_quota_with(&st, true, 1200, ver, || {
+            st.clear(AgentKind::Agy);
+            async { stdout(USAGE) }
+        })
+        .await;
+        assert!(!changed && st.raw(AgentKind::Agy).is_none());
+    }
+
+    #[test]
+    fn a_status_of_signed_out_from_any_cli_drops_its_stored_numbers() {
+        let d = tempfile::tempdir().unwrap();
+        let st = crate::quota::QuotaStore::new(d.path().to_path_buf());
+        assert!(st.forget_signed_out(AgentKind::Claude, 1).is_none(), "nothing to drop");
+        st.put(crate::quota::apply_claude(None, &json!({"status":"allowed","rateLimitType":"five_hour","resetsAt":9999,"utilization":0.5}), 1));
+        assert!(st.forget_signed_out(AgentKind::Claude, 2).is_some_and(|q| q.windows.is_empty()));
+        assert!(reads_quota_after_turn(AgentKind::Agy) && !reads_quota_after_turn(AgentKind::Claude) && !reads_quota_after_turn(AgentKind::Codex));
     }
 
     #[tokio::test]

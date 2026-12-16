@@ -30,6 +30,23 @@ describe("QuotaRing", () => {
     expect([...document.body.querySelectorAll(".rpop .rgrp")].map((e) => e.textContent)).toEqual(["Gemini", "Claude & GPT"]);
     expect([...document.body.querySelectorAll(".rpop .rwin .rwn")].map((e) => e.textContent)).toEqual(["5 giờ", "Tuần", "5 giờ"]);
   });
+  it("a_weekly_window_without_a_number_shows_its_status_not_the_five_hour_figures", () => {
+    const five = win({ id: "five_hour", used_percent: 70 });
+    const week = win({ id: "seven_day", kind: "seven_day", window_mins: 10080, used_percent: null, status: "warning" });
+    render({ agent: "codex", quotas: [q("agy"), q("codex", [win()]), q("claude", [five, week])] });
+    open();
+    const row = [...document.body.querySelectorAll(".rother")][1];
+    expect(row.querySelector(".rwn")!.textContent).toBe("Tuần");
+    expect(row.querySelector(".rwp")!.textContent).toBe("sắp hết");
+    expect(row.querySelector<HTMLElement>(".rbar i")!.style.width).toBe("0%");
+    expect(row.textContent).not.toContain("70");
+  });
+  it("group_headings_are_headings_for_screen_readers", () => {
+    render({ agent: "agy", quotas: [q("agy", [win({ id: "gemini-5h", bucket_name: "Gemini Models" })]), q("codex", [win()]), q("claude")] });
+    open();
+    const h = document.body.querySelector(".rgrp")!;
+    expect([h.getAttribute("role"), h.getAttribute("aria-level")]).toEqual(["heading", "3"]);
+  });
   it("another_agents_row_names_only_the_window_so_it_never_ends_in_an_ellipsis", () => {
     // Every agent's row shows its weekly window, even when the 5-hour one is fuller.
     const gem5 = win({ id: "gemini-5h", bucket_name: "Gemini Models", used_percent: 21 });

@@ -25,6 +25,9 @@ describe("command cards", () => {
     expect(usageCard("codex", undefined, NOW, "en").empty).toBe("Not known yet");
     expect(usageCard("agy", { agent: "agy", windows: [], exhausted: false, warning: false, plan: null, fetched_at: 0, source: "unsupported" }, NOW, "en").empty).toBe("This agy does not report quota (needs agy 1.5.22 or newer)");
     expect(usageCard("codex", { ...q, windows: [] }, NOW, "en").empty).toBe("Not known yet");
+    // A window whose reset came since it was read (its flag still says live) is not shown.
+    const passed = { ...q, windows: q.windows.map((w) => ({ ...w, resets_at: NOW - 1, expired: false })) };
+    expect(usageCard("claude", passed, NOW, "en").rows).toEqual([]);
   });
   it("status: agent, version, sign-in and plan, model, folder, context; never a session id", () => {
     const c = statusCard("claude", p, "opus", "high", "D:/w", ctx, "en");
