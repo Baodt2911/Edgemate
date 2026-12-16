@@ -2,7 +2,7 @@
   import { t, type Lang } from "$lib/i18n";
   import { AGENTS, agentMeta } from "$lib/agents";
   import type { AgentKind, ProviderStatus, QuotaState } from "$lib/api";
-  import { agentSummary, bestWindow, clock, planLabel, resetText, ringLevel, settleQuota, statusText, windowGroups, windowLabel } from "$lib/quota";
+  import { agentSummary, bestWindow, clock, weeklyWindow, planLabel, resetText, ringLevel, settleQuota, statusText, windowGroups, windowLabel } from "$lib/quota";
   import RingGauge from "./RingGauge.svelte";
 
   let { lang, agent, quotas, providers, now, show, onrefresh, open, ontoggle }: {
@@ -66,12 +66,12 @@
           {#each others as a (a.kind)}
             {@const state = otherState(a.kind)}
             {@const provider = providers.find((p) => p.agent === a.kind)}
-            {@const w = bestWindow(state)}
+            {@const w = weeklyWindow(state)}
             <div class="rother" style:--acc={a.accent}>
               <img class="agico" class:inv={a.invert} src={a.icon} alt="" />
               <span class="rname">{a.name}</span>
               {#if provider?.auth_status !== "not_found" && provider?.auth_status !== "signed_out" && w && w.used_percent !== null}
-                <!-- Window only (agy's ring window is its Gemini group): it fits the column, no "…". -->
+                <!-- The weekly window for every agent, named without its group (agy's is Gemini): no "…". -->
                 <span class="rwn" title={windowLabel(w, lang)}>{windowLabel(w, lang, false)}</span>
                 <div class="rbar"><i class={ringLevel(w.used_percent)} style:width={w.used_percent + "%"}></i></div>
                 <span class="rwp">{w.used_percent}%</span>

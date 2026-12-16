@@ -31,12 +31,17 @@ describe("QuotaRing", () => {
     expect([...document.body.querySelectorAll(".rpop .rwin .rwn")].map((e) => e.textContent)).toEqual(["5 giờ", "Tuần", "5 giờ"]);
   });
   it("another_agents_row_names_only_the_window_so_it_never_ends_in_an_ellipsis", () => {
-    const gem = win({ id: "gemini-5h", bucket_name: "Gemini Models", used_percent: 21 });
-    render({ agent: "codex", quotas: [q("agy", [gem]), q("codex", [win()]), q("claude")] });
+    // Every agent's row shows its weekly window, even when the 5-hour one is fuller.
+    const gem5 = win({ id: "gemini-5h", bucket_name: "Gemini Models", used_percent: 21 });
+    const gemW = win({ id: "gemini-weekly", kind: "seven_day", window_mins: 10080, bucket_name: "Gemini Models", used_percent: 6 });
+    const other = win({ id: "3p-weekly", kind: "seven_day", window_mins: 10080, bucket_name: "Claude and GPT models", used_percent: 90 });
+    const claude5 = win({ id: "five_hour", used_percent: 70 });
+    const claudeW = win({ id: "seven_day", kind: "seven_day", window_mins: 10080, used_percent: 53 });
+    render({ agent: "codex", quotas: [q("agy", [gem5, gemW, other]), q("codex", [win()]), q("claude", [claude5, claudeW])] });
     open();
-    const row = document.body.querySelector(".rother")!;
-    expect(row.querySelector(".rwn")!.textContent).toBe("5 giờ");
-    expect(row.querySelector(".rwn")!.getAttribute("title")).toBe("Gemini · 5 giờ");
+    const rows = [...document.body.querySelectorAll(".rother")];
+    expect(rows.map((r) => [r.querySelector(".rwn")!.textContent, r.querySelector(".rwp")!.textContent])).toEqual([["Tuần", "6%"], ["Tuần", "53%"]]);
+    expect(rows[0].querySelector(".rwn")!.getAttribute("title")).toBe("Gemini · Tuần");
   });
   it("an_old_agy_says_it_cannot_report", () => {
     render({ agent: "agy", quotas: [q("agy", [], { source: "unsupported" }), q("codex", [win()]), q("claude")] });
@@ -78,6 +83,7 @@ describe("QuotaRing", () => {
     expect(pop.querySelector(".rp-h strong")!.textContent).toBe("Codex");
     expect(pop.querySelectorAll(".rp-h img, .rother img").length).toBe(3);
     expect(rows[0].querySelector(".rbar")).toBeNull();
+    // No weekly window known: the fullest one.
     expect(rows[1].querySelector(".rwn")!.textContent).toBe("5 giờ");
     expect(rows[1].querySelector(".rwp")!.textContent).toBe("7%");
     expect(rows[1].querySelector<HTMLElement>(".rbar i")!.style.width).toBe("7%");

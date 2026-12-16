@@ -40,6 +40,14 @@ export function bestWindow(q: QuotaState): QuotaWindow | null {
   return best;
 }
 
+/** The weekly window an agent's row in the popover shows (the same window for every agent); the
+ *  fullest window when there is no weekly one. */
+export function weeklyWindow(q: QuotaState): QuotaWindow | null {
+  const weekly = countedWindows(q).filter((w) => !w.expired && (w.kind === "seven_day" || w.window_mins === 10080));
+  const main = weekly.find((w) => w.kind === "seven_day") ?? weekly[0];
+  return main ?? bestWindow(q);
+}
+
 /** `exhausted` and `warning` from the windows that still count (the rule of `QuotaState::effective`),
  *  given each window's `expired` flag. */
 function recompute(q: QuotaState): QuotaState {

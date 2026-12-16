@@ -284,7 +284,7 @@ button{font:inherit;color:inherit}
 /* Fixed columns: every other agent's bar has the same length, whatever its name or window. */
 .rother{display:grid;grid-template-columns:18px minmax(0,1fr) 72px 88px 34px;align-items:center;gap:8px;font-size:12.5px;padding:4px 0}
 .rother .rname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rother .rwn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rother .rwn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
 .rother .rbar{height:5px}
 .rother .rwp{text-align:right}
 .rother>.rwr{grid-column:3/-1}
