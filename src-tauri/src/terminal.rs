@@ -114,14 +114,18 @@ pub fn candidates_in(
             // characters would be split or expanded there, so such a command never goes through cmd.
             let cmd_safe = !std::iter::once(&bin).chain(args.iter()).any(|s| s.contains(['&', '|', '<', '>', '^', '%', '!', '"']));
             let shim = Path::new(&bin).extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-            if have("wt") && (cmd_safe || !shim) {
+            // wt splits its own command line on ';' (a new tab per part): never hand it one.
+            let wt_safe = !dir.iter().chain(std::iter::once(&bin)).chain(args.iter()).any(|s| s.contains(';'));
+            if have("wt") && wt_safe && (cmd_safe || !shim) {
                 // Windows Terminal starts programs, not batch files: an npm `.cmd` shim goes through cmd.
                 let lead: Vec<String> = dir.iter().flat_map(|d| ["-d".to_string(), d.clone()]).collect();
-                let run = if shim { tail(&["cmd", "/k"]) } else { tail(&[]) };
+                let cmd_exe = comspec();
+                let run = if shim { tail(&[cmd_exe.as_str(), "/k"]) } else { tail(&[]) };
                 out.push(("wt".into(), lead.into_iter().chain(run).collect()));
             }
             if cmd_safe {
-                out.push(("cmd".into(), tail(&["/c", "start", "", "cmd", "/k"])));
+                let cmd_exe = comspec();
+                out.push(("cmd".into(), tail(&["/c", "start", "", cmd_exe.as_str(), "/k"])));
             }
             out
         }
@@ -135,6 +139,12 @@ pub fn candidates_in(
 /// The terminals to try, in order, for the current operating system.
 pub fn candidates(bin: &Path, args: &[String]) -> Vec<(String, Vec<String>)> {
     candidates_for(Os::current(), bin, args, &|p| crate::agent::launch::find_program(p).is_some(), None)
+}
+
+/// cmd.exe by its absolute path (`%ComSpec%`), so the nested shell is never looked up in the
+/// folder the terminal starts in; plain `cmd` when that variable is unusable.
+fn comspec() -> String {
+    std::env::var("ComSpec").ok().filter(|p| Path::new(p).is_absolute() && !p.contains(['"', ';'])).unwrap_or_else(|| "cmd".into())
 }
 
 /// Build an outer-quoted command payload for Windows `cmd /k`, so `cmd.exe` strips only the
@@ -162,15 +172,16 @@ pub fn launch_in(bin: &Path, args: &[String], cwd: Option<&Path>) -> bool {
             .lock()
             .ok()
             .and_then(|g| g.clone())
-            .unwrap_or_else(|| crate::private_dir::neutral_dir().join("edgemate-login"));
-        match write_command_file_in(&dir, bin, args, cwd) {
-            Ok(p) => {
+            .or_else(|| crate::private_dir::neutral_dir().map(|d| d.join("edgemate-login")));
+        // No private folder: no launcher file (never one in a shared temp folder).
+        match dir.map(|dir| write_command_file_in(&dir, bin, args, cwd)) {
+            Some(Ok(p)) => {
                 if let Ok(mut files) = COMMAND_FILES.lock() {
                     files.push(p.clone());
                 }
                 Some(p)
             }
-            Err(_) => None,
+            _ => None,
         }
     };
     #[cfg(not(target_os = "macos"))]
@@ -192,7 +203,7 @@ pub fn launch_in(bin: &Path, args: &[String], cwd: Option<&Path>) -> bool {
             let build_cmd = |breakaway: bool| {
                 let mut cmd = std::process::Command::new(&path);
                 if program == "cmd" {
-                    cmd.args(["/c", "start", "", "cmd", "/k"]).raw_arg(win_cmd_k_raw_arg(bin, args));
+                    cmd.args(["/c", "start", "", &comspec(), "/k"]).raw_arg(win_cmd_k_raw_arg(bin, args));
                 } else {
                     cmd.args(&argv);
                 }
@@ -202,6 +213,8 @@ pub fn launch_in(bin: &Path, args: &[String], cwd: Option<&Path>) -> bool {
                 if let Some(d) = cwd {
                     cmd.current_dir(d);
                 }
+                // The terminal starts in the chat folder: nothing is looked up there.
+                cmd.env("PATH", crate::agent::process::child_path(&[])).env("NoDefaultCurrentDirectoryInExePath", "1");
                 if breakaway {
                     cmd.creation_flags(0x0100_0000); // CREATE_BREAKAWAY_FROM_JOB
                 }
@@ -219,6 +232,8 @@ pub fn launch_in(bin: &Path, args: &[String], cwd: Option<&Path>) -> bool {
             if let Some(d) = cwd {
                 cmd.current_dir(d);
             }
+            // The terminal starts in the chat folder: its PATH has no relative or empty entry.
+            cmd.env("PATH", crate::agent::process::child_path(&[]));
             cmd.args(argv)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -267,6 +282,9 @@ mod tests {
         assert_eq!(c.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), vec!["wt"]);
         let ok = Path::new(r"C:\Users\me\AppData\Roaming\npm\codex.cmd");
         assert_eq!(candidates_for(Os::Windows, ok, &args, &|_| true, None).len(), 2);
+        // A ';' would start another wt tab: wt is skipped, cmd (which quotes it) stays.
+        let semi = candidates_in(Os::Windows, ok, &args, &|_| true, None, Some(Path::new("D:/a;b")));
+        assert_eq!(semi.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), vec!["cmd"]);
     }
     use std::path::Path;
 

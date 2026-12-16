@@ -212,9 +212,27 @@ pub fn absolute_dirs(list: &std::ffi::OsStr) -> Vec<PathBuf> {
     std::env::split_paths(list).filter(|d| d.is_absolute()).collect()
 }
 
-/// `list` without its relative and empty entries, for the PATH a child inherits.
+/// `list` without its relative and empty entries, for the PATH a child inherits. Never empty
+/// (an empty PATH means "search the current folder" to a Unix shell): when nothing absolute is
+/// left, the system folders.
 pub fn absolute_path_list(list: &std::ffi::OsStr) -> std::ffi::OsString {
-    std::env::join_paths(absolute_dirs(list)).unwrap_or_default()
+    let dirs: Vec<PathBuf> = absolute_dirs(list).into_iter().filter(|d| std::env::join_paths([d]).is_ok()).collect();
+    match std::env::join_paths(&dirs) {
+        Ok(p) if !dirs.is_empty() => p,
+        _ => fallback_path(),
+    }
+}
+
+fn fallback_path() -> std::ffi::OsString {
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot").map(PathBuf::from).filter(|r| r.is_absolute()).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        std::env::join_paths([root.join("System32"), root.clone()]).unwrap_or_default()
+    }
+    #[cfg(not(windows))]
+    {
+        std::ffi::OsString::from("/usr/local/bin:/usr/bin:/bin")
+    }
 }
 
 /// Program and arguments to launch. On Linux the agent is started through `setpriv --pdeathsig KILL`
@@ -314,7 +332,6 @@ mod tests {
         assert_eq!(program_names(Os::MacOs, "claude"), vec!["claude"]);
     }
 
-    #[cfg(unix)]
     #[test]
     fn absolute_dirs_drops_relative_and_empty_entries() {
         let sep = if cfg!(windows) { ";" } else { ":" };
@@ -322,6 +339,10 @@ mod tests {
         let list = format!("{sep}node_modules/.bin{sep}{}{sep}.{sep}", abs.display());
         assert_eq!(absolute_dirs(std::ffi::OsStr::new(&list)), vec![abs.clone()]);
         assert_eq!(absolute_path_list(std::ffi::OsStr::new(&list)), abs.into_os_string());
+        // Nothing absolute left: the system folders, never an empty PATH.
+        let only_relative = format!("{sep}.{sep}bin");
+        let p = absolute_path_list(std::ffi::OsStr::new(&only_relative));
+        assert!(!p.is_empty() && absolute_dirs(&p).len() == std::env::split_paths(&p).count());
     }
 
     #[test]
@@ -333,6 +354,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn find_in_skips_non_executable_files() {
         use std::os::unix::fs::PermissionsExt;

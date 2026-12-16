@@ -226,28 +226,33 @@ pub fn init() {
     }
 }
 
+/// The PATH a child gets: the spec's own, else (macOS) the login shell's, else the inherited one;
+/// always without relative or empty entries.
+pub fn child_path(envs: &[(String, String)]) -> std::ffi::OsString {
+    let raw: std::ffi::OsString = match envs.iter().rev().find(|(k, _)| k == "PATH") {
+        Some((_, v)) => v.into(),
+        None => {
+            #[cfg(target_os = "macos")]
+            let cached = super::login_path::cached();
+            #[cfg(not(target_os = "macos"))]
+            let cached: Option<std::ffi::OsString> = None;
+            cached.or_else(|| std::env::var_os("PATH")).unwrap_or_default()
+        }
+    };
+    super::launch::absolute_path_list(&raw)
+}
+
 /// Start `spec`. The child dies with its handle (`kill_on_drop`).
 pub fn spawn(spec: SpawnSpec) -> io::Result<GuardedChild> {
     let mut cmd = Command::new(&spec.program);
-    #[cfg(target_os = "macos")]
-    if !spec.envs.iter().any(|(k, _)| k == "PATH") {
-        if let Some(path) = super::login_path::cached() {
-            cmd.env("PATH", super::launch::absolute_path_list(std::ffi::OsStr::new(&path)));
-        }
-    }
-    // The child starts in another folder: drop relative and empty PATH entries so a bare
-    // program name the CLI runs (e.g. `node` from a shebang or an npm shim) cannot be picked
-    // from that folder.
-    #[cfg(not(target_os = "macos"))]
-    if !spec.envs.iter().any(|(k, _)| k == "PATH") {
-        if let Some(path) = std::env::var_os("PATH") {
-            cmd.env("PATH", super::launch::absolute_path_list(&path));
-        }
-    }
-    // cmd.exe (which runs .cmd/.bat shims) otherwise looks in the current folder before PATH.
+    // Windows: cmd.exe (which runs .cmd/.bat shims) otherwise looks in the current folder first.
     #[cfg(windows)]
     cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
     cmd.args(&spec.args).envs(spec.envs.iter().map(|(k, v)| (k, v))).stdin(spec.stdin).stdout(spec.stdout).stderr(spec.stderr).kill_on_drop(true);
+    // The child starts in another folder: its PATH (an override, the macOS login PATH, or the
+    // inherited one) never holds a relative or empty entry, so a bare name the CLI runs (`node`
+    // from a shebang or an npm shim) is never picked from that folder.
+    cmd.env("PATH", child_path(&spec.envs));
     if let Some(d) = &spec.cwd {
         cmd.current_dir(d);
     }
@@ -319,6 +324,30 @@ pub(crate) fn ps_stat_running(out: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_child_path_override_loses_its_relative_and_empty_entries() {
+        let abs = std::env::temp_dir();
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let envs = vec![("PATH".to_string(), format!("node_modules/.bin{sep}{sep}{}", abs.display()))];
+        assert_eq!(child_path(&envs), abs.into_os_string());
+        // Nothing absolute: never empty (an empty PATH searches the current folder).
+        let only = vec![("PATH".to_string(), ".".to_string())];
+        assert!(!child_path(&only).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_spawned_child_sees_only_absolute_path_entries() {
+        let d = tempfile::tempdir().unwrap();
+        let envs = vec![("PATH".to_string(), "rel:/usr/bin:/bin".to_string())];
+        let spec = SpawnSpec { program: "/bin/sh".into(), args: vec!["-c".into(), "printf %s \"$PATH\"".into()], envs, cwd: Some(d.path().to_path_buf()), stdin: Pipe::Null, stdout: Pipe::Piped, stderr: Pipe::Null };
+        let mut c = spawn(spec).unwrap();
+        let mut out = String::new();
+        use tokio::io::AsyncReadExt;
+        c.stdout.take().unwrap().read_to_string(&mut out).await.unwrap();
+        assert_eq!(out, "/usr/bin:/bin");
+    }
 
     #[test]
     fn proc_stat_zombie_is_not_running() {

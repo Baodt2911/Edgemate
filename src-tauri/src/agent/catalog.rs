@@ -453,12 +453,6 @@ impl CatalogStore {
         self.bump(agent);
     }
 
-    /// The agent now runs under another account (a sign-in, also without a sign-out first): a
-    /// probe still running for the previous one no longer reports.
-    pub fn account_changed(&self, agent: AgentKind) {
-        self.bump(agent);
-    }
-
     pub fn is_sealed(&self, agent: AgentKind) -> bool {
         self.sealed.lock().unwrap().contains(&agent)
     }

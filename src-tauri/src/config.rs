@@ -175,8 +175,34 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })();
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
+    } else {
+        // A crash between create and rename leaves a temp file: those over an hour old go.
+        for old in temp_leftovers(path) {
+            let stale = std::fs::symlink_metadata(&old).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 3600);
+            if stale {
+                let _ = std::fs::remove_file(old);
+            }
+        }
     }
     r
+}
+
+/// The temp files `write_atomic` makes for `path` (`<name>.<32 hex>.tmp`) that are still there.
+pub fn temp_leftovers(path: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return vec![] };
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    rd.flatten()
+        .filter(|e| {
+            let n = e.file_name();
+            let Some(n) = n.to_str() else { return false };
+            n.strip_prefix(name)
+                .and_then(|r| r.strip_prefix('.'))
+                .and_then(|r| r.strip_suffix(".tmp"))
+                .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                && e.file_type().is_ok_and(|t| t.is_file())
+        })
+        .map(|e| e.path())
+        .collect()
 }
 
 pub fn save(dir: &Path, cfg: &AppConfig) -> io::Result<()> {
@@ -270,16 +296,31 @@ mod tests {
     }
 
     #[test]
+    fn an_old_temp_leftover_is_removed_on_the_next_write() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("config.json");
+        let old = d.path().join(format!("config.json.{}.tmp", "a".repeat(32)));
+        let fresh = d.path().join(format!("config.json.{}.tmp", "b".repeat(32)));
+        std::fs::write(&old, b"x").unwrap();
+        std::fs::write(&fresh, b"x").unwrap();
+        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(hour_ago).unwrap();
+        write_atomic(&target, b"{}").unwrap();
+        assert!(!old.exists());
+        assert!(fresh.exists(), "a recent one may belong to a write in progress");
+    }
+
+    #[test]
     fn save_is_atomic() {
         let d = tempfile::tempdir().unwrap();
         save(d.path(), &AppConfig::default()).unwrap();
-        assert!(!d.path().join("config.json.tmp").exists());
+        assert!(temp_leftovers(&d.path().join("config.json")).is_empty());
         assert_eq!(load(d.path()), AppConfig::default());
         // A directory squatting on the target makes the rename fail; the temp file must not stay.
         let d2 = tempfile::tempdir().unwrap();
         std::fs::create_dir(d2.path().join("config.json")).unwrap();
         assert!(save(d2.path(), &AppConfig::default()).is_err());
-        assert!(!d2.path().join("config.json.tmp").exists());
+        assert!(temp_leftovers(&d2.path().join("config.json")).is_empty());
     }
 
     #[cfg(unix)]

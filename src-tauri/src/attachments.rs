@@ -71,8 +71,26 @@ pub fn import_file(data_dir: &Path, src: &Path) -> Result<(PathBuf, &'static str
         use std::os::unix::fs::OpenOptionsExt;
         opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: open a link itself, so it is seen (and refused) below.
+        opts.custom_flags(0x0020_0000);
+    }
     let f = opts.open(src).map_err(|_| "unsupported")?;
-    if !f.metadata().is_ok_and(|m| m.is_file()) {
+    let regular = f.metadata().is_ok_and(|m| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+            m.is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+        }
+        #[cfg(not(windows))]
+        {
+            m.is_file()
+        }
+    });
+    if !regular {
         return Err("unsupported");
     }
     let mut bytes = Vec::new();

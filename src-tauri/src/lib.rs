@@ -108,7 +108,10 @@ pub fn run() {
             // is cleaned up then).
             // Edgemate's folders hold the history and caches: private to the user (0700 on Unix).
             let data_dir = app.path().app_data_dir().ok().filter(|d| private_dir::make_private(d).is_ok());
-            let _ = private_dir::make_private(&config_dir(app.handle()));
+            // Only the real config folder (never the '.' fallback of `config_dir`).
+            if let Ok(d) = app.path().app_config_dir() {
+                let _ = private_dir::make_private(&d);
+            }
             if let Some(d) = &data_dir {
                 terminal::set_login_dir(d.join("login"));
                 private_dir::set_neutral_dir(d.join("run"));

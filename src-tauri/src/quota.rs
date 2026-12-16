@@ -260,6 +260,8 @@ pub struct QuotaStore {
     path: PathBuf,
     map: Mutex<HashMap<AgentKind, QuotaState>>,
     last_read: Mutex<HashMap<AgentKind, i64>>,
+    /// Bumped by `clear`: a read started before it (the previous account) is not stored.
+    generation: Mutex<HashMap<AgentKind, u64>>,
 }
 
 impl QuotaStore {
@@ -277,7 +279,7 @@ impl QuotaStore {
                 (s.agent, s)
             })
             .collect();
-        Self { path, map: Mutex::new(map), last_read: Mutex::default() }
+        Self { path, map: Mutex::new(map), last_read: Mutex::default(), generation: Mutex::default() }
     }
 
     fn save(&self, map: &HashMap<AgentKind, QuotaState>) {
@@ -311,9 +313,26 @@ impl QuotaStore {
         self.save(&m);
     }
 
+    /// The number a read of `agent` takes when it starts (see `put_if_current`).
+    pub fn generation(&self, agent: AgentKind) -> u64 {
+        self.generation.lock().unwrap().get(&agent).copied().unwrap_or(0)
+    }
+
+    /// `put`, unless the agent's quota was cleared since `generation` was taken.
+    pub fn put_if_current(&self, generation: u64, state: QuotaState) -> bool {
+        let mut m = self.map.lock().unwrap();
+        if state.agent == AgentKind::Agy || self.generation(state.agent) != generation {
+            return false;
+        }
+        m.insert(state.agent, state);
+        self.save(&m);
+        true
+    }
+
     /// Forget an agent's quota (memory and file), e.g. after sign-out.
     pub fn clear(&self, agent: AgentKind) {
         let mut m = self.map.lock().unwrap();
+        *self.generation.lock().unwrap().entry(agent).or_default() += 1;
         if m.remove(&agent).is_some() {
             self.save(&m);
         }
@@ -334,6 +353,20 @@ impl QuotaStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_started_before_a_clear_is_not_stored() {
+        let d = tempfile::tempdir().unwrap();
+        let store = QuotaStore::new(d.path().to_path_buf());
+        let g0 = store.generation(AgentKind::Codex);
+        store.clear(AgentKind::Codex);
+        let mut q = QuotaState::empty(AgentKind::Codex);
+        q.plan = Some("old".into());
+        assert!(!store.put_if_current(g0, q.clone()));
+        assert!(store.raw(AgentKind::Codex).is_none());
+        assert!(store.put_if_current(store.generation(AgentKind::Codex), q));
+        assert!(store.raw(AgentKind::Codex).is_some());
+    }
     use crate::config::AgentKind;
     use serde_json::json;
 
@@ -597,7 +630,7 @@ mod tests {
         assert!(st.raw(AgentKind::Codex).is_none());
         st.put(codex_state());
         st.put(apply_claude(None, &ev(Some("five_hour"), "allowed", Some(0.5), 9999), 5));
-        assert!(!d.path().join("quota.json.tmp").exists());
+        assert!(crate::config::temp_leftovers(&d.path().join("quota.json")).is_empty());
         let again = QuotaStore::new(d.path().to_path_buf());
         let c = again.raw(AgentKind::Codex).unwrap();
         assert_eq!(c.source, QuotaSource::Cache, "read from disk is a cache");

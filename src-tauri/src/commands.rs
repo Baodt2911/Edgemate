@@ -705,13 +705,17 @@ pub async fn refresh_quota_with(store: &crate::quota::QuotaStore, mgr: &SessionM
         return (store.get(agent, now), false);
     }
     store.note_read(agent, now);
+    let generation = store.generation(agent);
     if let Some(v) = mgr.live_rate_limits().await {
         let mut q = crate::quota::from_codex(&v, now);
         // The snapshot may not name a plan; keep the one known.
         if q.plan.is_none() {
             q.plan = store.raw(agent).and_then(|o| o.plan);
         }
-        store.put(q);
+        // A sign-in or sign-out during the read: the numbers belong to the previous account.
+        if !store.put_if_current(generation, q) {
+            return (store.get(agent, now), false);
+        }
         return (store.get(agent, now), true);
     }
     ask();
@@ -816,15 +820,20 @@ pub async fn logout(providers: State<'_, Providers>, agent: AgentKind) -> Result
 
 /// A sign-in or sign-out finished: the catalog (models, commands) and Codex's quota are read again.
 pub fn agent_changed(app: &AppHandle, agent: AgentKind) {
-    // The account may be another one now: nothing read under the previous one stays or arrives late.
-    app.state::<Catalogs>().0.account_changed(agent);
-    let quotas = &app.state::<Quotas>().0;
-    quotas.clear(agent);
-    let _ = app.emit("quota-updated", quotas.get(agent, 0));
-    refresh(app, agent, allowed_dir(app, None));
-    if agent == AgentKind::Codex {
-        request_quota_read(app, agent, true);
-    }
+    // The account may be another one now: what was read or is still running under the previous
+    // one goes first (its chats, probes, catalogs and quota), then everything is read again.
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        app.state::<Agents>().0.discard_agent(agent).await;
+        app.state::<Catalogs>().0.forget_agent(agent).await;
+        let quotas = app.state::<Quotas>().0.clone();
+        quotas.clear(agent);
+        let _ = app.emit("quota-updated", quotas.get(agent, 0));
+        refresh(&app, agent, allowed_dir(&app, None));
+        if agent == AgentKind::Codex {
+            request_quota_read(&app, agent, true);
+        }
+    });
 }
 
 /// Background quota read: every 10 minutes while the dock is visible, and when the dock is shown
@@ -1079,15 +1088,16 @@ pub fn image_url(data_dir: &Path, path: &Path, max: Option<u32>) -> Result<Strin
     use crate::attachments::{classify, sniff, Owned};
     use base64::Engine;
     let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    // Only a name Edgemate gives, directly in its own folder, is looked at: every other path gets
+    // the same answer whatever exists there (the page learns nothing about the user's files).
+    let ours = crate::attachments::managed_name(path) && path.parent().and_then(|p| p.canonicalize().ok()).is_some_and(|p| Some(p) == crate::attachments::owned_dir(data_dir));
+    if !ours {
+        return Err("bad_attachment".into());
+    }
     let real = match classify(data_dir, path) {
         Owned::Mine(r) => r,
         Owned::Unknown => return Err("read_failed".into()),
-        // "not_found" only for a name Edgemate gives in its own folder: any other path gets the
-        // same answer whether it exists or not (the page learns nothing about the user's files).
-        Owned::Not => {
-            let ours = crate::attachments::managed_name(path) && path.parent().and_then(|p| p.canonicalize().ok()).is_some_and(|p| Some(p) == crate::attachments::owned_dir(data_dir));
-            return Err(if ours && std::fs::symlink_metadata(path).is_err_and(|e| gone(&e)) { "not_found" } else { "bad_attachment" }.into());
-        }
+        Owned::Not => return Err(if std::fs::symlink_metadata(path).is_err_and(|e| gone(&e)) { "not_found" } else { "bad_attachment" }.into()),
     };
     let bytes = std::fs::read(&real).map_err(|e| if gone(&e) { "not_found" } else { "read_failed" }.to_string())?;
     let bad = || "bad_attachment".to_string();
