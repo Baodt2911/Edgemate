@@ -22,6 +22,11 @@
       resets_at: now + (i ? 259200 : 6000),
     })),
   }));
+  // agy reports a group per model family (`agy usage`).
+  quotas.push({ agent: "agy", plan: null, fetched_at: now, source: "live", exhausted: false, warning: false,
+    windows: [["gemini-5h", "Gemini Models", 300, 16], ["gemini-weekly", "Gemini Models", 10080, 6], ["3p-5h", "Claude and GPT models", 300, 0]].map(([id, group, mins, used]) => ({
+      id, kind: mins === 300 ? "five_hour" : "seven_day", used_percent: used, window_mins: mins, bucket_name: group, status: "ok", expired: false, resets_at: now + 6000,
+    })) });
   function emit(event, payload) {
     for (const id of events[event] || []) callbacks[id]?.({ event, id, payload });
   }
@@ -235,6 +240,13 @@
         const quota = all(".rings .ring")[1];
         click(quota);
         await until("quota rows", () => all(".rwin").length === 2);
+        // Every bar is as long as the others: the windows' full-width bars, and the other agents' bars.
+        for (const sel of [".rwin .rbar", ".rother .rbar"]) {
+          const widths = all(sel).map(b => Math.round(b.getBoundingClientRect().width));
+          if (widths.some(w => w !== widths[0]) || widths[0] < 40) throw Error("quota bars of different lengths " + sel + ": " + widths.join(","));
+        }
+        { const pop = q(".rpop").getBoundingClientRect(), bar = q(".rwin .rbar").getBoundingClientRect();
+          if (bar.width < pop.width * 0.7) throw Error("a window bar is not full width: " + bar.width + " of " + pop.width); }
         await snapshot("quota");
         click(quota);
         await until("quota close", () => !q(".rpop"));

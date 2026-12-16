@@ -57,7 +57,28 @@ export function settleQuota(q: QuotaState, nowSec: number): QuotaState {
   return recompute({ ...q, windows: q.windows.map((w) => ({ ...w, expired: w.resets_at !== null && w.resets_at <= nowSec })) });
 }
 
-export function windowLabel(w: QuotaWindow, lang: Lang): string {
+/** A group name as short as it can be read: "Gemini Models" → "Gemini", "Claude and GPT models" → "Claude & GPT". */
+export function groupName(name: string): string {
+  return name.replace(/\s+models?$/i, "").replace(/\s+and\s+/gi, " & ").trim() || name;
+}
+
+export interface WindowGroup { name: string | null; windows: QuotaWindow[] }
+
+/** Windows by group (agy's model families, Codex's named limits) in the order the CLI gave the
+ *  groups, each group shortest window first. Windows without a group form one unnamed group. */
+export function windowGroups(q: QuotaState): WindowGroup[] {
+  const groups: WindowGroup[] = [];
+  for (const w of q.windows) {
+    const name = w.bucket_name ? groupName(w.bucket_name) : null;
+    const g = groups.find((x) => x.name === name);
+    if (g) g.windows.push(w); else groups.push({ name, windows: [w] });
+  }
+  for (const g of groups) g.windows.sort((a, b) => (a.window_mins ?? Infinity) - (b.window_mins ?? Infinity));
+  return groups;
+}
+
+/** `group`: false for a row under its group's heading. */
+export function windowLabel(w: QuotaWindow, lang: Lang, group = true): string {
   const vi = lang === "vi";
   const base = (() => {
     switch (w.kind) {
@@ -76,7 +97,7 @@ export function windowLabel(w: QuotaWindow, lang: Lang): string {
       }
     }
   })();
-  return w.bucket_name ? `${w.bucket_name} · ${base}` : base;
+  return group && w.bucket_name ? `${groupName(w.bucket_name)} · ${base}` : base;
 }
 
 const WEEKDAY = {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { agentSummary, bannerState, countedWindows, isSignedOut, bestWindow, contextLeft, contextPercent, dismissKey, otherAgents, resetText, ringLevel, settleQuota, windowLabel } from "./quota";
+import { agentSummary, bannerState, countedWindows, groupName, windowGroups, isSignedOut, bestWindow, contextLeft, contextPercent, dismissKey, otherAgents, resetText, ringLevel, settleQuota, windowLabel } from "./quota";
 import type { AgentKind, Catalog, ContextState, ProviderStatus, QuotaState, QuotaWindow } from "./api";
 
 const ctx = (used: number, window: number): ContextState => ({ conv_id: "c", agent: "claude", used, window, compact_threshold: null, compacted: false, at: 0 });
@@ -67,7 +67,7 @@ describe("quota windows", () => {
     // agy reports quota now; only an agy too old for `agy usage` says it cannot.
     expect(agentSummary(quota([], { agent: "agy" }), prov({ agent: "agy" }), "vi")).toBe("chưa có số liệu");
     expect(agentSummary(quota([], { agent: "agy", source: "unsupported" }), prov({ agent: "agy" }), "vi")).toBe("agy này không báo quota (cần agy 1.5.22 trở lên)");
-    expect(agentSummary(quota([win({ used_percent: 30, bucket_name: "Gemini Models" })], { agent: "agy" }), prov({ agent: "agy" }), "en")).toBe("30% · Gemini Models · 5 hours");
+    expect(agentSummary(quota([win({ used_percent: 30, bucket_name: "Gemini Models" })], { agent: "agy" }), prov({ agent: "agy" }), "en")).toBe("30% · Gemini · 5 hours");
     expect(agentSummary(quota([win()]), prov({ auth_status: "signed_out" }), "vi")).toBe("chưa đăng nhập");
     expect(agentSummary(quota([win({ used_percent: 42 })]), prov(), "vi")).toBe("42% · 5 giờ");
     expect(agentSummary(quota([win({ used_percent: 42 })]), undefined, "en")).toBe("42% · 5 hours");
@@ -170,6 +170,17 @@ describe("warning band", () => {
 });
 
 describe("agy groups", () => {
+  it("group names are short and windows come by group, shortest first", () => {
+    expect(groupName("Gemini Models")).toBe("Gemini");
+    expect(groupName("Claude and GPT models")).toBe("Claude & GPT");
+    expect(groupName("codex")).toBe("codex");
+    const q = quota([g("gemini-weekly", "Gemini Models", 6, "seven_day"), g("gemini-5h", "Gemini Models", 16), g("3p-weekly", "Claude and GPT models", 0, "seven_day"), g("3p-5h", "Claude and GPT models", 0)], { agent: "agy" });
+    q.windows.forEach((w) => (w.window_mins = w.kind === "five_hour" ? 300 : 10080));
+    expect(windowGroups(q).map((x) => [x.name, x.windows.map((w) => w.id)])).toEqual([["Gemini", ["gemini-5h", "gemini-weekly"]], ["Claude & GPT", ["3p-5h", "3p-weekly"]]]);
+    expect(windowGroups(quota([win({ id: "a" }), win({ id: "b" })])).map((x) => x.name)).toEqual([null]);
+    expect(windowLabel(q.windows[0], "vi")).toBe("Gemini · Tuần");
+    expect(windowLabel(q.windows[0], "vi", false)).toBe("Tuần");
+  });
   const g = (id: string, group: string, used: number, kind: QuotaWindow["kind"] = "five_hour") => win({ id, bucket_name: group, used_percent: used, kind });
   it("only the Gemini group counts for the ring, the band and exhausted when it is there", () => {
     const q = quota([g("gemini-5h", "Gemini Models", 40), g("3p-5h", "Claude and GPT models", 100)], { agent: "agy" });

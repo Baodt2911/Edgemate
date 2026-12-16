@@ -2,7 +2,7 @@
   import { t, type Lang } from "$lib/i18n";
   import { AGENTS, agentMeta } from "$lib/agents";
   import type { AgentKind, ProviderStatus, QuotaState } from "$lib/api";
-  import { agentSummary, bestWindow, clock, planLabel, resetText, ringLevel, settleQuota, statusText, windowLabel } from "$lib/quota";
+  import { agentSummary, bestWindow, clock, planLabel, resetText, ringLevel, settleQuota, statusText, windowGroups, windowLabel } from "$lib/quota";
   import RingGauge from "./RingGauge.svelte";
 
   let { lang, agent, quotas, providers, now, show, onrefresh, open, ontoggle }: {
@@ -43,17 +43,19 @@
           </div>
         </div>
         {#if mine && mine.windows.length}
-          {#each mine.windows as w (w.id)}
+          {#each windowGroups(mine) as g (g.name ?? "")}
+            {#if g.name}<div class="rgrp">{g.name}</div>{/if}
+            {#each g.windows as w (w.id)}
             {@const reset = w.expired ? t("quotaExpired", lang) : resetText(w, now, lang)}
+            {@const pct = !w.expired && w.used_percent !== null ? w.used_percent : null}
+            <!-- Window and reset on one line, the share on the right, a full-width bar under it:
+                 every bar is as long as the others, empty when there is no number. -->
             <div class="rwin">
-              <span class="rwn">{windowLabel(w, lang)}</span>
-              {#if !w.expired && w.used_percent !== null}
-                <div class="rbar"><i class={ringLevel(w.used_percent)} style:width={w.used_percent + "%"}></i></div>
-              {/if}
-              <span class="rwr">
-                {#if !w.expired}<span>{w.used_percent === null ? statusText(w, lang) : w.used_percent + "%"}</span>{reset ? " · " : ""}{/if}{reset}
-              </span>
+              <span class="rwl"><span class="rwn">{windowLabel(w, lang, !g.name)}</span>{#if reset}<span class="rwr"> · {reset}</span>{/if}</span>
+              <span class="rwp">{w.expired ? "" : w.used_percent === null ? statusText(w, lang) : w.used_percent + "%"}</span>
+              <div class="rbar"><i class={ringLevel(pct)} style:width={(pct ?? 0) + "%"}></i></div>
             </div>
+            {/each}
           {/each}
           {#if mine.windows.every((w) => w.expired)}<div class="rsub allold">{t("quotaAllExpired", lang)}</div>{/if}
           {#if mine.fetched_at > 0}<div class="rsub">{t("ctxUpdatedAt", lang, { time: clock(mine.fetched_at * 1000) })}</div>{/if}

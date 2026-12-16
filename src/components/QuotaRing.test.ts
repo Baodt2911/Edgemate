@@ -19,14 +19,16 @@ afterEach(() => { if (app) unmount(app); app = null; document.body.innerHTML = "
 
 describe("QuotaRing", () => {
   it("agy_shows_its_gemini_group_and_lists_every_group", () => {
+    const gemWeek = win({ id: "gemini-weekly", kind: "seven_day", window_mins: 10080, bucket_name: "Gemini Models", used_percent: 6 });
     const gem = win({ id: "gemini-5h", bucket_name: "Gemini Models", used_percent: 30 });
     const other = win({ id: "3p-5h", bucket_name: "Claude and GPT models", used_percent: 95 });
-    render({ agent: "agy", quotas: [q("agy", [gem, other]), q("codex", [win()]), q("claude")] });
+    render({ agent: "agy", quotas: [q("agy", [gemWeek, gem, other]), q("codex", [win()]), q("claude")] });
     expect(ring()!.textContent).toContain("30");
     expect(ring()!.classList.contains("ok")).toBe(true);
     open();
-    const names = [...document.body.querySelectorAll(".rpop .rwin .rwn")].map((e) => e.textContent);
-    expect(names).toEqual(["Gemini Models · 5 giờ", "Claude and GPT models · 5 giờ"]);
+    // One short heading per group, rows under it by window only, the 5-hour one first.
+    expect([...document.body.querySelectorAll(".rpop .rgrp")].map((e) => e.textContent)).toEqual(["Gemini", "Claude & GPT"]);
+    expect([...document.body.querySelectorAll(".rpop .rwin .rwn")].map((e) => e.textContent)).toEqual(["5 giờ", "Tuần", "5 giờ"]);
   });
   it("an_old_agy_says_it_cannot_report", () => {
     render({ agent: "agy", quotas: [q("agy", [], { source: "unsupported" }), q("codex", [win()]), q("claude")] });
@@ -87,9 +89,9 @@ describe("QuotaRing", () => {
     open();
     const pop = document.body.querySelector(".rpop")!;
     expect(pop.querySelector(".rplan")!.textContent).toBe("Pro");
-    const bars = pop.querySelectorAll<HTMLElement>(".rbar > i");
-    expect(bars.length).toBe(1);
-    expect(bars[0].style.width).toBe("40%");
+    // Every window has a bar of the same length; one without a number stays empty.
+    const bars = [...pop.querySelectorAll<HTMLElement>(".rwin .rbar > i")];
+    expect(bars.map((b) => b.style.width)).toEqual(["40%", "0%"]);
     const rows = pop.querySelectorAll(".rwin");
     expect(rows[1].textContent).toContain("sắp hết");
     expect(rows[1].textContent).not.toContain("–");
