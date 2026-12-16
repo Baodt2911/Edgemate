@@ -71,7 +71,8 @@
               <img class="agico" class:inv={a.invert} src={a.icon} alt="" />
               <span class="rname">{a.name}</span>
               {#if provider?.auth_status !== "not_found" && provider?.auth_status !== "signed_out" && w && w.used_percent !== null}
-                <span class="rwn">{windowLabel(w, lang)}</span>
+                <!-- Window only (agy's ring window is its Gemini group): it fits the column, no "…". -->
+                <span class="rwn" title={windowLabel(w, lang)}>{windowLabel(w, lang, false)}</span>
                 <div class="rbar"><i class={ringLevel(w.used_percent)} style:width={w.used_percent + "%"}></i></div>
                 <span class="rwp">{w.used_percent}%</span>
               {:else}

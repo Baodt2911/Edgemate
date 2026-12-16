@@ -30,6 +30,14 @@ describe("QuotaRing", () => {
     expect([...document.body.querySelectorAll(".rpop .rgrp")].map((e) => e.textContent)).toEqual(["Gemini", "Claude & GPT"]);
     expect([...document.body.querySelectorAll(".rpop .rwin .rwn")].map((e) => e.textContent)).toEqual(["5 giờ", "Tuần", "5 giờ"]);
   });
+  it("another_agents_row_names_only_the_window_so_it_never_ends_in_an_ellipsis", () => {
+    const gem = win({ id: "gemini-5h", bucket_name: "Gemini Models", used_percent: 21 });
+    render({ agent: "codex", quotas: [q("agy", [gem]), q("codex", [win()]), q("claude")] });
+    open();
+    const row = document.body.querySelector(".rother")!;
+    expect(row.querySelector(".rwn")!.textContent).toBe("5 giờ");
+    expect(row.querySelector(".rwn")!.getAttribute("title")).toBe("Gemini · 5 giờ");
+  });
   it("an_old_agy_says_it_cannot_report", () => {
     render({ agent: "agy", quotas: [q("agy", [], { source: "unsupported" }), q("codex", [win()]), q("claude")] });
     open();
