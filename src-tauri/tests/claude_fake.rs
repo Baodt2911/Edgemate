@@ -1,7 +1,7 @@
 use edgemate_lib::agent::claude::ClaudeBackend;
 use edgemate_lib::agent::acp::{SpawnOpts, StartError};
 use edgemate_lib::agent::launch::LaunchSpec;
-use edgemate_lib::agent::manager::{AgentBackend, SessionManager};
+use edgemate_lib::agent::manager::{AgentBackend, SessionManager, SteerError};
 use edgemate_lib::agent::{AgentEvent, ErrorCode, Prompt, ToolKind};
 use edgemate_lib::config::AgentKind;
 use std::path::{Path, PathBuf};
@@ -672,4 +672,157 @@ async fn quota_error_from_rejected_event() {
 async fn plain_error_stays_request_failed() {
     assert_eq!(error_code_for("plain").await, ErrorCode::RequestFailed);
     assert_eq!(error_code_for("allowed_event").await, ErrorCode::RequestFailed);
+}
+
+#[tokio::test]
+async fn a_message_sent_during_a_turn_joins_it() {
+    let b = start(&[("FAKE_STEER_WAIT", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let steer = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        b.steer(Prompt::text("also BANANA")).await
+    };
+    let (_, r) = tokio::join!(b.prompt(Prompt::text("hi"), tx, no_stop()), steer);
+    assert_eq!(r, Ok(()));
+    let text: String = drain(&mut rx).into_iter().filter_map(|e| if let AgentEvent::TextDelta { text, .. } = e { Some(text) } else { None }).collect();
+    assert_eq!(text, "Hello steered:also BANANA");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn steering_with_no_turn_running_is_refused() {
+    let b = start(&[], SpawnOpts::default()).await;
+    assert_eq!(b.steer(Prompt::text("x")).await, Err(SteerError::NoTurn));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_manager_steers_the_running_turn_of_a_conversation() {
+    let m = SessionManager::new(move |_| spec(&[("FAKE_STEER_WAIT", "1".into())]));
+    assert_eq!(m.steer("c1", Prompt::text("early")).await, Err(SteerError::NoTurn), "nothing runs yet");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let steer = async {
+        // Until the process runs the turn there is nothing to join; then it joins.
+        for _ in 0..100 {
+            match m.steer("c1", Prompt::text("BANANA")).await {
+                Err(SteerError::NoTurn) => tokio::time::sleep(Duration::from_millis(50)).await,
+                r => return r,
+            }
+        }
+        Err(SteerError::NoTurn)
+    };
+    let (_, r) = tokio::join!(m.send("c1", AgentKind::Claude, std::env::temp_dir(), "hi".into(), tx), steer);
+    assert_eq!(r, Ok(()));
+    let text: String = drain(&mut rx).into_iter().filter_map(|e| if let AgentEvent::TextDelta { text, .. } = e { Some(text) } else { None }).collect();
+    assert_eq!(text, "Hello steered:BANANA");
+    assert_eq!(m.steer("c1", Prompt::text("late")).await, Err(SteerError::NoTurn), "the turn is over");
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn subagents_and_background_commands_are_reported_and_foreground_commands_are_not() {
+    use edgemate_lib::agent::{TaskKind, TaskState};
+    let (b, mut t) = start_tel(&[("FAKE_TASKS", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, no_stop()).await;
+    let evs = drain(&mut rx);
+    assert!(!evs.iter().any(|e| matches!(e, AgentEvent::Tool { .. } | AgentEvent::ToolDone { .. } | AgentEvent::Plan { .. })), "the subagent's calls and plan are not the answer's: {evs:?}");
+    let tasks: Vec<(String, TaskKind, String, bool, TaskState, Option<String>)> = evs
+        .into_iter()
+        .filter_map(|e| if let AgentEvent::Task { id, kind, title, background, state, detail, .. } = e { Some((id, kind, title, background, state, detail)) } else { None })
+        .collect();
+    assert_eq!(
+        tasks,
+        vec![
+            ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Running, None),
+            ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Running, Some("ls | wc -l".into())),
+            ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Running, Some("TodoWrite".into())),
+            ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Running, Some("Bash".into())),
+            ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Done, None),
+            ("a1".into(), TaskKind::Subagent, "general-purpose: Count files".into(), false, TaskState::Done, Some("There are 0 files".into())),
+            ("b1".into(), TaskKind::Shell, "Sleep 25 then echo".into(), true, TaskState::Running, None),
+        ]
+    );
+    // The background command ends after the turn: it comes outside the turn.
+    let mut idle = vec![];
+    while idle.len() < 2 {
+        match tokio::time::timeout(Duration::from_secs(5), t.recv()).await {
+            Ok(Some(Telemetry::Idle(AgentEvent::Task { id, state, .. }))) => idle.push((id, state)),
+            Ok(Some(_)) => {}
+            _ => break,
+        }
+    }
+    assert_eq!(idle, vec![("b1".to_string(), TaskState::Done), ("b1".to_string(), TaskState::Done)]);
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_turn_the_agent_starts_by_itself_after_a_background_task_is_reported() {
+    let (b, mut t) = start_tel(&[("FAKE_TASKS", "1".into()), ("FAKE_AUTO_TURN", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, no_stop()).await;
+    drain(&mut rx);
+    let mut idle = vec![];
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), t.recv()).await {
+            Ok(Some(Telemetry::Idle(e))) => {
+                let end = matches!(e, AgentEvent::TurnEnd { .. });
+                if !matches!(e, AgentEvent::Task { .. }) {
+                    idle.push(e);
+                }
+                if end {
+                    break;
+                }
+            }
+            Ok(Some(_)) => {}
+            _ => break,
+        }
+    }
+    assert_eq!(
+        idle,
+        vec![
+            AgentEvent::AutoTurn { conv_id: "c1".into() },
+            AgentEvent::Session { conv_id: "c1".into(), agent: AgentKind::Claude, native_id: "s-1".into() },
+            AgentEvent::TextDelta { conv_id: "c1".into(), text: "BG done".into() },
+            AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "end_turn".into() },
+        ]
+    );
+    // A message sent afterwards is a normal turn again.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("again"), tx, no_stop()).await;
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { .. })));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn status_traffic_after_the_answer_opens_no_turn_of_its_own() {
+    let (b, mut t) = start_tel(&[("FAKE_STRAY_STATE", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, no_stop()).await;
+    drain(&mut rx);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(600);
+    while let Ok(Some(m)) = tokio::time::timeout_at(deadline, t.recv()).await {
+        assert!(!matches!(m, Telemetry::Idle(AgentEvent::AutoTurn { .. })), "a phantom turn was opened");
+    }
+    // And the next message is an ordinary turn (not refused as busy).
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("again"), tx, no_stop()).await;
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { .. })));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_turn_the_agent_started_keeps_the_chat_busy_until_it_ends() {
+    let m = SessionManager::new(move |_| spec(&[]));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    m.send("c1", AgentKind::Claude, std::env::temp_dir(), "hi".into(), tx).await;
+    drain(&mut rx);
+    assert!(m.begin_auto("c1", AgentKind::Claude));
+    assert!(!m.begin_auto("c1", AgentKind::Claude), "one at a time");
+    assert!(m.reserve_for("c1", AgentKind::Claude).is_err(), "a send waits");
+    assert!(m.running("c1"));
+    m.end_auto("c1");
+    assert!(!m.running("c1"));
+    assert!(!m.begin_auto("c2", AgentKind::Claude), "no live process: nothing started by itself");
+    m.shutdown_all().await;
 }

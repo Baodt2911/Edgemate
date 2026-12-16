@@ -35,6 +35,22 @@ pub trait AgentBackend: Send + Sync {
     }
     /// The agent's own session id once known (Codex thread, Claude session, ACP session).
     fn native_id(&self) -> Option<String>;
+    /// Add a message to the turn that runs now ("send now"): the agent reads it inside that turn.
+    async fn steer(&self, _p: Prompt) -> Result<(), SteerError> {
+        Err(SteerError::Unsupported)
+    }
+}
+
+/// Why a message could not join the running turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SteerError {
+    /// No turn runs (it ended meanwhile): send it as a new message instead.
+    NoTurn,
+    /// This agent cannot take a message during a turn.
+    Unsupported,
+    /// The agent refused it or the message could not be written.
+    Failed,
 }
 
 pub type CommandFor = Arc<dyn Fn(AgentKind) -> LaunchSpec + Send + Sync>;
@@ -115,6 +131,8 @@ struct Turn {
     start_cancel: Option<oneshot::Sender<()>>,
     /// The agent this turn runs on (None until known for turns reserved without one).
     agent: Option<AgentKind>,
+    /// Started by the agent itself (no send): ended by `end_auto`.
+    auto: bool,
     slot: Slot,
 }
 
@@ -564,6 +582,42 @@ impl SessionManager {
     /// The id of the turn the conversation is running (a Stop quoting it reaches only that turn).
     pub fn turn_of(&self, conv_id: &str) -> Option<u64> {
         self.lock().turns.get(conv_id).map(|t| t.id)
+    }
+
+    /// Add a message to the turn the conversation runs now ("send now"). NoTurn while no turn runs
+    /// on a live process (none, still starting, or ended meanwhile): the caller sends it later.
+    pub async fn steer(&self, conv_id: &str, p: Prompt) -> Result<(), SteerError> {
+        let backend = {
+            let g = self.lock();
+            let Some(agent) = g.turns.get(conv_id).and_then(|t| t.agent) else { return Err(SteerError::NoTurn) };
+            match g.sessions.get(&(conv_id.to_string(), agent)) {
+                Some(e) => e.backend.clone(),
+                None => return Err(SteerError::NoTurn),
+            }
+        };
+        backend.steer(p).await
+    }
+
+    /// The agent started a turn by itself on its live process (a background task ended): the
+    /// conversation is busy until `end_auto` (a send is refused, the process is not evicted, Stop
+    /// and "send now" reach it). False when a turn of the chat is already known.
+    pub fn begin_auto(&self, conv_id: &str, agent: AgentKind) -> bool {
+        let mut g = self.lock();
+        if g.turns.contains_key(conv_id) || !g.sessions.contains_key(&(conv_id.to_string(), agent)) {
+            return false;
+        }
+        let id = self.next_turn.fetch_add(1, SeqCst);
+        g.turns.insert(conv_id.to_string(), Turn { id, agent: Some(agent), auto: true, ..Turn::default() });
+        g.active += 1;
+        true
+    }
+
+    /// The turn the agent started by itself ended.
+    pub fn end_auto(&self, conv_id: &str) {
+        let id = self.lock().turns.get(conv_id).filter(|t| t.auto).map(|t| t.id);
+        if let Some(id) = id {
+            self.release(conv_id, id);
+        }
     }
 
     pub fn running(&self, conv_id: &str) -> bool {

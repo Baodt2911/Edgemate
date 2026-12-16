@@ -1,7 +1,7 @@
 use edgemate_lib::agent::acp::{AcpBackend, SpawnOpts, StartError};
 use edgemate_lib::agent::launch::LaunchSpec;
 use edgemate_lib::agent::Prompt;
-use edgemate_lib::agent::manager::{AgentBackend, SessionManager};
+use edgemate_lib::agent::manager::{AgentBackend, SessionManager, SteerError};
 use edgemate_lib::agent::{AgentEvent, ErrorCode, ToolKind};
 use edgemate_lib::config::AgentKind;
 use std::path::{Path, PathBuf};
@@ -1209,4 +1209,85 @@ async fn fresh_process_telemetry_comes_after_the_context_moved_notice_was_handle
     assert_eq!(v.first(), Some(&"reset"), "the fresh process reported before the old session was reset: {v:?} after {:?}", t.elapsed());
     assert!(v.contains(&"telemetry"), "{v:?}");
     m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn a_message_sent_during_a_turn_joins_it() {
+    let (_c, rx_cancel) = oneshot::channel();
+    let b = AcpBackend::spawn(cmd(&[("FAKE_STEER_WAIT", "1".into())]), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx_cancel).await.expect("spawn");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let steer = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        b.steer(Prompt::text("also BANANA")).await
+    };
+    let (_, r) = tokio::join!(b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))), steer);
+    assert_eq!(r, Ok(()));
+    let evs = drain(&mut rx);
+    let text: String = evs.iter().filter_map(|e| if let AgentEvent::TextDelta { text, .. } = e { Some(text.clone()) } else { None }).collect();
+    assert_eq!(text, "Hello steered:also BANANA", "the turn waits for the steered prompt: {evs:?}");
+    assert_eq!(evs.iter().filter(|e| matches!(e, AgentEvent::TurnEnd { .. })).count(), 1, "one turn");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn steering_with_no_turn_running_is_refused() {
+    let (_c, rx_cancel) = oneshot::channel();
+    let b = AcpBackend::spawn(cmd(&[]), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx_cancel).await.expect("spawn");
+    assert_eq!(b.steer(Prompt::text("x")).await, Err(SteerError::NoTurn));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_command_that_ends_after_the_turn_still_reports_its_result() {
+    let (_c, rx_cancel) = oneshot::channel();
+    let (ttx, mut trx) = mpsc::unbounded_channel();
+    let b = AcpBackend::spawn_with(cmd(&[("FAKE_ASYNC_TOOL", "1".into())]), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx_cancel, None, ttx).await.expect("spawn");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
+    let evs = drain(&mut rx);
+    assert!(evs.iter().any(|e| matches!(e, AgentEvent::Tool { title, .. } if title == "sleep 12")), "{evs:?}");
+    let late = loop {
+        match tokio::time::timeout(Duration::from_secs(5), trx.recv()).await {
+            Ok(Some(Telemetry::Idle(e))) => break e,
+            Ok(Some(_)) => continue,
+            _ => panic!("no late result"),
+        }
+    };
+    assert!(matches!(late, AgentEvent::ToolDone { ref output, ok: true, .. } if output.contains("FG_DONE")), "{late:?}");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_late_result_during_the_next_turn_stays_with_the_earlier_answer() {
+    let (_c, rx_cancel) = oneshot::channel();
+    let (ttx, mut trx) = mpsc::unbounded_channel();
+    let b = AcpBackend::spawn_with(cmd(&[("FAKE_ASYNC_TOOL", "1".into())]), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx_cancel, None, ttx).await.expect("spawn");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("one"), tx, Arc::new(AtomicBool::new(false))).await;
+    drain(&mut rx);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("two"), tx, Arc::new(AtomicBool::new(false))).await;
+    let second = drain(&mut rx);
+    assert!(!second.iter().any(|e| matches!(e, AgentEvent::Tool { .. } | AgentEvent::ToolDone { .. })), "{second:?}");
+    let late = loop {
+        match tokio::time::timeout(Duration::from_secs(5), trx.recv()).await {
+            Ok(Some(Telemetry::Idle(e))) => break e,
+            Ok(Some(_)) => continue,
+            _ => panic!("no late result"),
+        }
+    };
+    assert!(matches!(late, AgentEvent::ToolDone { ref call_id, .. } if call_id == "ta"), "{late:?}");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_agents_plan_is_reported() {
+    use edgemate_lib::agent::StepState;
+    let (_c, rx_cancel) = oneshot::channel();
+    let b = AcpBackend::spawn(cmd(&[("FAKE_PLAN", "1".into())]), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx_cancel).await.expect("spawn");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
+    let plan = drain(&mut rx).into_iter().find_map(|e| if let AgentEvent::Plan { steps, .. } = e { Some(steps) } else { None }).expect("plan");
+    assert_eq!(plan.iter().map(|s| (s.text.as_str(), s.state)).collect::<Vec<_>>(), vec![("Read", StepState::Done), ("Fix", StepState::Active), ("Test", StepState::Pending)]);
+    b.shutdown().await;
 }

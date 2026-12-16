@@ -18,6 +18,8 @@ enum Cmd {
     Cancel(Arc<AtomicBool>),
     /// Read the account's rate limits on this process; None when the server refuses.
     RateLimits(oneshot::Sender<Option<Value>>),
+    /// A message for the running turn (`turn/steer`); answered with the server's reply.
+    Steer(Prompt, oneshot::Sender<Result<(), super::manager::SteerError>>),
     Shutdown,
 }
 
@@ -117,7 +119,9 @@ fn tool_of(item: &Value) -> Option<(ToolKind, String)> {
         "commandExecution" => Some((ToolKind::Command, item.get("command").and_then(Value::as_str).unwrap_or("").to_string())),
         "fileChange" => Some((ToolKind::FileEdit, change_paths(item))),
         "mcpToolCall" => Some((ToolKind::Other, item.get("tool").and_then(Value::as_str).unwrap_or(t).to_string())),
-        "dynamicToolCall" | "webSearch" | "imageGeneration" | "collabAgentToolCall" => Some((ToolKind::Other, t.to_string())),
+        // A subagent call names what it does with the subagent (spawn, wait, send input...).
+        "collabAgentToolCall" => Some((ToolKind::Other, format!("subagent {}", item.get("tool").and_then(Value::as_str).unwrap_or("call")))),
+        "dynamicToolCall" | "webSearch" | "imageGeneration" => Some((ToolKind::Other, t.to_string())),
         _ => None,
     }
 }
@@ -191,6 +195,11 @@ struct Conn {
     done_ids: std::collections::HashSet<String>,
     /// Rate-limit reads waiting for their answer, by request id.
     reads: std::collections::HashMap<u64, oneshot::Sender<Option<Value>>>,
+    /// `turn/steer` requests waiting for their answer, by request id.
+    steers: std::collections::HashMap<u64, oneshot::Sender<Result<(), super::manager::SteerError>>>,
+    /// Subagents of the running turn, by their own thread id: the dock's key for it (never the
+    /// thread id itself) and its title.
+    subagents: std::collections::HashMap<String, (String, String)>,
 }
 
 impl Conn {
@@ -209,6 +218,10 @@ impl Conn {
     }
 
     fn finish(&mut self, ev: AgentEvent) {
+        // A steer still unanswered when its turn ends never joined it: the sender sends it anew.
+        for (_, tx) in self.steers.drain() {
+            let _ = tx.send(Err(super::manager::SteerError::NoTurn));
+        }
         if let Some(t) = self.turn.take() {
             if let Some(id) = &t.id {
                 self.done_ids.insert(id.clone());
@@ -240,6 +253,10 @@ impl Conn {
         match (method, v.get("id").cloned()) {
             // A response: the only one we track is turn/start's (it carries the turn id).
             (None, Some(id)) => {
+                if let Some(tx) = id.as_u64().and_then(|i| self.steers.remove(&i)) {
+                    let _ = tx.send(if v.get("error").is_some() { Err(super::manager::SteerError::Failed) } else { Ok(()) });
+                    return;
+                }
                 if let Some(tx) = id.as_u64().and_then(|i| self.reads.remove(&i)) {
                     let _ = tx.send(if v.get("error").is_some() { None } else { v.get("result").cloned() });
                     return;
@@ -305,11 +322,55 @@ impl Conn {
                         _ => {}
                     }
                 }
+                // A subagent works on its own thread: only what it runs is shown, under its name.
+                if let (Some(th), "item/started") = (thread, m.as_str()) {
+                    if let Some((key, title)) = self.subagents.get(th).cloned() {
+                        let item = p.get("item").cloned().unwrap_or(Value::Null);
+                        if let (Some((_, what)), Some(t)) = (tool_of(&item), self.turn.as_ref()) {
+                            let _ = t.events.send(AgentEvent::Task { conv_id: self.conv_id.clone(), id: key, kind: super::TaskKind::Subagent, title, background: false, state: super::TaskState::Running, detail: Some(what) });
+                        }
+                        return;
+                    }
+                }
                 if !self.ours(thread, tid.as_deref()) {
+                    return;
+                }
+                if m == "item/started" && p.pointer("/item/type").and_then(Value::as_str) == Some("subAgentActivity") {
+                    let item = p.get("item").cloned().unwrap_or(Value::Null);
+                    let th = item.get("agentThreadId").and_then(Value::as_str).unwrap_or("").to_string();
+                    let started = item.get("kind").and_then(Value::as_str) == Some("started");
+                    if started {
+                        let name = item.get("agentPath").and_then(Value::as_str).unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+                        let title = match item.get("model").and_then(Value::as_str) {
+                            Some(m) => format!("{name} ({m})"),
+                            None => name,
+                        };
+                        let key = format!("sub-{}", self.subagents.len() + 1);
+                        self.subagents.insert(th.clone(), (key, title));
+                    }
+                    if let (Some((key, title)), Some(t)) = (self.subagents.get(&th).cloned(), self.turn.as_ref()) {
+                        let state = if started { super::TaskState::Running } else { super::TaskState::Done };
+                        let _ = t.events.send(AgentEvent::Task { conv_id: self.conv_id.clone(), id: key, kind: super::TaskKind::Subagent, title, background: false, state, detail: None });
+                    }
                     return;
                 }
                 let Some(t) = self.turn.as_ref() else { return };
                 match m.as_str() {
+                    "turn/plan/updated" => {
+                        let steps = super::bound_plan(p.get("plan").and_then(Value::as_array).into_iter().flatten().map(|s| {
+                            let state = match s.get("status").and_then(Value::as_str) {
+                                Some("completed") => super::StepState::Done,
+                                Some("inProgress") => super::StepState::Active,
+                                _ => super::StepState::Pending,
+                            };
+                            (s.get("step").and_then(Value::as_str).unwrap_or("").to_string(), state)
+                        }));
+                        let _ = t.events.send(AgentEvent::Plan { conv_id: self.conv_id.clone(), steps });
+                    }
+                    "item/started" | "item/completed" if p.pointer("/item/type").and_then(Value::as_str) == Some("contextCompaction") => {
+                        let code = if m == "item/started" { super::StatusCode::Compacting } else { super::StatusCode::Clear };
+                        let _ = t.events.send(AgentEvent::Status { conv_id: self.conv_id.clone(), code, attempt: None, max: None, delay_ms: None });
+                    }
                     "item/agentMessage/delta" => {
                         if let Some(d) = p.get("delta").and_then(Value::as_str) {
                             let _ = t.events.send(AgentEvent::TextDelta { conv_id: self.conv_id.clone(), text: d.into() });
@@ -397,6 +458,7 @@ impl Conn {
                                 let _ = done.send(());
                                 return;
                             }
+                            self.subagents.clear();
                             self.turn = Some(Turn { model, events, done, flag, req, id: None, want_interrupt: false, deadline: None });
                         }
                     }
@@ -408,6 +470,31 @@ impl Conn {
                                 t.deadline.get_or_insert(tokio::time::Instant::now() + grace);
                             }
                             self.interrupt().await;
+                        }
+                    }
+                    Some(Cmd::Steer(p, reply)) => {
+                        // Only into a turn the server named and that is not being stopped.
+                        let tid = self.turn.as_ref().filter(|t| t.deadline.is_none() && !t.flag.load(SeqCst)).and_then(|t| t.id.clone());
+                        match tid {
+                            None => {
+                                let _ = reply.send(Err(super::manager::SteerError::NoTurn));
+                            }
+                            Some(tid) => {
+                                let id = self.next;
+                                self.next += 1;
+                                let mut params = turn_params(&self.thread_id, &p);
+                                params["expectedTurnId"] = json!(tid);
+                                // A steer takes the input only (model and effort belong to the turn).
+                                if let Some(o) = params.as_object_mut() {
+                                    o.remove("model");
+                                    o.remove("effort");
+                                }
+                                if self.child.send(&json!({ "id": id, "method": "turn/steer", "params": params })).await.is_ok() {
+                                    self.steers.insert(id, reply);
+                                } else {
+                                    let _ = reply.send(Err(super::manager::SteerError::Failed));
+                                }
+                            }
                         }
                     }
                     Some(Cmd::RateLimits(reply)) => {
@@ -496,7 +583,7 @@ impl CodexBackend {
         };
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
-        let conn = Conn { telemetry, current_model, child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default(), reads: Default::default() };
+        let conn = Conn { telemetry, current_model, child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default(), reads: Default::default(), steers: Default::default(), subagents: Default::default() };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {
@@ -538,6 +625,14 @@ impl AgentBackend for CodexBackend {
         let (tx, rx) = oneshot::channel();
         self.tx.send(Cmd::RateLimits(tx)).ok()?;
         tokio::time::timeout(Duration::from_secs(10), rx).await.ok()?.ok().flatten()
+    }
+
+    async fn steer(&self, p: Prompt) -> Result<(), super::manager::SteerError> {
+        let (tx, rx) = oneshot::channel();
+        if self.tx.send(Cmd::Steer(p, tx)).is_err() {
+            return Err(super::manager::SteerError::Failed);
+        }
+        rx.await.unwrap_or(Err(super::manager::SteerError::Failed))
     }
 
     fn is_alive(&self) -> bool {

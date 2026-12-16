@@ -268,6 +268,40 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     return;
   }
   await reply();
+  if (target === "queue") {
+    const release = deferReply();
+    type(box, "prompt");
+    await press("send", q(".send"), () => q(".ai") && box.value === "");
+    await until("running", () => box.placeholder.includes("Ctrl+Enter"));
+    // Enter while the answer runs: the message waits in the queue above the composer.
+    box.focus();
+    type(box, "queued one");
+    key("Return");
+    await until("queued", () => all(".queue .qrow").length === 1 && box.value === "");
+    type(box, "queued two");
+    key("Return");
+    await until("two queued", () => all(".queue .qrow").length === 2);
+    const qb = q(".queue").getBoundingClientRect();
+    if (qb.left < 0 || qb.right > innerWidth + 1) throw Error("the queue overflows the dock");
+    for (const r of all(".queue .qrow")) if (r.scrollWidth > r.clientWidth + 1) throw Error("a queued row overflows");
+    // Ctrl+Enter with nothing typed: the first queued message joins the running answer.
+    key("ctrl+Return");
+    await until("sent now", () => calls("steer_prompt") === 1 && all(".queue .qrow").length === 1);
+    // Removing the focused row moves the focus to the list first (never to a removed button).
+    const x = q('.queue .qrow button[aria-label="' + "Bỏ khỏi hàng chờ" + '"]');
+    x.focus();
+    await press("remove", x, () => !q(".queue") || all(".queue .qrow").length === 0);
+    if (document.activeElement === document.body || !document.activeElement?.isConnected) throw Error("focus was lost when the row went away");
+    // The next queued message goes when the turn ends.
+    type(box, "after");
+    key("Return");
+    await until("queued again", () => all(".queue .qrow").length === 1);
+    const sends = calls("send_prompt");
+    release();
+    await until("sent after the turn", () => calls("send_prompt") === sends + 1 && !q(".queue"));
+    document.title = "WEBKIT PASS queue";
+    return;
+  }
   if (target === "details") {
     // A finished answer shows how long it ran; its tool calls stay folded until pressed.
     await until("time label", () => /Đã làm trong \d+s/.test(q(".msg.ai .turn")?.textContent || ""));
@@ -275,7 +309,7 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     const btn = q("button.act");
     if (!btn || btn.getAttribute("aria-expanded") !== "false") throw Error("no folded summary");
     await press("open details", btn, () => q(".calls .call") && btn.getAttribute("aria-expanded") === "true");
-    const titles = [...all(".calls .call .ct")].map(e => e.textContent);
+    const titles = [...all(".calls .call:not(.task) .ct")].map(e => e.textContent);
     if (titles.join("|") !== "npm test|Skill: brainstorming") throw Error("calls: " + titles);
     await press("open output", q(".calls .call button.ch:not(:disabled)"), () => q(".calls pre")?.textContent === "3 passed");
     const row = q(".calls .call").getBoundingClientRect();
@@ -286,6 +320,21 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     await press("close details", btn, () => !q(".calls") && btn.getAttribute("aria-expanded") === "false");
     if (document.activeElement !== btn) throw Error("focus was lost when the list folded");
     if (box.value !== "still typing") throw Error("the draft changed");
+    // The subagent and the plan are in the details; the background command shows above the composer.
+    await press("open again", btn, () => q(".calls"));
+    const sects = [...all(".msg.ai .sect")].map(e => e.textContent).join("|");
+    if (!sects.includes("Kế hoạch") || !sects.includes("Subagent") || !sects.includes("Tác vụ nền")) throw Error("sections: " + sects);
+    if (!q(".bgtasks") || !q(".bgtasks").textContent.includes("Sleep 25")) throw Error("no background task shown");
+    for (const el of all(".msg.ai .call, .bgtasks")) { const r = el.getBoundingClientRect(); if (r.right > innerWidth + 1 || r.left < 0) throw Error("overflow: " + el.className); }
+    // The command ends after the answer and the agent continues by itself: a new answer, marked.
+    const conv = calls("send_prompt") && window.__lastConv;
+    emit("agent-event", { conv_id: window.__lastConv, type: "task", id: "b1", kind: "shell", title: "Sleep 25 then echo", background: true, state: "done", detail: "BG_DONE" });
+    emit("agent-event", { conv_id: window.__lastConv, type: "auto_turn" });
+    emit("agent-event", { conv_id: window.__lastConv, type: "notice", code: "background_turn" });
+    emit("agent-event", { conv_id: window.__lastConv, type: "text_delta", text: "Background finished." });
+    emit("agent-event", { conv_id: window.__lastConv, type: "turn_end", stop_reason: "end_turn" });
+    await until("agent-started answer", () => !q(".bgtasks") && all(".msg.ai").length >= 2 && [...all(".msg.ai")].at(-1).textContent.includes("Background finished.") && [...all(".notice")].some(n => n.textContent.includes("tác vụ nền")));
+    await press("close again", btn, () => !q(".msg.ai .calls"));
     // A folder dropped on the dock is mentioned in the draft, not attached as an image.
     emit("files-dropping", { id: 99, count: 1 });
     await until("folder mention", () => box.value === 'still typing @"my dir/" ');

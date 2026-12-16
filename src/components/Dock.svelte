@@ -7,12 +7,14 @@
   import { tick, untrack, onMount } from "svelte";
   import Message from "./Message.svelte";
   import Composer from "./Composer.svelte";
+  import QueueList from "./Queue.svelte";
+  import { emptyQueue, enqueue as queueAdd, firstReady, pause as pauseQueue, remove as queueRemove, resume as resumeQueue, take as queueTake, type Queue } from "$lib/queue";
   import Lightbox from "./Lightbox.svelte";
   import { imagesInOrder, plainText, type Att } from "$lib/attachments";
   import { mergeDraft } from "$lib/draft";
   import { detectLanguage, t, type Lang, type MsgKey } from "$lib/i18n";
   import { summarizeActivity } from "$lib/activity";
-  import { applyEvent, canChangeFolder, chatFromStored, collapseSwitchNotices, createChat, removeTurn, userMessage, type AgentEvent, type ChatState } from "$lib/chatStore";
+  import { applyEvent, canChangeFolder, chatFromStored, collapseSwitchNotices, createChat, removeTurn, steerMessage, userMessage, type AgentEvent, type ChatState, type TaskInfo } from "$lib/chatStore";
   import { createFrameBatcher } from "$lib/markdown";
   import * as api from "$lib/api";
   import { installLine } from "$lib/install";
@@ -338,13 +340,17 @@
   const enqueue = createFrameBatcher<{ e: AgentEvent; view: number }>((items) => {
     let s = chat;
     let mine = false;
+    let ended: "done" | "stopped" | null = null;
     for (const { e, view: v } of items) {
       // Queued for a view that is gone (another chat, or this chat reloaded since): dropped.
       if (v !== view || e.conv_id !== s.convId) continue;
       mine = true;
       s = applyEvent(s, e);
+      if (e.type === "turn_end") ended = e.stop_reason === "cancelled" ? "stopped" : "done";
+      if (e.type === "error") ended = "stopped";
     }
     chat = s;
+    if (ended) turnEnded(s.convId, ended === "done");
     // Only this chat's replies scroll, and only when the reader is at the end.
     if (mine) followEnd();
   });
@@ -361,6 +367,10 @@
       if (e.type === "turn_end" || e.type === "error") stopFollowing(true);
       return;
     }
+    // Background commands are listed per chat, also for chats not on screen.
+    if (e.type === "task") backgrounds = putBackground(backgrounds, e);
+    // The agent continuing by itself opens a new answer, also after a final snapshot.
+    if (e.type === "auto_turn" && closed === e.conv_id) closed = null;
     // A chat not on screen is read from the history when opened; a finished followed turn
     // stays as its final snapshot shows it until the next send.
     if (e.conv_id !== chat.convId || finalizing === e.conv_id || closed === e.conv_id) return;
@@ -641,6 +651,10 @@
     else closed = id;
   }
   function show(c: api.Conversation) {
+    // A followed answer that ended: its chat's queue goes on (or pauses after a failure).
+    const ended = chat.convId === c.id && chat.running && !c.running;
+    const last = c.messages.findLast((m) => m.role === "assistant");
+    if (ended) queueMicrotask(() => turnEnded(c.id, last?.status === "done"));
     markUnsaved(c.id, !!c.unsaved);
     followedTurn = c.running ? (c.turn ?? null) : null;
     view++;
@@ -878,9 +892,98 @@
   async function removeAll() {
     await api.deleteAllConversations().catch((e) => deleteError(e, "err_delete_some"));
   }
+  // Background commands still running, per chat (also chats not on screen; kept across navigation).
+  let backgrounds = $state<Record<string, Record<string, TaskInfo>>>({});
+  function putBackground(all: Record<string, Record<string, TaskInfo>>, e: Extract<AgentEvent, { type: "task" }>) {
+    const mine = { ...(all[e.conv_id] ?? {}) };
+    if (e.background && e.state === "running") mine[e.id] = { id: e.id, kind: e.kind, title: e.title, background: true, state: e.state, detail: e.detail };
+    else delete mine[e.id];
+    return { ...all, [e.conv_id]: mine };
+  }
+  // Messages typed while an answer runs, per chat: one goes after each turn, in order.
+  let queues = $state<Record<string, Queue>>({});
+  const queueOf = (id: string): Queue => queues[id] ?? emptyQueue();
+  const setQueue = (id: string, q: Queue) => { queues = { ...queues, [id]: q }; };
+  let queueSeq = 0;
+  /** Enter while the answer runs: the message waits for the turn to end. */
+  function queueMessage(raw: string, atts: Att[]): boolean {
+    const q = queueAdd(queueOf(chat.convId), "q" + ++queueSeq, raw, atts);
+    if (!q) { showToast(t("queueFull", lang), 3000); return false; }
+    setQueue(chat.convId, q);
+    return true;
+  }
+  /** A turn of the chat on screen ended: the next queued message goes, unless the turn was
+   *  stopped or failed (the queue then waits for the user, keeping its messages). */
+  function turnEnded(convId: string, ok: boolean) {
+    const q = queueOf(convId);
+    if (!q.items.length) return;
+    if (!ok) { setQueue(convId, pauseQueue(q)); return; }
+    queueMicrotask(() => sendFromQueue(convId));
+  }
+  /** A queued row is about to go: the focus leaves the list first (to the composer when it was
+   *  the last row), as a removed focused control crashes WebKitGTK's accessibility layer. */
+  function leaveQueue(convId: string) {
+    const list = document.querySelector(".queue");
+    if (!list || !list.contains(document.activeElement)) return;
+    if (queueOf(convId).items.length <= 1) composer?.focusEditor();
+    else (list as HTMLElement).focus({ preventScroll: true });
+  }
+  function sendFromQueue(convId: string, id?: string) {
+    if (chat.convId !== convId || chat.running) return;
+    const q = queueOf(convId);
+    const item = id ? q.items.find((i) => i.id === id) : firstReady(q);
+    if (!item) return;
+    leaveQueue(convId);
+    setQueue(convId, queueRemove(q, item.id));
+    // Refused before it left (catalog not ready, images not accepted...): it stays queued, paused.
+    if (!send(item.raw, item.atts, true)) {
+      const now = queueOf(convId);
+      setQueue(convId, pauseQueue({ ...now, items: [item, ...now.items] }));
+    }
+  }
+  /** Ctrl+Enter or the row's send button: into the running answer now, or a plain send when
+   *  nothing runs. A message the agent could not take goes back to the front of the queue. */
+  function sendNow(raw: string, atts: Att[]): boolean {
+    if (!chat.running) return send(raw, atts);
+    const convId = chat.convId;
+    chat = steerMessage(chat, raw, atts.map((a) => a.url));
+    // This very message (not one with the same text) is taken back if the agent refuses it.
+    const mine = chat.messages.at(-2);
+    followEnd(3);
+    api.steerPrompt(convId, plainText(raw), raw, imagesInOrder(atts)).catch((err) => {
+      if (chat.convId === convId && mine && chat.messages.includes(mine)) chat = { ...chat, messages: chat.messages.filter((m) => m !== mine) };
+      const q = queueOf(convId);
+      setQueue(convId, { ...q, items: [{ id: "q" + ++queueSeq, raw, atts }, ...q.items] });
+      if (String(err).includes("no_turn")) { if (chat.convId === convId && !chat.running) sendFromQueue(convId); }
+      else showToast(t("steerFailed", lang), 4000);
+    });
+    return true;
+  }
+  function sendQueuedNow(id: string) {
+    const convId = chat.convId;
+    const r = queueTake(queueOf(convId), id);
+    if (!r.item) return;
+    if (r.queue.items.length === 0) leaveQueue(convId);
+    setQueue(convId, r.queue);
+    sendNow(r.item.raw, r.item.atts);
+  }
+  /** Ctrl+Enter with nothing typed: the first queued message goes now. */
+  function sendFirstNow() {
+    const first = queueOf(chat.convId).items[0];
+    if (first) sendQueuedNow(first.id);
+  }
+  function editQueued(id: string) {
+    const convId = chat.convId;
+    const r = queueTake(queueOf(convId), id);
+    if (!r.item || !composer) return;
+    setQueue(convId, r.queue);
+    const m = mergeDraft({ text: r.item.raw, atts: r.item.atts }, composer.draft());
+    composer.setDraft(m.text, m.atts);
+    if (m.dropped) showToast(t("tooManyImages", lang), 4000);
+  }
   /** False when the dock refuses the send (the composer then keeps the draft). `raw` keeps the
    *  image markers: the transcript and a refused send use it, the agent gets the plain text. */
-  function send(raw: string, atts: Att[] = []): boolean {
+  function send(raw: string, atts: Att[] = [], fromQueue = false): boolean {
     const text = plainText(raw);
     if (!ready || switching) return false;
     // Images and skills depend on this folder's catalog (read, not failed): ask for it first.
@@ -933,7 +1036,11 @@
             if (chatEl && readingAt !== null && chat.convId === convId && chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 4) chatEl.scrollTop = readingAt;
           });
         }
-        if (composer) {
+        if (fromQueue) {
+          // A queued message refused by Rust waits at the front of its queue (paused).
+          const q = queueOf(convId);
+          setQueue(convId, pauseQueue({ ...q, items: [{ id: "q" + ++queueSeq, raw, atts }, ...q.items] }));
+        } else if (composer) {
           const m = mergeDraft({ text: raw, atts }, composer.draft());
           composer.setDraft(m.text, m.atts);
           if (m.dropped) dropped = m.dropped;
@@ -1081,6 +1188,8 @@
   }
   function stop() {
     const convId = chat.convId;
+    // A Stop is often a change of plan: what was queued waits for the user.
+    setQueue(convId, pauseQueue(queueOf(convId)));
     const t = turns.target();
     // Not acknowledged yet: stop the request itself (Rust never starts it, or stops its turn).
     // Not acknowledged yet: Rust stops the request (also if it has not arrived); once the turn id
@@ -1088,7 +1197,9 @@
     if (!t.settled && t.req !== null) { api.cancelPrompt(convId, null, t.req); turns.stopRequested(); return; }
     if (t.id !== null) { api.cancelPrompt(convId, t.id); return; }
     // A reopened chat still replying: the turn its snapshot showed (never a later one).
-    if ((following === convId || finalizing === convId) && followedTurn !== null) api.cancelPrompt(convId, followedTurn);
+    if ((following === convId || finalizing === convId) && followedTurn !== null) { api.cancelPrompt(convId, followedTurn); return; }
+    // A turn the agent started by itself (no send of ours): stopped by the chat.
+    if (chat.running) api.cancelPrompt(convId, null, null);
   }
   async function chooseFolder() {
     if (!canChangeFolder(chat)) return;
@@ -1207,7 +1318,7 @@
       </div>
     {/if}
     {#each collapseSwitchNotices(chat.messages) as { m, i } (chat.convId + ":" + i)}
-      <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} tools={m.tools} startedAt={m.startedAt} elapsedMs={m.elapsedMs} thinking={m.thinking ?? false} now={nowMs} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} />
+      <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} tools={m.tools} startedAt={m.startedAt} elapsedMs={m.elapsedMs} thinking={m.thinking ?? false} tasks={m.tasks ?? []} plan={m.plan} agentStatus={m.agentStatus} now={nowMs} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} />
     {/each}
     {#if chat.error}
       <div class="err">
@@ -1234,7 +1345,15 @@
       <ContextRing {lang} {agentName} model={catalog?.models.find((m) => m.id === choice?.model)?.name ?? choice?.model} state={ctxState} open={ringOpen === "ctx"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "ctx" : null; }} onnew={newChat} />
       <QuotaRing {lang} {agent} {quotas} {providers} now={nowSec} show={cfg?.show_quota ?? true} open={ringOpen === "quota"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "quota" : null; }} onrefresh={askQuota} />
     {/snippet}
-    <Composer onDraftChange={checkpoint} bind:this={composer} {rings} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? closePicker() : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onorphan={orphan} onneed={() => { if (catalog?.status !== "ready") loadCatalog(agent); }} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={openLightbox} />
+    {#if Object.keys(backgrounds[chat.convId] ?? {}).length}
+      {@const bgList = Object.values(backgrounds[chat.convId] ?? {})}
+      <div class="bgtasks" role="status">
+        <div class="bgh"><span class="pulse" aria-hidden="true"></span>{t("backgroundRunning", lang, { n: bgList.length })}</div>
+        {#each bgList as b (b.id)}<div class="bgr"><span>{b.title}</span></div>{/each}
+      </div>
+    {/if}
+    <QueueList queue={queueOf(chat.convId)} {lang} onsendnow={sendQueuedNow} onedit={editQueued} onremove={(id) => setQueue(chat.convId, queueRemove(queueOf(chat.convId), id))} onresume={() => { setQueue(chat.convId, resumeQueue(queueOf(chat.convId))); sendFromQueue(chat.convId); }} onclear={() => setQueue(chat.convId, emptyQueue())} onleave={() => composer?.focusEditor()} />
+    <Composer onDraftChange={checkpoint} bind:this={composer} onqueue={queueMessage} onsendnow={sendNow} onsendfirst={sendFirstNow} {rings} {dragging} {lang} {agentName} {folderLabel} folderLocked={!canChangeFolder(chat)} running={chat.running} chip={chipLabel(catalog, choice) || agentName} chipLocked={chat.running} onchip={() => (pickerOpen ? closePicker() : openPicker())} commands={catalog?.commands ?? []} skills={agent === "codex" ? (catalog?.skills ?? []) : null} cwd={folder ?? cfg?.default_cwd ?? ""} onlocal={local} onorphan={orphan} onneed={() => { if (catalog?.status !== "ready") loadCatalog(agent); }} onsend={send} onstop={stop} onfolder={chooseFolder} onerror={(k) => showToast(t(k, lang), 3000)} onimage={openLightbox} />
     {#if pickerOpen || ringOpen}
       <!-- Keep the backdrop and popovers in the same stacking context during slide-in. -->
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->

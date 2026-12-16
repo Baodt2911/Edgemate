@@ -6,14 +6,16 @@
   import { splitTokens } from "$lib/attachments";
   import { agentMeta } from "$lib/agents";
   import type { AgentKind, MsgStatus } from "$lib/api";
-  import type { ToolCall } from "$lib/chatStore";
-  import { liveActivity, turnTimeLabel } from "$lib/turnStatus";
+  import type { AgentStatus, PlanStep, TaskInfo, ToolCall } from "$lib/chatStore";
+  import { liveActivity, planProgress, turnTimeLabel } from "$lib/turnStatus";
 
-  let { role, text, agentName = "", agent = null, modelName = "", status = "done", activity = { commands: 0, files: 0, others: 0 }, running = false, lang, images = [], paths = [], onimage, tools = [], startedAt, elapsedMs, thinking = false, now = Date.now() }: {
+  let { role, text, agentName = "", agent = null, modelName = "", status = "done", activity = { commands: 0, files: 0, others: 0 }, running = false, lang, images = [], paths = [], onimage, tools = [], startedAt, elapsedMs, thinking = false, now = Date.now(), tasks = [], plan, agentStatus }: {
     role: "user" | "assistant" | "notice"; text: string; agentName?: string; agent?: AgentKind | null; modelName?: string; status?: MsgStatus; activity?: ActivitySummary; running?: boolean; lang: Lang;
     images?: string[]; paths?: string[]; onimage?: (url: string, label: string, path?: string) => void;
     /** The answer's tool calls, shown only when its summary is pressed. */
     tools?: ToolCall[]; startedAt?: number; elapsedMs?: number; thinking?: boolean;
+    /** Subagents and background commands of this answer, its plan, and a compaction or retry. */
+    tasks?: TaskInfo[]; plan?: PlanStep[]; agentStatus?: AgentStatus;
     /** The clock of a running turn (the dock ticks it once a second). */
     now?: number;
   } = $props();
@@ -29,10 +31,19 @@
   const expandable = (c: ToolCall) => !!c.output || c.title.includes("\n") || c.title.length > 80;
   let openCalls = $state<Record<number, boolean>>({});
   const timeLabel = $derived(turnTimeLabel({ running, startedAt, elapsedMs, status }, now, lang));
-  const live = $derived(running ? liveActivity({ thinking, text, tools }) : null);
+  const live = $derived(running ? liveActivity({ thinking, text, tools, tasks, status: agentStatus }) : null);
+  const act = $derived(activityLabel(activity, lang));
+  const progress = $derived(planProgress(plan));
+  const subagents = $derived(tasks.filter((x) => x.kind === "subagent"));
+  const bg = $derived(tasks.filter((x) => x.kind !== "subagent"));
+  const summary = $derived([act, subagents.length ? t("subagentsCount", lang, { n: subagents.length }) : "", progress ? t("planProgress", lang, progress) : ""].filter(Boolean).join(" · "));
+  const stateIcon = (s: TaskInfo["state"]): "check" | "x" | null => (s === "done" ? "check" : s === "failed" || s === "stopped" ? "x" : null);
   const liveText = $derived.by(() => {
     if (!live) return "";
     if (live.mode === "thinking") return t("thinking", lang);
+    if (live.mode === "compacting") return t("compacting", lang);
+    if (live.mode === "retrying") return t("retrying", lang, { attempt: live.attempt ?? "?", max: live.max ?? "?" });
+    if (live.mode === "subagents") return t("runningSubagents", lang, { n: live.count, title: live.title });
     if (live.mode === "tool") {
       const name = live.title || "…";
       return t(live.kind === "command" ? "runningCmd" : live.kind === "file_edit" ? "editingFile" : "usingTool", lang, { name });
@@ -45,7 +56,6 @@
   const parts = $derived(role === "user" ? splitTokens(text, images.map((u) => (u.startsWith("data:") ? u : ""))) : []);
 
   const html = $derived(role === "assistant" ? renderMarkdown(text) : "");
-  const act = $derived(activityLabel(activity, lang));
 
   async function copy(btn: HTMLButtonElement, code: string) {
     try {
@@ -112,12 +122,29 @@
       {#if agent}{@const a = agentMeta(agent)}<img class="agico" class:inv={a.invert} src={a.icon} alt="" />{/if}
       <span>{agentName}</span>{#if modelName}{" "}<span class="mdl">· {modelName}</span>{/if}
     </div>
-    {#if timeLabel}<div class="turn">{#if running && !liveText}<span class="pulse" aria-hidden="true"></span>{/if}{timeLabel}</div>{/if}
+    {#if timeLabel}<div class="turn">{#if running && !liveText}<span class="pulse" aria-hidden="true"></span>{/if}{timeLabel}{#if progress}<span class="prog">{" · " + t("planProgress", lang, progress)}</span>{/if}</div>{/if}
     {#if liveText}<div class="live" aria-live="polite"><span class="pulse" aria-hidden="true"></span>{liveText}</div>{/if}
     {#if text}<div class="md" use:codeButtons={html}>{@html html}</div>{/if}
-    {#if act}
-      <button type="button" class="act" aria-expanded={open} onclick={toggle}>{act}<span class="chev" aria-hidden="true">{open ? "▾" : "▸"}</span></button>
+    {#if summary}
+      <button type="button" class="act" aria-expanded={open} onclick={toggle}>{summary}<span class="chev" aria-hidden="true">{open ? "▾" : "▸"}</span></button>
       {#if open}
+        {#if plan?.length}
+          <div class="sect">{t("sectionPlan", lang)}</div>
+          <ul class="plan">{#each plan as p, i (i)}<li class={p.state}><span class="pm">{#if p.state === "done"}<Icon name="check" />{:else if p.state === "active"}<span class="pulse" aria-hidden="true"></span>{:else}<span class="dotp" aria-hidden="true"></span>{/if}</span>{p.text}</li>{/each}</ul>
+        {/if}
+        {#each [[subagents, "sectionSubagents"], [bg, "sectionBackground"]] as const as [list, key] (key)}
+          {#if list.length}
+            <div class="sect">{t(key, lang)}</div>
+            <div class="calls">
+              {#each list as x (x.id)}
+                <div class="call task" class:bad={x.state === "failed"}>
+                  <div class="ch"><span class="ct">{x.title}{#if x.detail}<span class="td">{x.detail}</span>{/if}</span><span class="cs">{#if x.state === "running"}<span class="pulse" aria-hidden="true"></span>{:else}<Icon name={stateIcon(x.state) ?? "check"} />{/if}</span></div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        {/each}
+        {#if tools.length && (subagents.length || bg.length || plan?.length)}<div class="sect">{t("sectionCalls", lang)}</div>{/if}
         <div class="calls">
           {#each tools as c, i (i)}
             <div class="call" class:bad={c.ok === false}>

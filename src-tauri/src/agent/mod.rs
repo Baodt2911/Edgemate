@@ -28,6 +28,56 @@ pub enum ToolKind {
     Other,
 }
 
+/// Work an agent runs beside its answer: a subagent, or a command left running in the background.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Subagent,
+    Shell,
+    Other,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    Running,
+    Done,
+    Failed,
+    Stopped,
+}
+
+/// One step of the agent's plan (its todo list).
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct PlanStep {
+    pub text: String,
+    pub state: StepState,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    Pending,
+    Active,
+    Done,
+}
+
+/// What the agent is busy with besides answering (the dock shows it as the live status).
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusCode {
+    /// Compacting its context.
+    Compacting,
+    /// Retrying a failed request (`attempt` of `max`, next in `delay_ms`).
+    Retrying,
+    /// Back to normal work.
+    Clear,
+}
+
+/// A plan as the agent reported it: at most 50 steps of at most 200 characters.
+pub fn bound_plan(steps: impl IntoIterator<Item = (String, StepState)>) -> Vec<PlanStep> {
+    steps.into_iter().take(50).map(|(t, state)| PlanStep { text: t.chars().take(200).collect(), state }).collect()
+}
+
 /// Error codes shown to the user. Raw CLI diagnostics never leave the backend.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -49,8 +99,18 @@ pub enum ErrorCode {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
     TextDelta { conv_id: String, text: String },
+    /// The agent started a turn by itself (a background task it ran finished after the answer):
+    /// a new answer with no question. Its events follow as usual, up to its TurnEnd.
+    AutoTurn { conv_id: String },
+    /// The agent's plan (todo list) changed. Shown, not recorded.
+    Plan { conv_id: String, steps: Vec<PlanStep> },
+    /// The agent compacts its context or retries a request. Shown, not recorded.
+    Status { conv_id: String, code: StatusCode, attempt: Option<u32>, max: Option<u32>, delay_ms: Option<u64> },
     /// The agent is reasoning (no text yet): the dock shows "Thinking". Never recorded.
     Thinking { conv_id: String },
+    /// A subagent or a background command started, moved on or ended (`id` pairs the updates;
+    /// `detail`: its last tool while it runs, its summary when it ends). Shown, not recorded.
+    Task { conv_id: String, id: String, kind: TaskKind, title: String, background: bool, state: TaskState, detail: Option<String> },
     /// A tool call started. `call_id` pairs it with its ToolDone; the dock shows the (bounded) title.
     Tool { conv_id: String, call_id: String, kind: ToolKind, title: String },
     /// A tool call ended: its output (history, handoff, and the dock's details, bounded).

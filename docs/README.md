@@ -7,7 +7,7 @@ What is committed, and where it lives. A document that does not fit one of these
 | `README.md` (repo root) | The product for users: install, shortcuts, limits, privacy, build from source | yes |
 | `docs/spec/` | **The product specification**: one file per area, one requirement per row with an ID, a status and a verification. Format in `docs/spec/README.md`. The source of truth for behaviour; changed in the same commit as the code | yes |
 | `docs/testing/` | How the project is tested. `linux-test-runner.md`: what each `npm run test:*` script covers, its prerequisites and how to read the result. `hardware-checklist.md`: manual checks on real Linux, Windows and macOS machines, every runtime row **NOT RUN** until someone really ran it (simulated runs are **SIMULATED PASS**) | yes |
-| `docs/design/` | Design references. `mockups/`: `dock.html` is the source of truth for the dock layout, `files/` its icons | yes |
+| `docs/design/` | Design references. `mockups/`: `dock.html` is the source of truth for the dock layout, `files/` its icons. `logo/codex/`: the logo directions (`preview.html`); the app icon is Pleat Glass (`pleat-color-app.svg`, tray `pleat-tray.svg`), from which `src-tauri/icons/` is generated with `npx tauri icon` | yes |
 | `.superpowers/plans/` | Implementation plans of the superpowers workflow | **no** (git-ignored) |
 | `.superpowers/specs/` | Design specs the plans argue from. They are inputs only: what stays true is written into `docs/spec/` | **no** |
 | `.superpowers/sdd/`, `.superpowers/brainstorm/` | Execution ledgers and brainstorm scratch files the skills create | **no** |

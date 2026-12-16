@@ -1,7 +1,7 @@
 use edgemate_lib::agent::codex::CodexBackend;
 use edgemate_lib::agent::acp::{SpawnOpts, StartError};
 use edgemate_lib::agent::launch::LaunchSpec;
-use edgemate_lib::agent::manager::{AgentBackend, SessionManager};
+use edgemate_lib::agent::manager::{AgentBackend, SessionManager, SteerError};
 use edgemate_lib::agent::{AgentEvent, ErrorCode, Prompt, SkillRef, ToolKind};
 use edgemate_lib::config::AgentKind;
 use std::path::{Path, PathBuf};
@@ -541,5 +541,66 @@ async fn refused_rate_limit_read_is_none_and_does_not_disturb_a_turn() {
     tokio::time::timeout(Duration::from_secs(5), b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false)))).await.expect("turn hung");
     let evs = drain(&mut rx);
     assert!(evs.iter().any(|e| matches!(e, AgentEvent::TurnEnd { .. })), "{evs:?}");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_message_sent_during_a_turn_joins_it() {
+    let b = start(&[("FAKE_STEER_WAIT", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let steer = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        b.steer(Prompt::text("also BANANA")).await
+    };
+    let (_, r) = tokio::join!(b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))), steer);
+    assert_eq!(r, Ok(()));
+    let text: String = drain(&mut rx).into_iter().filter_map(|e| if let AgentEvent::TextDelta { text, .. } = e { Some(text) } else { None }).collect();
+    assert_eq!(text, "Hello steered:also BANANA");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn steering_with_no_turn_running_is_refused() {
+    let b = start(&[], SpawnOpts::default()).await;
+    assert_eq!(b.steer(Prompt::text("x")).await, Err(SteerError::NoTurn));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_subagent_is_reported_with_what_it_runs_and_its_own_text_stays_out() {
+    use edgemate_lib::agent::{TaskKind, TaskState};
+    let b = start(&[("FAKE_SUBAGENT", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
+    let evs = drain(&mut rx);
+    let tasks: Vec<(String, TaskKind, String, TaskState, Option<String>)> = evs
+        .iter()
+        .filter_map(|e| if let AgentEvent::Task { id, kind, title, state, detail, .. } = e { Some((id.clone(), *kind, title.clone(), *state, detail.clone())) } else { None })
+        .collect();
+    assert_eq!(
+        tasks,
+        vec![
+            ("sub-1".into(), TaskKind::Subagent, "count (gpt-sub)".into(), TaskState::Running, None),
+            ("sub-1".into(), TaskKind::Subagent, "count (gpt-sub)".into(), TaskState::Running, Some("ls | wc -l".into())),
+            ("sub-1".into(), TaskKind::Subagent, "count (gpt-sub)".into(), TaskState::Done, None),
+        ]
+    );
+    assert!(!format!("{evs:?}").contains("SUBAGENT TEXT"), "the subagent's own text is not the answer");
+    assert!(!format!("{evs:?}").contains("th-sub"), "its thread id never reaches the dock");
+    assert!(matches!(evs.last(), Some(AgentEvent::TurnEnd { .. })), "its turn end is not ours: {evs:?}");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_plan_and_a_compaction_are_reported() {
+    use edgemate_lib::agent::{StatusCode, StepState};
+    let b = start(&[("FAKE_PLAN", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await;
+    let evs = drain(&mut rx);
+    let plan = evs.iter().find_map(|e| if let AgentEvent::Plan { steps, .. } = e { Some(steps.clone()) } else { None }).expect("plan");
+    assert_eq!(plan.iter().map(|s| (s.text.as_str(), s.state)).collect::<Vec<_>>(), vec![("Read", StepState::Done), ("Fix", StepState::Active), ("Test", StepState::Pending)]);
+    let codes: Vec<StatusCode> = evs.iter().filter_map(|e| if let AgentEvent::Status { code, .. } = e { Some(*code) } else { None }).collect();
+    assert_eq!(codes, vec![StatusCode::Compacting, StatusCode::Clear]);
     b.shutdown().await;
 }

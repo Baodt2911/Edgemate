@@ -17,6 +17,7 @@ const ok = (id, response = {}) => out({ type: "control_response", response: { su
 let busy = false;
 let turns = 0;
 let lateCtx = null;
+let steerWait = null;
 const pending = new Map();
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("close", () => { if (env.FAKE_IGNORE_EOF !== "1") process.exit(0); });
@@ -59,6 +60,41 @@ async function turn() {
     return result({ subtype: "success", is_error: false, stop_reason: "end_turn", result: "" });
   }
   delta("Hello ");
+  if (env.FAKE_TASKS === "1") {
+    // Shaped like a recorded session: a subagent inside the turn, a foreground command (not shown),
+    // and a background command that ends after the result.
+    const sys = (o) => out({ type: "system", ...o, session_id: "s-1" });
+    sys({ subtype: "task_started", task_id: "a1", tool_use_id: "tu1", description: "Count files", subagent_type: "general-purpose", is_backgrounded: false, task_type: "local_agent", prompt: "run ls" });
+    // The subagent's own call and its result carry the Agent call as parent.
+    out({ type: "assistant", parent_tool_use_id: "tu1", message: { content: [{ type: "tool_use", id: "child1", name: "Bash", input: { command: "ls | wc -l" } }, { type: "tool_use", id: "child2", name: "TodoWrite", input: { todos: [{ content: "child plan", status: "pending" }] } }] } });
+    out({ type: "user", parent_tool_use_id: "tu1", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "child1", content: "0" }] } });
+    sys({ subtype: "task_progress", task_id: "a1", tool_use_id: "tu1", description: "Running Count files", subagent_type: "general-purpose", last_tool_name: "Bash", usage: { total_tokens: 10, tool_uses: 1, duration_ms: 5 } });
+    sys({ subtype: "task_updated", task_id: "a1", patch: { status: "completed", end_time: 1 } });
+    sys({ subtype: "task_notification", task_id: "a1", tool_use_id: "tu1", status: "completed", output_file: "/tmp/x", summary: "There are 0 files" });
+    sys({ subtype: "task_started", task_id: "f1", tool_use_id: "tu2", description: "Sleep 8", is_backgrounded: false, task_type: "local_bash" });
+    sys({ subtype: "task_notification", task_id: "f1", tool_use_id: "tu2", status: "completed", summary: "Sleep 8" });
+    sys({ subtype: "task_started", task_id: "b1", tool_use_id: "tu3", description: "Sleep 25 then echo", is_backgrounded: true, task_type: "local_bash" });
+    result({ subtype: "success", is_error: false, stop_reason: "end_turn", result: "" });
+    setTimeout(() => {
+      sys({ subtype: "task_updated", task_id: "b1", patch: { status: "completed", end_time: 2 } });
+      sys({ subtype: "task_notification", task_id: "b1", tool_use_id: "tu3", status: "completed", summary: "Sleep 25 then echo" });
+      if (env.FAKE_AUTO_TURN === "1") {
+        // The finished task starts a turn by itself, with no message from the client.
+        sys({ subtype: "session_state_changed", state: "running" });
+        sys({ subtype: "init", model: "claude-fake" });
+        delta("BG done");
+        out({ type: "result", session_id: "s-1", subtype: "success", is_error: false, stop_reason: "end_turn", result: "BG done" });
+        sys({ subtype: "session_state_changed", state: "idle" });
+      }
+    }, 100);
+    return;
+  }
+  if (env.FAKE_STEER_WAIT === "1") {
+    // A message written while the turn runs is read inside it (as the real CLI does).
+    const text = await new Promise((r) => (steerWait = r));
+    delta("steered:" + text);
+    return result({ subtype: "success", is_error: false, stop_reason: "end_turn", result: "" });
+  }
   if (env.FAKE_CRASH === "1") process.exit(1);
   process.stdout.write("not json at all\n");
   delta("world");
@@ -81,6 +117,8 @@ async function turn() {
   // FAKE_RATE_EVENT: a rate_limit_event (the JSON given) in the turn, then again after it ended.
   if (env.FAKE_RATE_EVENT) out({ type: "rate_limit_event", rate_limit_info: JSON.parse(env.FAKE_RATE_EVENT), session_id: "s-1" });
   result({ subtype: "success", is_error: false, stop_reason: "end_turn", result: "Hello world" });
+  // Status traffic after the answer with no background task behind it: no turn of its own.
+  if (env.FAKE_STRAY_STATE === "1") setTimeout(() => { out({ type: "system", subtype: "session_state_changed", state: "running" }); out({ type: "system", subtype: "init", session_id: "s-1" }); }, 50);
   if (env.FAKE_RATE_EVENT && env.FAKE_RATE_IDLE === "1") out({ type: "rate_limit_event", rate_limit_info: { ...JSON.parse(env.FAKE_RATE_EVENT), rateLimitType: "seven_day" } });
 }
 
@@ -140,6 +178,12 @@ rl.on("line", (line) => {
       out({ type: "system", subtype: "status", status: "idle" });
       log("status-only");
       return;
+    }
+    if (busy && steerWait) {
+      const r = steerWait;
+      steerWait = null;
+      log("steer");
+      return r(m.message.content.map((c) => c.text ?? "").join(""));
     }
     log("prompt");
     // A context answer that came too late: it arrives with the next message.

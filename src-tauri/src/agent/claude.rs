@@ -17,6 +17,8 @@ use tokio::sync::{mpsc, oneshot};
 enum Cmd {
     Prompt(Prompt, EventTx, oneshot::Sender<()>, Arc<AtomicBool>),
     Cancel(Arc<AtomicBool>),
+    /// A message for the running turn; answered once it was written (or refused).
+    Steer(Prompt, oneshot::Sender<Result<(), super::manager::SteerError>>),
     Shutdown,
 }
 
@@ -108,6 +110,65 @@ fn tool_of(block: &Value) -> Option<(ToolKind, String)> {
     })
 }
 
+/// A task the dock shows (subagents and background commands; a foreground command is a tool call).
+struct ShownTask {
+    /// The Agent/Bash call that started it (a subagent's own messages name it as their parent).
+    tool_use_id: String,
+    kind: super::TaskKind,
+    title: String,
+    background: bool,
+}
+
+fn task_kind(task_type: &str) -> super::TaskKind {
+    match task_type {
+        t if t.contains("agent") => super::TaskKind::Subagent,
+        "local_bash" => super::TaskKind::Shell,
+        _ => super::TaskKind::Other,
+    }
+}
+
+fn task_state(status: &str) -> Option<super::TaskState> {
+    Some(match status {
+        "completed" => super::TaskState::Done,
+        "failed" => super::TaskState::Failed,
+        "killed" | "stopped" | "cancelled" => super::TaskState::Stopped,
+        "running" => super::TaskState::Running,
+        _ => return None,
+    })
+}
+
+/// The plan in a TodoWrite call (its whole todo list).
+fn plan_of(block: &Value) -> Option<Vec<super::PlanStep>> {
+    if block.get("type")?.as_str()? != "tool_use" || block.get("name")?.as_str()? != "TodoWrite" {
+        return None;
+    }
+    let todos = block.pointer("/input/todos")?.as_array()?;
+    Some(super::bound_plan(todos.iter().map(|t| {
+        let text = t.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+        let state = match t.get("status").and_then(Value::as_str) {
+            Some("completed") => super::StepState::Done,
+            Some("in_progress") => super::StepState::Active,
+            _ => super::StepState::Pending,
+        };
+        (text, state)
+    })))
+}
+
+/// A `system` message about compaction or a retried request, as a Status event's fields.
+fn status_of(v: &Value) -> Option<(super::StatusCode, Option<u32>, Option<u32>, Option<u64>)> {
+    let n = |k: &str| v.get(k).and_then(Value::as_u64);
+    match v.get("subtype")?.as_str()? {
+        "api_retry" => Some((super::StatusCode::Retrying, n("attempt").map(|x| x as u32), n("max_retries").map(|x| x as u32), n("retry_delay_ms"))),
+        "status" => match v.get("status").and_then(Value::as_str) {
+            Some("compacting") => Some((super::StatusCode::Compacting, None, None, None)),
+            Some(_) => Some((super::StatusCode::Clear, None, None, None)),
+            None => None,
+        },
+        "compact_boundary" => Some((super::StatusCode::Clear, None, None, None)),
+        _ => None,
+    }
+}
+
 /// The stream shows the model is reasoning (a thinking block started or grew).
 fn is_thinking(ev: &Value) -> bool {
     ev.pointer("/content_block/type").and_then(Value::as_str) == Some("thinking") || ev.pointer("/delta/type").and_then(Value::as_str) == Some("thinking_delta")
@@ -155,6 +216,12 @@ impl PendingCtx {
 }
 
 struct Conn {
+    /// The open turn was started by the CLI itself (after a background task ended).
+    auto: bool,
+    /// A background task ended while no turn was open: the CLI may now start a turn by itself.
+    bg_done: bool,
+    /// Subagents and background commands shown, by task id (until they end).
+    tasks: std::collections::HashMap<String, ShownTask>,
     telemetry: TelemetryTx,
     ctx_wait: Option<PendingCtx>,
     child: Arc<Child>,
@@ -171,6 +238,38 @@ struct Conn {
 }
 
 impl Conn {
+    /// A `system` task message as a Task event, for subagents and background commands only.
+    fn task_event(&mut self, v: &Value) -> Option<AgentEvent> {
+        let str_of = |k: &str| v.get(k).and_then(Value::as_str);
+        let id = str_of("task_id")?.to_string();
+        let (state, detail) = match str_of("subtype")? {
+            "task_started" => {
+                let kind = task_kind(str_of("task_type").unwrap_or(""));
+                let background = v.get("is_backgrounded").and_then(Value::as_bool) == Some(true);
+                if kind != super::TaskKind::Subagent && !background {
+                    return None; // a foreground command is already a tool call of the answer
+                }
+                let desc = str_of("description").unwrap_or("");
+                let title = match str_of("subagent_type") {
+                    Some(t) if !t.is_empty() => format!("{t}: {desc}"),
+                    _ => desc.to_string(),
+                };
+                self.tasks.insert(id.clone(), ShownTask { tool_use_id: str_of("tool_use_id").unwrap_or("").to_string(), kind, title, background });
+                (super::TaskState::Running, None)
+            }
+            "task_progress" => (super::TaskState::Running, str_of("last_tool_name").map(String::from)),
+            "task_updated" => (task_state(v.pointer("/patch/status").and_then(Value::as_str)?)?, None),
+            "task_notification" => (task_state(str_of("status")?)?, str_of("summary").map(String::from)),
+            _ => return None,
+        };
+        let t = self.tasks.get(&id)?;
+        let ev = AgentEvent::Task { conv_id: self.conv_id.clone(), id: id.clone(), kind: t.kind, title: t.title.clone(), background: t.background, state, detail };
+        if str_of("subtype") == Some("task_notification") {
+            self.tasks.remove(&id);
+        }
+        Some(ev)
+    }
+
     fn end(&self, reason: &str) -> AgentEvent {
         AgentEvent::TurnEnd { conv_id: self.conv_id.clone(), stop_reason: reason.into() }
     }
@@ -180,6 +279,7 @@ impl Conn {
     }
 
     fn finish(&mut self, ev: AgentEvent) {
+        self.auto = false;
         if let Some(t) = self.turn.take() {
             // A model/effort change still unanswered: the CLI may apply it later, so what the
             // session runs on is unknown; the next turn sends the wanted values again.
@@ -214,8 +314,36 @@ impl Conn {
         self.child.send(&msg).await.is_ok()
     }
 
+    /// The CLI started a turn by itself (a background task it ran finished after the answer):
+    /// its events go out as Idle telemetry, opened by AutoTurn and closed by the usual TurnEnd.
+    fn start_auto_turn(&mut self) {
+        let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
+        let telemetry = self.telemetry.clone();
+        tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                let _ = telemetry.send(Telemetry::Idle(ev));
+            }
+        });
+        let (done, _) = oneshot::channel();
+        let _ = tx.send(AgentEvent::AutoTurn { conv_id: self.conv_id.clone() });
+        self.auto = true;
+        self.bg_done = false;
+        self.turn = Some(Turn { events: tx, done, flag: Arc::new(AtomicBool::new(false)), deadline: None, auth_failed: false, rate_limited: false, waiting: vec![], queued: None, pending_model: None, pending_effort: None, accepted: true });
+    }
+
     async fn handle(&mut self, v: Value) {
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+        if self.turn.is_none() && kind == "system" {
+            let sub = v.get("subtype").and_then(Value::as_str);
+            // Only after a background task ended with no turn open: anything else starting is not a
+            // turn of its own (a stray status must not open a phantom one).
+            if sub == Some("task_notification") {
+                self.bg_done = true;
+            }
+            if self.bg_done && (sub == Some("init") || (sub == Some("session_state_changed") && v.get("state").and_then(Value::as_str) == Some("running"))) {
+                self.start_auto_turn();
+            }
+        }
         // The CLI answering for this turn (after the message left) proves it read the message.
         // Status (`system`) traffic proves nothing about this message.
         if matches!(kind, "stream_event" | "assistant" | "user" | "result") {
@@ -238,6 +366,20 @@ impl Conn {
                     }
                 }
             }
+            // A subagent's own messages: its calls show as its last step, never as the answer's.
+            "assistant" | "user" | "stream_event" if v.get("parent_tool_use_id").and_then(Value::as_str).is_some_and(|p| !p.is_empty()) => {
+                let parent = v.get("parent_tool_use_id").and_then(Value::as_str).unwrap_or("");
+                let Some(t) = self.turn.as_ref() else { return };
+                if kind != "assistant" {
+                    return;
+                }
+                let Some((id, task)) = self.tasks.iter().find(|(_, s)| s.tool_use_id == parent) else { return };
+                for b in v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
+                    if let Some((_, what)) = tool_of(b).filter(|(_, w)| !w.is_empty()) {
+                        let _ = t.events.send(AgentEvent::Task { conv_id: self.conv_id.clone(), id: id.clone(), kind: task.kind, title: task.title.clone(), background: task.background, state: super::TaskState::Running, detail: Some(what) });
+                    }
+                }
+            }
             "assistant" => {
                 let conv_id = self.conv_id.clone();
                 let Some(t) = self.turn.as_mut() else { return };
@@ -248,6 +390,9 @@ impl Conn {
                     t.rate_limited = true;
                 }
                 for b in v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
+                    if let Some(steps) = plan_of(b) {
+                        let _ = t.events.send(AgentEvent::Plan { conv_id: conv_id.clone(), steps });
+                    }
                     if let Some((kind, title)) = tool_of(b) {
                         let call_id = b.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                         if kind == ToolKind::FileEdit {
@@ -278,6 +423,16 @@ impl Conn {
                 let _ = self.telemetry.send(Telemetry::RateLimit(RateSource::ClaudeEvent(info.clone())));
             }
             "system" => {
+                if let (Some((code, attempt, max, delay_ms)), Some(t)) = (status_of(&v), self.turn.as_ref()) {
+                    let _ = t.events.send(AgentEvent::Status { conv_id: self.conv_id.clone(), code, attempt, max, delay_ms });
+                }
+                if let Some(ev) = self.task_event(&v) {
+                    // In the turn it belongs to the answer; after it, it still reaches the dock.
+                    match self.turn.as_ref() {
+                        Some(t) => { let _ = t.events.send(ev); }
+                        None => { let _ = self.telemetry.send(Telemetry::Idle(ev)); }
+                    }
+                }
                 if v.get("subtype").and_then(Value::as_str) == Some("compact_boundary") {
                     let _ = self.telemetry.send(Telemetry::Compacted);
                 }
@@ -407,6 +562,7 @@ impl Conn {
         // A context answer still outstanding belongs to the old turn: forget it.
         self.ctx_wait = None;
         self.edits.clear();
+        self.bg_done = false;
         self.turn = Some(Turn { events, done, flag, deadline: None, auth_failed: false, rate_limited: false, waiting, queued: Some(msg), pending_model, pending_effort, accepted: false });
         for s in sends {
             if self.child.send(&s).await.is_err() {
@@ -454,9 +610,26 @@ impl Conn {
                             return;
                         }
                     }
+                    Some(Cmd::Steer(p, reply)) => {
+                        use super::manager::SteerError;
+                        // Only into a turn whose own message left and that is not being stopped.
+                        let open = self.turn.as_ref().is_some_and(|t| t.queued.is_none() && t.deadline.is_none() && !t.flag.load(SeqCst));
+                        let r = if !open {
+                            Err(SteerError::NoTurn)
+                        } else {
+                            match user_message(&p) {
+                                Ok(msg) if self.child.send(&msg).await.is_ok() => Ok(()),
+                                _ => Err(SteerError::Failed),
+                            }
+                        };
+                        let _ = reply.send(r);
+                    }
                     Some(Cmd::Cancel(f)) => {
+                        let auto = self.auto;
                         let Some(t) = self.turn.as_mut() else { continue };
-                        if !Arc::ptr_eq(&f, &t.flag) {
+                        // A turn the CLI started by itself has no Stop flag of the manager's: any Stop of
+                        // this chat stops it.
+                        if !Arc::ptr_eq(&f, &t.flag) && !auto {
                             continue;
                         }
                         if t.queued.is_some() {
@@ -544,7 +717,7 @@ impl ClaudeBackend {
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
         let native = Arc::new(Mutex::new(resume));
-        let conn = Conn { telemetry, ctx_wait: None, child: child.clone(), conv_id: conv_id.clone(), native: native.clone(), edits: Default::default(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
+        let conn = Conn { auto: false, bg_done: false, tasks: Default::default(), telemetry, ctx_wait: None, child: child.clone(), conv_id: conv_id.clone(), native: native.clone(), edits: Default::default(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {
@@ -589,6 +762,14 @@ impl AgentBackend for ClaudeBackend {
     fn native_id(&self) -> Option<String> {
         self.native.lock().unwrap().clone()
     }
+
+    async fn steer(&self, p: Prompt) -> Result<(), super::manager::SteerError> {
+        let (tx, rx) = oneshot::channel();
+        if self.tx.send(Cmd::Steer(p, tx)).is_err() {
+            return Err(super::manager::SteerError::Failed);
+        }
+        rx.await.unwrap_or(Err(super::manager::SteerError::Failed))
+    }
 }
 
 #[cfg(test)]
@@ -605,6 +786,26 @@ mod tests {
         assert_eq!(t("Task", json!({"description":"find the bug","prompt":"long"})), Some((ToolKind::Other, "Task: find the bug".into())));
         assert_eq!(t("TodoWrite", json!({"todos":[]})), Some((ToolKind::Other, "TodoWrite".into())), "no known argument: the name only");
         assert_eq!(t("Bash", json!({"command":"ls"})), Some((ToolKind::Command, "ls".into())));
+    }
+
+    #[test]
+    fn a_todo_list_is_read_as_the_plan() {
+        let b = json!({"type":"tool_use","id":"x","name":"TodoWrite","input":{"todos":[
+            {"content":"Read the code","status":"completed","activeForm":"Reading"},
+            {"content":"Fix the bug","status":"in_progress","activeForm":"Fixing"},
+            {"content":"Run tests","status":"pending","activeForm":"Running"}]}});
+        let steps = plan_of(&b).unwrap();
+        assert_eq!(steps.iter().map(|s| (s.text.as_str(), s.state)).collect::<Vec<_>>(), vec![("Read the code", super::super::StepState::Done), ("Fix the bug", super::super::StepState::Active), ("Run tests", super::super::StepState::Pending)]);
+        assert!(plan_of(&json!({"type":"tool_use","name":"Bash","input":{}})).is_none());
+    }
+
+    #[test]
+    fn retries_and_compaction_are_statuses() {
+        use super::super::StatusCode;
+        assert_eq!(status_of(&json!({"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":8000})), Some((StatusCode::Retrying, Some(2), Some(10), Some(8000))));
+        assert_eq!(status_of(&json!({"type":"system","subtype":"status","status":"compacting"})).map(|s| s.0), Some(StatusCode::Compacting));
+        assert_eq!(status_of(&json!({"type":"system","subtype":"status","status":"requesting"})).map(|s| s.0), Some(StatusCode::Clear));
+        assert_eq!(status_of(&json!({"type":"system","subtype":"init"})), None);
     }
 
     #[test]

@@ -32,6 +32,8 @@ pub enum Telemetry {
     /// The agent compacted its context.
     Compacted,
     RateLimit(RateSource),
+    /// An event that came while no turn runs (a background command or subagent ending later).
+    Idle(super::AgentEvent),
 }
 
 /// A telemetry item tagged with the chat and agent whose process sent it.

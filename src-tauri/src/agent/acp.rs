@@ -46,6 +46,8 @@ enum Cmd {
     Prompt(Prompt, EventTx, oneshot::Sender<()>, Arc<AtomicBool>),
     /// Stop the turn whose flag this is; a Stop for any other (earlier) turn is ignored.
     Cancel(Arc<AtomicBool>),
+    /// A message for the running turn: sent as another prompt, which the agent takes as steering.
+    Steer(Prompt, oneshot::Sender<Result<(), super::manager::SteerError>>),
     Shutdown,
 }
 
@@ -65,6 +67,8 @@ struct Shared {
     native: Mutex<Option<String>>,
     /// Tool calls of the running turn, merged across their updates.
     tools: Mutex<std::collections::HashMap<String, ToolState>>,
+    /// Calls still open when their turn ended: their late updates belong to that earlier answer.
+    stale: Mutex<std::collections::HashSet<String>>,
     /// The agent answered something for the running turn (it has the prompt).
     accepted: AtomicBool,
     /// The session being loaded, while `session/load` runs: its replayed `usage_update`s are not
@@ -188,6 +192,18 @@ impl Shared {
                 _ => vec![],
             },
             SessionUpdate::AgentThoughtChunk(_) => vec![AgentEvent::Thinking { conv_id: conv_id.into() }],
+            SessionUpdate::Plan(p) => {
+                use agent_client_protocol::v1::schema::PlanEntryStatus as S;
+                let steps = super::bound_plan(p.entries.iter().map(|e| {
+                    let state = match e.status {
+                        S::Completed => super::StepState::Done,
+                        S::InProgress => super::StepState::Active,
+                        _ => super::StepState::Pending,
+                    };
+                    (e.content.clone(), state)
+                }));
+                vec![AgentEvent::Plan { conv_id: conv_id.into(), steps }]
+            }
             SessionUpdate::ToolCall(t) => {
                 let id = t.tool_call_id.0.to_string();
                 let mut st = ToolState {
@@ -357,8 +373,24 @@ impl AcpBackend {
                                 }
                             }
                             drop(loading);
+                            // An update of a call from an earlier turn is that answer's, never this one's.
+                            let late = match &n.update {
+                                SessionUpdate::ToolCallUpdate(u) => s_notif.stale.lock().unwrap().contains(&*u.tool_call_id.0) || s_notif.sink.lock().unwrap().is_none(),
+                                _ => false,
+                            };
                             // Only while a turn listens (a session/load replay never becomes events).
-                            if let Some(s) = s_notif.sink.lock().unwrap().as_ref().filter(|_| mine) {
+                            if late {
+                                if mine && s_notif.loading.lock().unwrap().is_none() {
+                                    // A command that went on after its turn ended (agy runs long ones
+                                    // async): its result still reaches that answer.
+                                    for ev in s_notif.map_update(&notif_cid, &n.update) {
+                                        if let AgentEvent::ToolDone { call_id, .. } = &ev {
+                                            s_notif.stale.lock().unwrap().remove(call_id);
+                                            let _ = tel.send(Telemetry::Idle(ev));
+                                        }
+                                    }
+                                }
+                            } else if let Some(s) = s_notif.sink.lock().unwrap().as_ref().filter(|_| mine) {
                                 // Answer content proves the agent has the prompt; session metadata does not.
                                 let answer = matches!(
                                     n.update,
@@ -459,6 +491,10 @@ impl AcpBackend {
                                 let (prompt, events, done, turn_cancelled) = match cmd {
                                     Cmd::Prompt(t, e, d, c) => (t, e, d, c),
                                     Cmd::Cancel(_) => continue,
+                                    Cmd::Steer(_, reply) => {
+                                        let _ = reply.send(Err(super::manager::SteerError::NoTurn));
+                                        continue;
+                                    }
                                     Cmd::Shutdown => break,
                                 };
                                 // A Stop that arrived before this turn reached the agent ends it here.
@@ -525,12 +561,20 @@ impl AcpBackend {
                                     }
                                     continue;
                                 }
-                                shared.tools.lock().unwrap().clear();
+                                {
+                                    // Calls of the last turn still running stay known, as that turn's.
+                                    let tools = shared.tools.lock().unwrap();
+                                    *shared.stale.lock().unwrap() = tools.keys().cloned().collect();
+                                }
                                 shared.accepted.store(false, SeqCst);
                                 *shared.sink.lock().unwrap() = Some(events.clone());
                                 let fut = conn.send_request(PromptRequest::new(sid.clone(), blocks)).block_task();
                                 tokio::pin!(fut);
                                 let mut deadline: Option<tokio::time::Instant> = None;
+                                // Steering prompts still running: the turn ends with the last reply.
+                                let (steer_done, mut steered) = mpsc::unbounded_channel::<Result<agent_client_protocol::v1::schema::PromptResponse, agent_client_protocol::Error>>();
+                                let mut open_steers = 0usize;
+                                let mut first: Option<_> = None;
                                 let result = loop {
                                     let wait = async {
                                         match deadline {
@@ -546,7 +590,18 @@ impl AcpBackend {
                                     tokio::select! {
                                         // Ordered: a reply that is already in wins over the close fallback.
                                         biased;
-                                        r = &mut fut => break Some(r),
+                                        r = &mut fut, if first.is_none() => {
+                                            if open_steers == 0 { break Some(r) }
+                                            first = Some(r);
+                                        }
+                                        Some(r) = steered.recv() => {
+                                            open_steers -= 1;
+                                            // The agent refused a message sent into the answer: the user is told.
+                                            if Result::is_err(&r) {
+                                                let _ = events.send(AgentEvent::Notice { conv_id: cid.clone(), code: "steer_refused".into() });
+                                            }
+                                            if open_steers == 0 && first.is_some() { break Some(r) }
+                                        }
                                         _ = wait => break None,
                                         // The agent exited mid-turn: the pending request may never resolve.
                                         _ = transport_closed => {
@@ -567,6 +622,22 @@ impl AcpBackend {
                                             Some(Cmd::Prompt(_, ev2, d2, _)) => {
                                                 let _ = ev2.send(AgentEvent::Error { conv_id: cid.clone(), code: ErrorCode::Busy, hint: None });
                                                 let _ = d2.send(());
+                                            }
+                                            Some(Cmd::Steer(p, reply)) => {
+                                                use super::manager::SteerError;
+                                                if shared.cancelling.load(SeqCst) || turn_cancelled.load(SeqCst) {
+                                                    let _ = reply.send(Err(SteerError::NoTurn));
+                                                } else if let Ok(blocks) = prompt_blocks(&p) {
+                                                    open_steers += 1;
+                                                    let req = conn.send_request(PromptRequest::new(sid.clone(), blocks)).block_task();
+                                                    let done = steer_done.clone();
+                                                    tokio::spawn(async move {
+                                                        let _ = done.send(req.await);
+                                                    });
+                                                    let _ = reply.send(Ok(()));
+                                                } else {
+                                                    let _ = reply.send(Err(SteerError::Failed));
+                                                }
                                             }
                                         },
                                     }
@@ -693,6 +764,14 @@ impl super::manager::AgentBackend for AcpBackend {
                 let _ = t.await;
             }
         }
+    }
+
+    async fn steer(&self, p: Prompt) -> Result<(), super::manager::SteerError> {
+        let (tx, rx) = oneshot::channel();
+        if self.tx.send(Cmd::Steer(p, tx)).is_err() {
+            return Err(super::manager::SteerError::Failed);
+        }
+        rx.await.unwrap_or(Err(super::manager::SteerError::Failed))
     }
 
     fn is_alive(&self) -> bool {

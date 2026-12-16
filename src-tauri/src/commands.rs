@@ -267,6 +267,7 @@ pub fn ui_event(ev: AgentEvent) -> Option<AgentEvent> {
     match ev {
         AgentEvent::Tool { conv_id, call_id, kind, title } => Some(AgentEvent::Tool { conv_id, call_id, kind, title: crate::history::bound_title(&title) }),
         AgentEvent::ToolDone { conv_id, call_id, output, exit_code, ok } => Some(AgentEvent::ToolDone { conv_id, call_id, output: crate::history::bound_output(&output).0, exit_code, ok }),
+        AgentEvent::Task { conv_id, id, kind, title, background, state, detail } => Some(AgentEvent::Task { conv_id, id, kind, title: crate::history::bound_title(&title), background, state, detail: detail.map(|d| crate::history::bound_title(&d)) }),
         AgentEvent::Session { .. } | AgentEvent::Accepted { .. } => None,
         // Notices reach the dock once, from the recorder (which decides what the user is told).
         AgentEvent::Notice { .. } => None,
@@ -301,6 +302,8 @@ pub struct UiFilter {
     tools: std::collections::HashMap<String, String>,
     /// A Thinking event was sent and nothing else since (the dock needs it once).
     thinking: bool,
+    /// The last status sent (a repeat is not sent again).
+    status: Option<crate::agent::StatusCode>,
 }
 
 impl UiFilter {
@@ -308,6 +311,17 @@ impl UiFilter {
         let was_thinking = std::mem::replace(&mut self.thinking, matches!(ev, AgentEvent::Thinking { .. }));
         if was_thinking && self.thinking {
             return None;
+        }
+        if let AgentEvent::Status { code, attempt, .. } = &ev {
+            // Retries are sent each time (the attempt counts); other states once.
+            if self.status == Some(*code) && attempt.is_none() {
+                return None;
+            }
+            if self.status.is_none() && *code == crate::agent::StatusCode::Clear {
+                self.status = Some(*code);
+                return None; // nothing to clear yet
+            }
+            self.status = Some(*code);
         }
         if let AgentEvent::Tool { call_id, title, .. } = &ev {
             if self.tools.get(call_id) == Some(title) {
@@ -383,6 +397,35 @@ pub fn refresh_catalog(app: AppHandle, agent: AgentKind, cwd: Option<String>) {
 pub async fn search_files(app: AppHandle, cwd: String, query: String) -> Vec<crate::files::FileHit> {
     let root = allowed_dir(&app, Some(&cwd));
     tauri::async_runtime::spawn_blocking(move || crate::files::search(&root, &query, 20)).await.unwrap_or_default()
+}
+
+/// "Send now": the message joins the turn the chat runs now (the agent reads it inside that
+/// turn) and is recorded right after that turn's question. Errors: `no_turn` (nothing runs: send
+/// it as a new message), `unsupported`, `failed`, `bad_request`, `bad_attachment`.
+#[tauri::command]
+pub async fn steer_prompt(app: AppHandle, conv_id: String, text: String, raw: Option<String>, images: Option<Vec<String>>) -> Result<(), String> {
+    if !valid_id(&conv_id) {
+        return Err("bad_request".into());
+    }
+    let data_dir = app.path().app_data_dir().map_err(|_| "bad_attachment".to_string())?;
+    let images: Vec<PathBuf> = images.unwrap_or_default().into_iter().map(PathBuf::from).collect();
+    let files = app.state::<Hist>().files.clone();
+    // Held until the images are recorded: a cleanup must not take them meanwhile.
+    let _adopting = files.lock_owned().await;
+    let images = if images.is_empty() { images } else { crate::attachments::validate(&images, &data_dir).map_err(String::from)? };
+    let raw = raw.unwrap_or(text);
+    let prompt = Prompt { text: plain_text(&raw), images: images.clone(), ..Prompt::default() };
+    let mgr = app.state::<Agents>().0.clone();
+    // Never waits long (the images lock is held meanwhile): an agent that does not answer failed.
+    let r = tokio::time::timeout(std::time::Duration::from_secs(10), mgr.steer(&conv_id, prompt)).await.unwrap_or(Err(crate::agent::manager::SteerError::Failed));
+    r.map_err(|e| match e {
+        crate::agent::manager::SteerError::NoTurn => "no_turn".to_string(),
+        crate::agent::manager::SteerError::Unsupported => "unsupported".to_string(),
+        crate::agent::manager::SteerError::Failed => "failed".to_string(),
+    })?;
+    let recorder = app.state::<Hist>().recorder.clone();
+    recorder.steer(&conv_id, &raw, &images, now_ms());
+    Ok(())
 }
 
 #[tauri::command]
@@ -492,6 +535,7 @@ pub async fn send_prompt(
     if let Ok(Some(s)) = history.summary(&conv_id) {
         let _ = app.emit("conversation-updated", s);
     }
+    refresh_running(&app);
     let prompt = Prompt { text: planned.text, images, skills, model, effort };
     let base = prompt.clone();
     let start = Start {
@@ -523,10 +567,21 @@ pub async fn send_prompt(
 
 /// Records every agent event and tells the dock when a chat's list entry changed (and which
 /// notices to show).
+/// The tray says how many chats answer now (read from the history after a turn starts or ends).
+pub fn refresh_running(app: &AppHandle) {
+    let Some(h) = app.try_state::<Hist>() else { return };
+    let Ok(n) = h.history.running_count() else { return };
+    let cfg = app.state::<crate::AppState>().config.lock().unwrap().clone();
+    crate::shell::set_running(app, n, &cfg);
+}
+
 pub fn observer(app: AppHandle, recorder: Arc<Recorder>) -> crate::agent::manager::Observer {
     Arc::new(move |ev: &AgentEvent| {
         if let Some(s) = recorder.on_event(ev, now_ms()) {
             let _ = app.emit("conversation-updated", s);
+        }
+        if matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. }) {
+            refresh_running(&app);
         }
         for n in recorder.take_live() {
             let _ = app.emit("agent-event", n);
@@ -542,12 +597,80 @@ fn emit_context(app: &AppHandle, recorder: &Recorder) {
     }
 }
 
+/// One event that came while no turn of the manager's ran (see `telemetry_sink`).
+async fn on_idle(app: &AppHandle, recorder: &Recorder, dropped: &mut HashSet<String>, agent: AgentKind, ev: AgentEvent) {
+    let conv = match &ev {
+        AgentEvent::AutoTurn { conv_id } | AgentEvent::TurnEnd { conv_id, .. } | AgentEvent::Error { conv_id, .. } | AgentEvent::TextDelta { conv_id, .. } => conv_id.clone(),
+        _ => String::new(),
+    };
+    if let AgentEvent::AutoTurn { conv_id } = &ev {
+        // The previous turn's end may still be on its way to the history: wait for it (bounded).
+        let mgr = app.state::<Agents>().0.clone();
+        let mut opened = false;
+        for _ in 0..40 {
+            if !recorder.has_turn(conv_id) && mgr.begin_auto(conv_id, agent) {
+                opened = recorder.begin_auto_turn(conv_id, agent, now_ms()).is_some();
+                if !opened {
+                    mgr.end_auto(conv_id);
+                }
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        if !opened {
+            dropped.insert(conv_id.clone());
+            return;
+        }
+    } else if !conv.is_empty() && dropped.contains(&conv) {
+        // A turn that could not be opened: nothing of it may land in another answer.
+        if matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. }) {
+            dropped.remove(&conv);
+        }
+        return;
+    } else if let Some(s) = recorder.on_event(&ev, now_ms()) {
+        let _ = app.emit("conversation-updated", s);
+    }
+    let ends = matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. });
+    let changes_running = ends || matches!(ev, AgentEvent::AutoTurn { .. });
+    if let Some(e) = ui_event(ev) {
+        let _ = app.emit("agent-event", e);
+    }
+    // The notice goes after the event that opened the answer (the dock puts it before it).
+    for n in recorder.take_live() {
+        let _ = app.emit("agent-event", n);
+    }
+    emit_context(app, recorder);
+    if ends {
+        app.state::<Agents>().0.end_auto(&conv);
+    }
+    if changes_running {
+        refresh_running(app);
+    }
+}
+
 /// Where an agent's telemetry goes. Context goes to the recorder (a sample without a window gets
 /// the last one known for its model; a known window is remembered) and on to the dock as
 /// `context-updated`. Telemetry never passes through `ui_event`.
 pub fn telemetry_sink(app: AppHandle, recorder: Arc<Recorder>, windows: Arc<crate::context::ContextWindows>, quotas: Arc<crate::quota::QuotaStore>) -> crate::agent::telemetry::TelemetrySink {
     use crate::agent::telemetry::Telemetry;
+    // Work that goes on after the answer is handled in order, one event at a time, off the agent's
+    // reader: a turn the agent starts by itself waits for the previous one to be closed.
+    let (idle_tx, mut idle_rx) = tokio::sync::mpsc::unbounded_channel::<(AgentKind, AgentEvent)>();
+    {
+        let (app, recorder) = (app.clone(), recorder.clone());
+        tauri::async_runtime::spawn(async move {
+            // Chats whose self-started turn could not be opened: its events are dropped to its end.
+            let mut dropped: HashSet<String> = HashSet::new();
+            while let Some((agent, ev)) = idle_rx.recv().await {
+                on_idle(&app, &recorder, &mut dropped, agent, ev).await;
+            }
+        });
+    }
     Arc::new(move |mut m| {
+        if let Telemetry::Idle(ev) = m.item {
+            let _ = idle_tx.send((m.agent, ev));
+            return;
+        }
         if let Telemetry::RateLimit(src) = &m.item {
             match route_rate(&quotas, m.agent, src, now_secs_i64()) {
                 RateRoute::Updated(q) => {
@@ -763,7 +886,12 @@ pub fn start_flusher(app: AppHandle, recorder: Arc<Recorder>) {
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
         loop {
             tick.tick().await;
-            for s in recorder.flush_all() {
+            let ended = recorder.flush_all();
+            // A turn's end written only now (a retried write): the tray count changes with it.
+            if !ended.is_empty() {
+                refresh_running(&app);
+            }
+            for s in ended {
                 let _ = app.emit("conversation-updated", s);
             }
             for n in recorder.take_live() {
@@ -1510,6 +1638,19 @@ mod tests {
         assert_eq!(f.pass(think()), None);
         assert!(f.pass(AgentEvent::TextDelta { conv_id: "c".into(), text: "x".into() }).is_some());
         assert_eq!(f.pass(think()), Some(think()), "thinking again after text");
+    }
+
+    #[test]
+    fn a_status_reaches_the_dock_when_it_changes() {
+        use crate::agent::StatusCode;
+        let st = |code, attempt| AgentEvent::Status { conv_id: "c".into(), code, attempt, max: None, delay_ms: None };
+        let mut f = UiFilter::default();
+        assert_eq!(f.pass(st(StatusCode::Clear, None)), None, "nothing to clear");
+        assert!(f.pass(st(StatusCode::Compacting, None)).is_some());
+        assert_eq!(f.pass(st(StatusCode::Compacting, None)), None);
+        assert!(f.pass(st(StatusCode::Clear, None)).is_some());
+        assert!(f.pass(st(StatusCode::Retrying, Some(1))).is_some());
+        assert!(f.pass(st(StatusCode::Retrying, Some(2))).is_some(), "each attempt");
     }
 
     #[test]

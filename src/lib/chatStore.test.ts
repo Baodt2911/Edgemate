@@ -1,5 +1,5 @@
 import { expect, test, describe, it } from "vitest";
-import { applyEvent, canChangeFolder, canStartNewChat, createChat, revertLastTurn, userMessage, chatFromStored } from "./chatStore";
+import { applyEvent, canChangeFolder, canStartNewChat, createChat, revertLastTurn, userMessage, chatFromStored, steerMessage } from "./chatStore";
 import { summarizeActivity } from "./activity";
 
 const d = (text: string) => ({ type: "text_delta", conv_id: "c1", text }) as const;
@@ -194,6 +194,21 @@ describe("tool details", () => {
   });
 });
 
+describe("a message sent during the answer", () => {
+  it("sits right before the running answer, which keeps streaming", () => {
+    let s = userMessage(createChat("c1"), "q");
+    s = applyEvent(s, d("part "));
+    s = steerMessage(s, "also this", ["data:x"]);
+    s = applyEvent(s, d("more"));
+    expect(s.messages.map((m) => [m.role, m.text])).toEqual([["user", "q"], ["user", "also this"], ["assistant", "part more"]]);
+    expect(s.messages[1].images).toEqual(["data:x"]);
+  });
+  it("is not added when no answer runs", () => {
+    const s = createChat("c1");
+    expect(steerMessage(s, "x", [])).toBe(s);
+  });
+});
+
 describe("thinking", () => {
   it("shows from the first thinking event until text or a tool arrives", () => {
     let s = userMessage(createChat("c1"), "hi");
@@ -210,5 +225,45 @@ describe("thinking", () => {
     s = applyEvent(s, { type: "thinking", conv_id: "c1" });
     s = applyEvent(s, { type: "turn_end", conv_id: "c1", stop_reason: "end_turn" });
     expect(s.messages.at(-1)?.thinking).toBe(false);
+  });
+});
+
+describe("work beside the answer", () => {
+  const task = (id: string, state: "running" | "done" | "failed" | "stopped", over: Record<string, unknown> = {}) => ({ type: "task", conv_id: "c1", id, kind: "subagent", title: "general-purpose: Count files", background: false, state, detail: null, ...over }) as const;
+  it("keeps each subagent of the answer by id, with its last step", () => {
+    let s = userMessage(createChat("c1"), "q");
+    s = applyEvent(s, task("a1", "running"));
+    s = applyEvent(s, task("a1", "running", { detail: "Bash" }));
+    s = applyEvent(s, task("a2", "running", { title: "explore: Find files" }));
+    s = applyEvent(s, task("a1", "done", { detail: "There are 0 files" }));
+    expect(s.messages.at(-1)!.tasks!.map((t) => [t.id, t.state, t.detail])).toEqual([["a1", "done", "There are 0 files"], ["a2", "running", null]]);
+  });
+  it("updates a background command on its answer also after that answer ended", () => {
+    let s = userMessage(createChat("c1"), "q");
+    s = applyEvent(s, task("b1", "running", { kind: "shell", title: "Sleep 25", background: true }));
+    s = applyEvent(s, { type: "turn_end", conv_id: "c1", stop_reason: "end_turn" });
+    s = applyEvent(s, task("b1", "done", { kind: "shell", title: "Sleep 25", background: true }));
+    expect(s.messages.at(-1)!.tasks!.map((t) => t.state)).toEqual(["done"]);
+  });
+  it("opens an answer of its own when the agent continues by itself", () => {
+    let s = userMessage(createChat("c1"), "q", [], { agent: "claude", model: "opus" }, 0);
+    s = applyEvent(s, d("first"));
+    s = applyEvent(s, { type: "turn_end", conv_id: "c1", stop_reason: "end_turn" }, 10);
+    s = applyEvent(s, { type: "auto_turn", conv_id: "c1" }, 100);
+    expect(s.running).toBe(true);
+    expect(s.messages.at(-1)).toMatchObject({ role: "assistant", text: "", agent: "claude", model: "opus", startedAt: 100 });
+    s = applyEvent(s, d("after the task"));
+    s = applyEvent(s, { type: "turn_end", conv_id: "c1", stop_reason: "end_turn" }, 300);
+    expect(s.messages.map((m) => m.text)).toEqual(["q", "first", "after the task"]);
+    expect(s.messages.at(-1)!.elapsedMs).toBe(200);
+  });
+  it("keeps the latest plan and status on the answer", () => {
+    let s = userMessage(createChat("c1"), "q");
+    s = applyEvent(s, { type: "plan", conv_id: "c1", steps: [{ text: "Read", state: "done" }, { text: "Fix", state: "active" }] });
+    s = applyEvent(s, { type: "status", conv_id: "c1", code: "retrying", attempt: 2, max: 10, delay_ms: 8000 });
+    expect(s.messages.at(-1)!.plan!.map((p) => p.state)).toEqual(["done", "active"]);
+    expect(s.messages.at(-1)!.agentStatus).toEqual({ code: "retrying", attempt: 2, max: 10, delayMs: 8000 });
+    s = applyEvent(s, { type: "status", conv_id: "c1", code: "clear", attempt: null, max: null, delay_ms: null });
+    expect(s.messages.at(-1)!.agentStatus).toBeUndefined();
   });
 });

@@ -28,6 +28,17 @@ const MESSAGES = {
   workedFor: { vi: "Đã làm trong {t}", en: "Worked for {t}" },
   failedAfter: { vi: "Lỗi sau {t}", en: "Failed after {t}" },
   interruptedAfter: { vi: "Bị ngắt sau {t}", en: "Interrupted after {t}" },
+  queued: { vi: "Đang chờ gửi ({n})", en: "Queued ({n})" },
+  queuePaused: { vi: "Hàng chờ tạm dừng", en: "Queue paused" },
+  queueSendNow: { vi: "Gửi ngay (chen vào câu trả lời)", en: "Send now (into the running answer)" },
+  queueEdit: { vi: "Sửa", en: "Edit" },
+  queueRemove: { vi: "Bỏ khỏi hàng chờ", en: "Remove from the queue" },
+  queueResume: { vi: "Tiếp tục gửi", en: "Resume" },
+  queueClear: { vi: "Xoá hàng chờ", en: "Clear the queue" },
+  queueFull: { vi: "Hàng chờ tối đa 10 tin.", en: "At most 10 queued messages." },
+  steerFailed: { vi: "Chưa gửi ngay được, tin vẫn trong hàng chờ.", en: "Could not send it now; it stays queued." },
+  runningPlaceholder: { vi: "Enter: xếp hàng · Ctrl+Enter: gửi ngay", en: "Enter: queue · Ctrl+Enter: send now" },
+  imagesLabel: { vi: "{n} ảnh", en: "{n} images" },
   outputCut: { vi: "Chỉ hiện phần cuối của đầu ra.", en: "Only the end of the output is shown." },
   thinking: { vi: "Đang suy nghĩ…", en: "Thinking…" },
   working: { vi: "Đang xử lý…", en: "Working…" },
@@ -73,6 +84,18 @@ const MESSAGES = {
   imageUnsupported: { vi: "Chỉ nhận ảnh PNG, JPEG, GIF hoặc WebP.", en: "Only PNG, JPEG, GIF or WebP images can be attached." },
   tooManyImages: { vi: "Mỗi tin nhắn tối đa 10 ảnh.", en: "Up to 10 images per message." },
   notice_images_unsupported: { vi: "Agent này không nhận ảnh. Tin nhắn chưa được gửi.", en: "This agent doesn't accept images. The message was not sent." },
+  notice_steer_refused: { vi: "Agent không nhận tin gửi chen vào câu trả lời này.", en: "The agent did not take the message sent into this answer." },
+  notice_background_turn: { vi: "Agent làm tiếp sau khi một tác vụ nền xong", en: "The agent continued after a background task finished" },
+  compacting: { vi: "Đang nén context…", en: "Compacting context…" },
+  retrying: { vi: "Đang thử lại ({attempt}/{max})…", en: "Retrying ({attempt}/{max})…" },
+  runningSubagents: { vi: "{n} subagent đang chạy · {title}", en: "{n} subagent(s) running · {title}" },
+  planProgress: { vi: "{done}/{total} việc", en: "{done}/{total} steps" },
+  sectionPlan: { vi: "Kế hoạch", en: "Plan" },
+  sectionSubagents: { vi: "Subagent", en: "Subagents" },
+  sectionBackground: { vi: "Tác vụ nền", en: "Background tasks" },
+  sectionCalls: { vi: "Lệnh và công cụ", en: "Commands and tools" },
+  subagentsCount: { vi: "{n} subagent", en: "{n} subagent(s)" },
+  backgroundRunning: { vi: "{n} tác vụ nền đang chạy", en: "{n} background task(s) running" },
   notice_switched: { vi: "Đã chuyển sang {agent}", en: "Switched to {agent}" },
   notice_context_moved: { vi: "Agent không còn nhớ phiên cũ: đã mở phiên mới và chuyển lại phần chat trước.", en: "The agent no longer had the old session: a new session was started with the earlier chat." },
   collapseDock: { vi: "Thu gọn dock", en: "Collapse dock" },
@@ -196,6 +219,8 @@ export function noticeText(code: string, lang: Lang, agentName: (agent: string) 
   if (code === "context_unsent") return t("notice_context_unsent", lang);
   if (code === "images_unsupported") return t("notice_images_unsupported", lang);
   if (code === "effort_next_chat") return t("notice_effort_next_chat", lang);
+  if (code === "background_turn") return t("notice_background_turn", lang);
+  if (code === "steer_refused") return t("notice_steer_refused", lang);
   return t("contextLost", lang);
 }
 

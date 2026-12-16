@@ -378,3 +378,27 @@ button{font:inherit;color:inherit}
 .switchline::before,.switchline::after{content:"";flex:1;height:1px;background:rgba(255,255,255,.12)}
 .icon{width:1em;height:1em;flex:none;display:inline-block;vertical-align:-.125em}
 .call .cs{display:inline-flex;align-items:center;gap:3px}
+.queue{display:flex;flex-direction:column;gap:2px;margin:0 0 6px;padding:5px;border-radius:14px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.09);max-height:40vh;overflow:auto;outline:none}
+.queue.paused{border-color:rgba(255,196,0,.35)}
+.qhead{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mut);padding:2px 6px 3px}
+.qhead>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qrow{display:flex;align-items:center;gap:6px;min-width:0;padding:4px 4px 4px 9px;border-radius:10px;font-size:13px}
+.qrow:hover,.qrow:focus-within{background:var(--g2)}
+.qtext{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--txt)}
+.qimg{margin-left:6px;font-size:11.5px;color:var(--mut)}
+.qacts{display:flex;gap:2px;flex:none;opacity:0;pointer-events:none;transition:opacity .12s}
+.qrow:hover .qacts,.qrow:focus-within .qacts{opacity:1;pointer-events:auto}
+@media (hover: none){.qacts{opacity:1;pointer-events:auto}}
+.turn .prog{color:var(--mut)}
+.sect{font-size:11.5px;color:var(--mut);margin:6px 2px 4px;text-transform:none}
+.plan{list-style:none;margin:0 0 6px;padding:0;display:flex;flex-direction:column;gap:3px}
+.plan li{display:flex;align-items:flex-start;gap:7px;font-size:12.5px;color:var(--txt);overflow-wrap:anywhere}
+.plan li.done{color:var(--mut)}
+.plan .pm{flex:none;width:14px;height:1.4em;display:grid;place-items:center}
+.plan .dotp{width:6px;height:6px;border-radius:50%;border:1.5px solid var(--mut)}
+.call.task .ch{cursor:default}
+.call .td{display:block;font-size:11.5px;color:var(--mut);margin-top:2px}
+.bgtasks{display:flex;flex-direction:column;gap:2px;margin:0 0 6px;padding:5px 8px;border-radius:12px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);font-size:12px;color:var(--mut)}
+.bgtasks .bgh{display:flex;align-items:center;gap:7px}
+.bgtasks .bgr{display:flex;gap:6px;min-width:0;padding-left:14px;color:var(--txt)}
+.bgtasks .bgr span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
