@@ -4,15 +4,17 @@
   import { AGENTS, agentMeta } from "$lib/agents";
   import { effortsFor, type Choice } from "$lib/picker";
   import { checkCliCmd } from "$lib/install";
-  import type { AgentKind, Catalog, ProviderStatus } from "$lib/api";
+  import type { AgentKind, Catalog, InstallHint, ProviderStatus } from "$lib/api";
   import SignIn from "./SignIn.svelte";
 
-  let { lang, agent, catalogs, choice, onagent, onmodel, oneffort, providers = [], tried = null, onlogin = () => {}, oncancel = () => {}, oncopy }: {
+  let { lang, agent, catalogs, choice, onagent, onmodel, oneffort, providers = [], tried = null, onlogin = () => {}, oncancel = () => {}, oncopy, hints = {} }: {
     lang: Lang; agent: AgentKind; catalogs: Record<AgentKind, Catalog | null>; choice: Choice | null;
     onagent: (k: AgentKind) => void; onmodel: (id: string) => void; oneffort: (e: string) => void;
     /** Sign-in state of the agents; `tried`: the agent the user pressed Sign in for. */
     providers?: ProviderStatus[]; tried?: AgentKind | null; onlogin?: (a: AgentKind) => void; oncancel?: (a: AgentKind) => void;
     oncopy?: (text: string) => void;
+    /** How to install each CLI (shown for a missing one). */
+    hints?: Partial<Record<AgentKind, InstallHint | null>>;
   } = $props();
 
   const cat = $derived(catalogs[agent]);
@@ -32,7 +34,13 @@
   {#if !cat || cat.status === "loading"}
     <div class="pnote">{t("pickLoading", lang)}</div>
   {:else if cat.status === "not_found"}
-    <div class="pnote">{t("pickNotFound", lang, { cli: meta.cli })} <code>{checkCliCmd(meta.cli)}</code></div>
+    {@const h = hints[agent]}
+    <div class="pnote">{t("pickNotFound", lang, { cli: meta.cli })} <code>{checkCliCmd(meta.cli)}</code>
+      {#if h && (h.command || h.url)}
+        <div class="pinstall">{t(h.command ? "installVia" : "installPage", lang)}</div>
+        {#if oncopy}<button type="button" class="hintcmd" title={t("copy", lang)} onclick={() => oncopy((h.command ?? h.url)!)}><code>{h.command ?? h.url}</code></button>{:else}<code>{h.command ?? h.url}</code>{/if}
+      {/if}
+    </div>
   {:else if cat.status === "signed_out"}
     <div class="pnote">{t("pickSignedOut", lang, { agent: meta.name })}<SignIn {lang} {agent} status={providers.find((p) => p.agent === agent)} tried={tried === agent} {onlogin} {oncancel} {oncopy} /></div>
   {:else if cat.status === "failed" && cat.models.length === 0}

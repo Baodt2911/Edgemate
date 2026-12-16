@@ -18,6 +18,10 @@ const fake = {
   importDrop: vi.fn(),
   sendPrompt: vi.fn(),
   closeConversation: vi.fn(),
+  /** Provider statuses at start-up and what each "Check again" read returns. */
+  providers: [] as { agent: string; auth_status: string }[],
+  reread: {} as Record<string, string>,
+  refreshCatalog: vi.fn(),
 };
 vi.mock("$lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
@@ -28,7 +32,7 @@ vi.mock("$lib/api", async () => {
     beginRecovery: async () => ({epoch:1,snapshot:null}), saveRecovery: async () => true,
     getConfig: () => Promise.resolve(config),
     defaultHotkeys: () => Promise.resolve({ toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" }),
-    installHint: () => Promise.resolve({ command: null, url: null }),
+    installHint: (agent: string) => Promise.resolve(agent === "agy" ? { command: null, url: "https://antigravity.google/product/antigravity-cli" } : { command: `npm install -g ${agent}-cli`, url: null }),
     setConfig: (c: Record<string, unknown>) => { config = { ...config, ...c }; return Promise.resolve(config); },
     setLastAgent: (a: string) => { config = { ...config, last_agent: a }; return Promise.resolve(config); },
     setAgentChoice: (a: string, model: string, effort: string | null) => { config = { ...config, choices: { ...(config.choices as object), [a]: { model, effort } } }; return Promise.resolve(config); },
@@ -38,8 +42,9 @@ vi.mock("$lib/api", async () => {
     quotaStates: () => Promise.resolve([]),
     refreshQuota: (agent: string) => Promise.resolve({ agent, windows: [], exhausted: false, warning: false, plan: null, fetched_at: 0, source: "none" }),
     onQuotaUpdated: listen("quota"),
-    providerStatus: () => Promise.resolve([]),
-    refreshProvider: (agent: string) => Promise.resolve({ agent, auth_status: "unknown", version: null, plan: null, login: "idle" }),
+    providerStatus: () => Promise.resolve(fake.providers.map((p) => ({ version: null, plan: null, login: "idle", ...p }))),
+    refreshProvider: (agent: string) => Promise.resolve({ agent, auth_status: fake.reread[agent] ?? "unknown", version: null, plan: null, login: "idle" }),
+    refreshCatalog: (...a: unknown[]) => { fake.refreshCatalog(...a); return Promise.resolve(); },
     onProviderUpdated: listen("provider"),
     login: () => Promise.resolve(),
     cancelLogin: () => Promise.resolve(),
@@ -125,6 +130,9 @@ beforeEach(() => {
   fake.importDrop.mockClear();
   fake.sendPrompt.mockClear();
   fake.closeConversation.mockClear();
+  fake.providers = [];
+  fake.reread = {};
+  fake.refreshCatalog.mockClear();
 });
 
 async function firstLaunch(agent: string) {
@@ -320,5 +328,58 @@ describe("chip", () => {
     expect(btn.querySelector(".nm")?.textContent).toBe("Default (recommended)");
     expect(btn.querySelector(".lv")?.textContent).toBe(" · high");
     expect(btn.title).toContain("Default (recommended) · high");
+  });
+});
+
+describe("first launch without any agent CLI", () => {
+  const none = () => ["claude", "codex", "agy"].map((agent) => ({ agent, auth_status: "not_found" }));
+
+  it("the empty chat welcomes with how to install each agent; Check again finds one, the welcome goes and the focus lands in the composer", async () => {
+    fake.providers = none();
+    await firstLaunch("claude");
+    const w = document.querySelector<HTMLElement>(".welcome")!;
+    expect(w.querySelector("h2")!.textContent).toBe("Welcome to Edgemate");
+    expect([...w.querySelectorAll<HTMLElement>(".wl-agent")].map((r) => r.dataset.agent)).toEqual(["claude", "codex", "agy"]);
+    expect(w.textContent).toContain("npm install -g claude-cli");
+    expect(w.textContent).toContain("https://antigravity.google/product/antigravity-cli");
+    // No "New chat with Claude" line over a welcome.
+    expect(document.querySelector(".empty .agico.big")).toBeNull();
+
+    fake.reread = { claude: "signed_in", codex: "not_found", agy: "not_found" };
+    const check = w.querySelector<HTMLButtonElement>("button.wl-check")!;
+    check.focus();
+    check.click();
+    await settle();
+    expect(document.querySelector(".welcome")).toBeNull();
+    expect(document.activeElement).toBe(document.querySelector(".dock textarea"));
+    // The picker learns of the found CLIs: each catalog is read again, in the chat's folder.
+    expect(fake.refreshCatalog.mock.calls.map((c) => c[0]).sort()).toEqual(["agy", "claude", "codex"]);
+    expect(fake.refreshCatalog.mock.calls.every((c) => c[1] === "/w")).toBe(true);
+  });
+
+  it("a read in progress keeps the welcome (no blink), and nothing shows before every agent was read", async () => {
+    fake.providers = [{ agent: "claude", auth_status: "not_found" }, { agent: "codex", auth_status: "loading" }, { agent: "agy", auth_status: "not_found" }];
+    await firstLaunch("claude");
+    // Codex not read yet: Claude alone is missing, so only its card.
+    expect(document.querySelector(".welcome h2")!.textContent).toBe("Claude is not installed on this computer");
+    handlers.provider({ agent: "codex", auth_status: "not_found", version: null, plan: null, login: "idle" });
+    await settle();
+    expect(document.querySelector(".welcome h2")!.textContent).toBe("Welcome to Edgemate");
+    handlers.provider({ agent: "claude", auth_status: "loading", version: null, plan: null, login: "idle" });
+    await settle();
+    expect(document.querySelector(".welcome h2")!.textContent).toBe("Welcome to Edgemate");
+  });
+
+  it("another agent installed: the chosen agent's missing CLI gets its own card; a found one gets none", async () => {
+    fake.providers = [{ agent: "claude", auth_status: "signed_in" }, { agent: "codex", auth_status: "not_found" }, { agent: "agy", auth_status: "not_found" }];
+    await firstLaunch("codex");
+    expect(document.querySelector(".welcome h2")!.textContent).toBe("Codex is not installed on this computer");
+    expect(document.querySelector(".empty .agico.big")).not.toBeNull();
+    expect(document.querySelector(".welcome code")!.textContent).toBe("npm install -g codex-cli");
+    unmount(dock!);
+    dock = null;
+    document.body.innerHTML = "";
+    await firstLaunch("claude");
+    expect(document.querySelector(".welcome")).toBeNull();
   });
 });

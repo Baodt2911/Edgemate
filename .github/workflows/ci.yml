@@ -92,3 +92,7 @@ jobs:
       - name: WebKitGTK permission card focus (Linux, simulated IPC)
         if: matrix.os == 'ubuntu-22.04'
         run: EDGE_CASE=approval npm run test:focus
+
+      - name: WebKitGTK first-launch welcome focus (Linux, simulated IPC)
+        if: matrix.os == 'ubuntu-22.04'
+        run: EDGE_CASE=welcome npm run test:focus

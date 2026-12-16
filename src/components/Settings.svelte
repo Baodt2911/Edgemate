@@ -7,10 +7,10 @@
   import { planLabel } from "$lib/quota";
   import { checkCliCmd } from "$lib/install";
   import { MODE_LABEL, modesFor } from "$lib/permissions";
-  import type { AgentKind, AppConfig, PermissionMode, ProviderStatus } from "$lib/api";
+  import type { AgentKind, AppConfig, InstallHint, PermissionMode, ProviderStatus } from "$lib/api";
 
   /** The settings panel (over the chat). Every change is saved at once; the page shows the config Rust returns. */
-  let { initialTab = "general", lang, cfg, providers, bounds, glassAvailable, confirming = $bindable(null), resetTick = 0, onrecording, onglasspreview, onclose, onconfig, onprovider, onlogin, oncancel, ontoast }: {
+  let { initialTab = "general", lang, cfg, providers, bounds, glassAvailable, confirming = $bindable(null), resetTick = 0, onrecording, onglasspreview, onclose, onconfig, onprovider, onlogin, oncancel, ontoast, hints = {} }: {
     lang: Lang; cfg: AppConfig; providers: ProviderStatus[];
     bounds: { min_width: number; max_width: number } | null; glassAvailable: boolean;
     /** The agent whose sign-out question is open (the dock's Esc closes it first). */
@@ -23,6 +23,8 @@
     onglasspreview?: (v: number | null) => void;
     onclose: () => void; onconfig: (c: AppConfig) => void; onprovider: (p: ProviderStatus) => void;
     onlogin: (a: AgentKind) => void; oncancel: (a: AgentKind) => void; ontoast: (msg: string) => void;
+    /** How to install each CLI (shown for a missing one). */
+    hints?: Partial<Record<AgentKind, InstallHint | null>>;
   } = $props();
 
   const LANGUAGES: { value: AppConfig["language"]; label: MsgKey }[] = [
@@ -201,6 +203,11 @@
           {#if p?.auth_status === "not_found"}
             {@const checkCmd = checkCliCmd(a.cli)}
             <button type="button" class="hintcmd" title={t("copy", lang)} onclick={() => copy(checkCmd)}><code>{checkCmd}</code></button>
+            {@const h = hints[a.kind]}
+            {#if h && (h.command || h.url)}
+              <div class="pinstall">{t(h.command ? "installVia" : "installPage", lang)}</div>
+              <button type="button" class="hintcmd" title={t("copy", lang)} onclick={() => copy((h.command ?? h.url)!)}><code>{h.command ?? h.url}</code></button>
+            {/if}
           {:else if p?.login === "waiting"}
             <div class="signin"><span>{t("waitingLogin", lang)}</span><button type="button" class="qa" onclick={() => oncancel(a.kind)}>{t("cancel", lang)}</button></div>
           {:else if p?.login === "manual_required"}

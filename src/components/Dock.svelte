@@ -32,12 +32,14 @@
   import QuotaBanner from "./QuotaBanner.svelte";
   import SwitchAgent from "./SwitchAgent.svelte";
   import SignIn from "./SignIn.svelte";
+  import Welcome from "./Welcome.svelte";
+  import { settleStatuses, welcomeAgents, type Known } from "$lib/welcome";
   import { bannerState, isSignedOut, settleQuota } from "$lib/quota";
   import { createTicker } from "$lib/ticker";
   import Recent from "./Recent.svelte";
   import History from "./History.svelte";
   import { createDrafts, placeInDrafts, removeSummary, upsertSummary } from "$lib/conversations";
-  import { agentMeta } from "$lib/agents";
+  import { AGENTS, agentMeta } from "$lib/agents";
   import { canSwitchAgent, chipLabel, imagesAllowed, resolveChoice, effortForModel, acceptCatalog, type Choice } from "$lib/picker";
   import { skillRefs } from "$lib/autocomplete";
   import type { SlashCommand } from "$lib/slashCommands";
@@ -324,6 +326,28 @@
     const q = quotas.find((x) => x.agent === agent);
     return !!q && bannerState(q, cfg?.show_quota ?? true, nowSec) !== null;
   });
+  // Install help in the empty chat: all agents when no CLI is installed, else the chosen one if missing.
+  let knownPrev: Known = {};
+  const known = $derived.by(() => (knownPrev = settleStatuses(knownPrev, providers)));
+  const welcome = $derived(welcomeAgents(known, agent));
+  let installHints = $state<Partial<Record<api.AgentKind, api.InstallHint | null>>>({});
+  let checking = $state(false);
+  let welcomeEl = $state<HTMLElement | null>(null);
+  // The card goes away once a CLI is found: move the focus out of it first (WebKitGTK).
+  $effect.pre(() => {
+    if (welcome.length === 0 && welcomeEl?.contains(document.activeElement)) editor()?.focus();
+  });
+  /** "Check again" after installing: each CLI's status, then the catalogs (the picker enables a found agent). */
+  async function recheck() {
+    if (checking) return;
+    checking = true;
+    try {
+      await Promise.all(AGENTS.map((a) => api.refreshProvider(a.kind).then((p) => (providers = putBy(providers, p))).catch(() => {})));
+      for (const a of AGENTS) api.refreshCatalog(a.kind, folder ?? cfg?.default_cwd ?? null).catch(() => {});
+    } finally {
+      checking = false;
+    }
+  }
   const signedOut = $derived(isSignedOut(providers.find((p) => p.agent === agent), catalog?.status));
   // A dismissed band comes back when its agent dropped below the threshold and rose again.
   $effect(() => {
@@ -477,6 +501,7 @@
     un.push(api.onProviderUpdated((p) => (providers = putBy(providers, p))));
     api.quotaStates().then((l) => (quotas = l)).catch(() => {});
     api.providerStatus().then((l) => (providers = l)).catch(() => {});
+    for (const a of AGENTS) api.installHint?.(a.kind)?.then((h) => (installHints = { ...installHints, [a.kind]: h })).catch(() => {});
     un.push(api.onConversationDeleted((id) => {
       convs = removeSummary(convs, id);
       dropUnshownImages(); // images of a deleted chat go; the chat on screen keeps its own
@@ -1463,8 +1488,11 @@
   {#if !histQuery}<Recent {lang} items={convs} current={chat.convId} onopen={openConv} />{/if}
   <div class="chat" bind:this={chatEl}>
     {#if chat.messages.length === 0}
-      <div class="empty"><img class="agico big" class:inv={meta.invert} src={meta.icon} alt="" /><div>{t("newChatWith", lang, { agent: agentName })}</div>
-        {#if signedOut}
+      <div class="empty">
+        {#if welcome.length < 2}<img class="agico big" class:inv={meta.invert} src={meta.icon} alt="" /><div>{t("newChatWith", lang, { agent: agentName })}</div>{/if}
+        {#if welcome.length}
+          <div bind:this={welcomeEl}><Welcome {lang} agents={welcome} hints={installHints} {checking} oncheck={recheck} oncopy={copyHint} /></div>
+        {:else if signedOut}
           <div class="signcard"><div>{t("notSignedIn", lang, { agent: agentName })}</div><SignIn {lang} {agent} status={providers.find((p) => p.agent === agent)} tried={loginTried === agent} onlogin={startLogin} oncancel={stopLogin} oncopy={copyHint} /></div>
         {/if}
       </div>
@@ -1516,7 +1544,7 @@
       <div class="pickback" data-focus="keep" onclick={() => { closePicker(); closeRing(); }}></div>
     {/if}
     {#if pickerOpen}
-      <Picker {lang} {agent} catalogs={folderCatalogs} {choice} onagent={pickAgent} onmodel={pickModel} oneffort={pickEffort} {providers} tried={loginTried} onlogin={startLogin} oncancel={stopLogin} oncopy={copyHint} />
+      <Picker {lang} {agent} catalogs={folderCatalogs} {choice} onagent={pickAgent} onmodel={pickModel} oneffort={pickEffort} {providers} tried={loginTried} onlogin={startLogin} oncancel={stopLogin} oncopy={copyHint} hints={installHints} />
     {/if}
   </div>
   {#if historyOpen}
@@ -1525,7 +1553,7 @@
     <History {lang} items={convs} current={chat.convId} query={histQuery} onquery={searchList} onopen={openConv} ondelete={removeConv} ondeleteall={removeAll} onmore={moreList} hasMore={!histEnd} />
   {/if}
   {#if settingsOpen && cfg}
-    <Settings initialTab={settingsTab} {lang} {cfg} {providers} {bounds} glassAvailable={glassKind === "native" || (glassKind === "image" && bg !== null)} bind:confirming={logoutAsk} resetTick={hideTick} onrecording={(on) => (recording = on)} onglasspreview={(v) => (glassPreview = v)} onclose={closeSettings} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} />
+    <Settings initialTab={settingsTab} {lang} {cfg} {providers} {bounds} glassAvailable={glassKind === "native" || (glassKind === "image" && bg !== null)} bind:confirming={logoutAsk} resetTick={hideTick} onrecording={(on) => (recording = on)} onglasspreview={(v) => (glassPreview = v)} onclose={closeSettings} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} hints={installHints} />
   {/if}
   <Lightbox url={lightbox?.url ?? null} label={lightbox?.label ?? ""} {lang} onclose={() => closeLightbox()} />
 </div>

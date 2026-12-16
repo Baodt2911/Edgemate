@@ -301,6 +301,16 @@ button{font:inherit;color:inherit}
 .pnote .signin{margin-top:8px}
 .signcard{margin:12px auto 0;max-width:260px;padding:10px 12px;border-radius:12px;background:var(--g2);border:1px solid rgba(255,255,255,.08);font-size:13px}
 .signcard .signin{justify-content:center;margin-top:8px}
+.welcome{margin:12px auto 0;max-width:300px;padding:12px 14px;border-radius:12px;background:var(--g2);border:1px solid rgba(255,255,255,.08);font-size:13px;text-align:left;color:var(--txt)}
+.welcome h2{margin:0 0 6px;font-size:14px;font-weight:600}
+.welcome p{margin:0 0 8px;color:var(--mut);line-height:1.45}
+.welcome .wl-agent{margin-top:10px}
+.welcome .wl-name{display:flex;align-items:center;gap:7px;font-weight:600}
+.welcome .wl-name .agico{width:16px;height:16px}
+.welcome .wl-how{margin-top:4px;font-size:12px;color:var(--mut)}
+.welcome .wl-after{margin:12px 0 0;font-size:12px}
+.welcome .wl-check{margin-top:8px}
+.pinstall{margin-top:8px;font-size:12px}
 
 /* Settings panel (plan 4): hides chat chrome underneath so nothing ghosts through the glass */
 .dock.in-settings>.head,.dock.in-settings>.recent,.dock.in-settings>.chat,.dock.in-settings>.dock-bottom,.dock.in-settings>.toast.unsaved{visibility:hidden;pointer-events:none}

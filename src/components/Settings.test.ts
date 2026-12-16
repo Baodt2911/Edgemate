@@ -231,6 +231,17 @@ describe("Settings provider tab", () => {
     expect(c.textContent).toContain("chưa cài");
     expect(c.querySelector("code")!.textContent).toBe("which codex");
   });
+  it("not_installed_card_also_says_how_to_install", () => {
+    render({ providers: [prov("agy", { auth_status: "not_found", version: null }), prov("codex", { auth_status: "not_found", version: null }), prov("claude")],
+      hints: { codex: { command: "npm install -g @openai/codex", url: null }, agy: { command: null, url: "https://antigravity.google/product/antigravity-cli" } } });
+    tab("Provider");
+    const codes = (k: string) => [...q(`.pcard[data-agent="${k}"]`).querySelectorAll("code")].map((c) => c.textContent);
+    expect(codes("codex")).toEqual(["which codex", "npm install -g @openai/codex"]);
+    expect(q('.pcard[data-agent="codex"]').textContent).toContain("Cài bằng npm");
+    expect(codes("agy")).toEqual(["which agy", "https://antigravity.google/product/antigravity-cli"]);
+    expect(q('.pcard[data-agent="agy"]').textContent).toContain("Trang tải chính chủ");
+    expect(codes("claude")).not.toContain("npm install -g @anthropic-ai/claude-code");
+  });
   it("login_waiting_shows_cancel", () => {
     render({ providers: [prov("agy"), prov("codex", { auth_status: "signed_out", login: "waiting" }), prov("claude")] });
     tab("Provider");

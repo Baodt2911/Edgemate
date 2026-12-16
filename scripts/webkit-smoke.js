@@ -52,7 +52,9 @@
         case "default_hotkeys": return keys;
         case "dock_visible": return true;
         case "dock_bounds": return { min_width: 320, max_width: 960 };
-        case "provider_status": return [];
+        // `welcome`: a first launch with no agent CLI; "Check again" then finds Codex (the chosen agent).
+        case "provider_status": return window.focusCase === "welcome"
+          ? ["claude", "codex", "agy"].map(agent => ({ agent, auth_status: "not_found", version: null, plan: null, login: "idle" })) : [];
         case "list_conversations": return strict && !deleted && !args.offset && "A".includes(args.query)
           ? [{id:"a",title:"A",agent:"codex",updated_at:Date.now()}] : [];
         case "delete_conversation": deleted = true; emit("conversation-deleted",args.id); return;
@@ -62,7 +64,9 @@
         case "import_drop": return args.id === 99 ? {files:[{path:null,url:null,error:null,reference:{path:"/mock/my dir",dir:true}}],overflow:0} : {files:[{path:"/mock/file.png",url:window.previewImage}],overflow:0};
         case "save_attachment": return "/mock/file.png";
         case "open_conversation": case "hotkey_error": case "glass_mode": case "glass_background":
-        case "set_choice": case "install_hint": case "focus_dock": case "plugin:event|unlisten": return null;
+        case "install_hint": return args.agent === "agy" ? { command: null, url: "https://antigravity.google/product/antigravity-cli" }
+          : { command: args.agent === "codex" ? "npm install -g @openai/codex" : "npm install -g @anthropic-ai/claude-code", url: null };
+        case "set_choice": case "focus_dock": case "plugin:event|unlisten": return null;
         case "set_dock_collapsed": {
           // Like the native command: it answers once the window really has its new width.
           window.dockBase ??= innerWidth;
@@ -75,7 +79,8 @@
         case "dock_collapsed": return false;
         case "quota_states": return quotas;
         case "refresh_quota": return quotas.find(q => q.agent === args.agent);
-        case "refresh_provider": return { agent: args.agent, auth_status: "signed_in", login: "idle" };
+        case "refresh_provider": return { agent: args.agent, auth_status: window.focusCase === "welcome" && args.agent !== "codex" ? "not_found" : "signed_in", login: "idle" };
+        case "refresh_catalog": return;
         case "context_of": return { used: 142000, window: 272000, compacted: false, at: Date.now(), agent: args.agent };
         case "agent_catalog": return {
           agent: args.agent, status: "ready", models,
