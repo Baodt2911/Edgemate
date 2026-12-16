@@ -4,7 +4,7 @@
   import type { ActivitySummary } from "$lib/activity";
   import { rowHidesSomething, rowsSummary, rowVerb, toolRow } from "$lib/toolRow";
   import { noticeText, t, type Lang } from "$lib/i18n";
-  import { splitTokens } from "$lib/attachments";
+  import { plainText, splitTokens } from "$lib/attachments";
   import { agentMeta } from "$lib/agents";
   import type { AgentKind, MsgStatus } from "$lib/api";
   import type { AgentStatus, PlanStep, TaskInfo, ToolCall } from "$lib/chatStore";
@@ -63,6 +63,18 @@
 
   const html = $derived(role === "assistant" ? renderMarkdown(text) : "");
 
+  /** The sent message's text (image tokens as "[Image #n]"), copied from the button beside it. */
+  let copied = $state<boolean | null>(null);
+  async function copyText() {
+    try {
+      if (!navigator.clipboard) throw new Error("no clipboard");
+      await navigator.clipboard.writeText(plainText(text));
+      copied = true;
+    } catch {
+      copied = false;
+    }
+    setTimeout(() => (copied = null), 1500);
+  }
   async function copy(btn: HTMLButtonElement, code: string) {
     try {
       if (!navigator.clipboard) throw new Error("no clipboard");
@@ -100,6 +112,8 @@
 </script>
 
 {#if role === "user"}
+  <div class="merow">
+  <button type="button" class="mecopy" title={t(copied === null ? "copy" : copied ? "copied" : "copyFailed", lang)} aria-label={t("copy", lang)} onclick={copyText}><Icon name={copied ? "check" : "copy"} /></button>
   <div class="msg me">
     {#if images.length}
       <div class="imgs">
@@ -115,6 +129,7 @@
       </div>
     {/if}
     {#each parts as p, i (i)}{#if p.img}<button type="button" class="itok" onclick={() => onimage?.(p.img!, p.text)}>{p.text}<img class="peekimg" src={p.img} alt="" /></button>{:else}{p.text}{/if}{/each}
+  </div>
   </div>
 {:else if role === "notice"}
   {#if text.startsWith("switched:")}

@@ -9,11 +9,14 @@
   import { acceptAt, rank, trigger, type Trigger } from "$lib/autocomplete";
   import { classify, commandsFor, dockCommands, type SlashCommand } from "$lib/slashCommands";
   import UnknownCommandBar from "./UnknownCommandBar.svelte";
+  import { browse, type Browse } from "$lib/inputHistory";
   import { submitDraft } from "$lib/draft";
   import Suggest, { type SuggestItem } from "./Suggest.svelte";
 
-  let { onDraftChange = () => {}, onneed = () => {}, onorphan = () => {}, dragging = false, lang, agent, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, oncommand, rings, onqueue = () => false, onsendnow = () => false, onsendfirst = () => {} }: {
+  let { sent = [], onDraftChange = () => {}, onneed = () => {}, onorphan = () => {}, dragging = false, lang, agent, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, oncommand, rings, onqueue = () => false, onsendnow = () => false, onsendfirst = () => {} }: {
     onDraftChange?: () => void;
+    /** The messages sent in this chat, oldest first: Up and Down bring them back. */
+    sent?: string[];
     dragging?: boolean; lang: Lang; agent: api.AgentKind; agentName: string; chip?: string; chipLocked?: boolean; onchip?: () => void; folderLabel: string; folderLocked?: boolean; running?: boolean;
     /** The agent's `/` commands; `skills` is null for agents without `$` (all but Codex). */
     commands?: api.CommandInfo[]; skills?: api.SkillInfo[] | null; cwd?: string;
@@ -328,7 +331,19 @@
   }
 
   /** Typing may delete or duplicate a token: re-derive the images and keep the caret in place. */
+  /** Where Up/Down are in the earlier messages (typing leaves them: the text is the user's now). */
+  let hist: Browse = { at: -1, draft: "" };
+  function recall(dir: "up" | "down"): boolean {
+    if (atts.length) return false;
+    const r = browse(hist, dir, sent, text);
+    if (!r) return false;
+    hist = r.state;
+    text = r.text;
+    caretTo(dir === "up" ? 0 : r.text.length);
+    return true;
+  }
   function input() {
+    hist = { at: -1, draft: "" };
     closeUnknown();
     queueMicrotask(updateAc);
     if (atts.length === 0) return;
@@ -382,7 +397,13 @@
       // Ctrl+Enter always sends (into the running answer): a suggestion is picked with Enter or Tab.
       if (acItems.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey))) { e.preventDefault(); pickAc(acSel); return; }
     }
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(e.ctrlKey || e.metaKey); }
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); hist = { at: -1, draft: "" }; submit(e.ctrlKey || e.metaKey); return; }
+    // Up on the first line / Down on the last one: the messages sent before (as the CLIs do).
+    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && ta) {
+      const caret = ta.selectionStart ?? 0;
+      const edge = e.key === "ArrowUp" ? !text.slice(0, caret).includes("\n") : !text.slice(ta.selectionEnd ?? caret).includes("\n");
+      if (edge && recall(e.key === "ArrowUp" ? "up" : "down")) e.preventDefault();
+    }
   }
 </script>
 

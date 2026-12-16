@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { mount, unmount, flushSync } from "svelte";
 import Message from "./Message.svelte";
 
@@ -33,6 +33,16 @@ describe("Message labels", () => {
     expect(line.querySelectorAll("img.agico").length).toBe(2);
     expect(line.querySelector(".to")!.textContent).toContain("Codex");
     expect(line.getAttribute("aria-label")).toBe("Switched to Codex");
+  });
+  it("a sent message is as wide as its text and copies it from a button", async () => {
+    const write = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: write } });
+    render({ role: "user", text: "tạo thử 1 file khác" });
+    const row = document.querySelector(".merow")!;
+    expect(row.querySelector(".msg.me")!.textContent).toContain("tạo thử 1 file khác");
+    (row.querySelector(".mecopy") as HTMLButtonElement).click();
+    await Promise.resolve();
+    expect(write).toHaveBeenCalledWith("tạo thử 1 file khác");
   });
   it("other notices keep their box", () => {
     render({ role: "notice", text: "context_moved" });

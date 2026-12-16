@@ -279,6 +279,8 @@
     if (all(".switchline").length !== 7 || all(".notice").length) throw Error("switch lines: " + all(".switchline").length + ", expected 7");
     if (all(".switchline .sw").length !== 14) throw Error("each switch line names both agents");
     if (all(".who img.agico").length !== 8) throw Error("each answer shows its agent icon");
+    // A short sent message is as wide as its text, not the whole column.
+    { const me = all(".msg.me")[0], col = q(".chat").clientWidth; if (me.getBoundingClientRect().width > col * 0.6) throw Error("a short sent message spans the column: " + me.getBoundingClientRect().width + " of " + col); }
     // Edgemate's own /usage: a local card, no message, nothing sent.
     {
       const before = calls("send_prompt"), msgs = all(".msg").length;

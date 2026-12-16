@@ -233,3 +233,44 @@ describe("composer / commands", () => {
     expect(mark("compact")).toBeNull();
   });
 });
+
+describe("composer / earlier messages with Up and Down", () => {
+  const caretTo = (n: number) => { ta().setSelectionRange(n, n); };
+  it("Up on an empty editor brings back the last message, then older ones; Down gives the draft back", async () => {
+    render({ sent: ["first", "second"] });
+    await press("ArrowUp");
+    expect(ta().value).toBe("second");
+    caretTo(0);
+    await press("ArrowUp");
+    expect(ta().value).toBe("first");
+    caretTo(ta().value.length);
+    await press("ArrowDown");
+    expect(ta().value).toBe("second");
+    caretTo(ta().value.length);
+    await press("ArrowDown");
+    expect(ta().value).toBe("");
+  });
+  it("a draft being typed comes back after browsing", async () => {
+    render({ sent: ["old"] });
+    await type("half");
+    caretTo(0);
+    await press("ArrowUp");
+    expect(ta().value).toBe("old");
+    caretTo(3);
+    await press("ArrowDown");
+    expect(ta().value).toBe("half");
+  });
+  it("Up inside a multi-line draft moves the caret, not the history", async () => {
+    render({ sent: ["old"] });
+    await type("line one\nline two");
+    caretTo(12); // on the second line
+    await press("ArrowUp");
+    expect(ta().value).toBe("line one\nline two");
+  });
+  it("Up in an open suggestion list moves in the list", async () => {
+    render({ sent: ["old"] });
+    await type("/");
+    await press("ArrowUp");
+    expect(ta().value).toBe("/");
+  });
+});
