@@ -41,6 +41,7 @@
   import { skillRefs } from "$lib/autocomplete";
   import type { SlashCommand } from "$lib/slashCommands";
   import { contextCard, statusCard, usageCard, type Card } from "$lib/commandCard";
+  import { sendableNow } from "$lib/slashCommands";
   import CommandCard from "./CommandCard.svelte";
   import { createTurnTracker, nextRequestId } from "$lib/turns";
 
@@ -171,6 +172,9 @@
   let quitBlocked = $state<number | null>(null);
   let hotkeyWarn = $state<string | null>(null);
   let folder = $state<string | null>(null);
+  /** A saved chat's own folder, as the history keeps it (`folder` is null when it equals the
+   *  default of the time, which may have changed since). */
+  let savedFolder = $state<string | null>(null);
   let chat = $state<ChatState>(createChat(crypto.randomUUID()));
   let composer: Composer;
   // The running turn's id (from send); Stop quotes it so a late Stop never ends the next turn.
@@ -440,12 +444,7 @@
     un.push(api.onDockShown(() => {
       onShown(true);
       // Whatever was changed in the CLI's terminal (sign-in, MCP, its defaults) shows here now.
-      const k = pendingRefresh;
-      if (k) {
-        pendingRefresh = null;
-        api.refreshProvider(k).then((p) => (providers = putBy(providers, p))).catch(() => {});
-        api.refreshCatalog(k, folder ?? null).catch(() => {});
-      }
+      refreshAfterTerminal();
     }));
     un.push(api.onDockHidden(() => { checkpoint(); void writer?.flush(); closeLightbox(true); away = true; hideTick++; recording = false; changesWidth = collapsed || railShown; collapsed = false; railShown = false; railReady = false; }));
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
@@ -523,8 +522,11 @@
     // Clicking into the dock must give it the keyboard (the WM will not do it for a dock window).
     const grabFocus = () => { if (!document.hasFocus()) api.focusDock().catch(() => {}); };
     window.addEventListener("pointerdown", grabFocus, true);
+    // Back from a CLI opened in a terminal (the dock may have stayed shown): re-read that agent.
+    const backFromTerminal = () => refreshAfterTerminal();
+    window.addEventListener("focus", backFromTerminal);
     const removePolicy = installFocusPolicy(dockEl);
-    return () => { leaseGeneration++; writer?.dispose(); removePolicy(); turnTicker.setActive(false); ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); window.removeEventListener("edgemate:close-menus", otherMenuOpened); un.forEach((p) => p.then((f) => f())); };
+    return () => { leaseGeneration++; writer?.dispose(); removePolicy(); turnTicker.setActive(false); ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("focus", backFromTerminal); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); window.removeEventListener("edgemate:close-menus", otherMenuOpened); un.forEach((p) => p.then((f) => f())); };
   });
 
   let layerGeneration = 0;
@@ -614,6 +616,7 @@
     turns.reset();
     const d = drafts.get(id);
     folder = d.ctx?.folder ?? null;
+    savedFolder = null;
     convChoice = d.ctx?.choice ?? null;
     if (d.ctx) agent = d.ctx.agent;
     composer?.setDraft(d.text, d.atts, true, d.held);
@@ -768,6 +771,7 @@
     agent = c.choice.agent;
     convChoice = c.choice.model ? { model: c.choice.model, effort: c.choice.effort } : null;
     folder = c.folder === cfg?.default_cwd ? null : c.folder;
+    savedFolder = c.folder;
     const d = drafts.get(id);
     composer?.setDraft(d.text, d.atts, true, d.held);
     api.openConversation(id).catch(() => {});
@@ -946,6 +950,8 @@
     const q = queueOf(convId);
     const item = id ? q.items.find((i) => i.id === id) : firstReady(q);
     if (!item) return;
+    // Queued for another agent than the chat's now: a `/` command it does not run waits, paused.
+    if (!sendableNow(item.raw, agent, catalog?.commands ?? [])) { setQueue(convId, pauseQueue(q)); showToast(t("queuedNotForAgent", lang, { agent: agentName }), 5000); return; }
     leaveQueue(convId);
     setQueue(convId, queueRemove(q, item.id));
     // Refused before it left (catalog not ready, images not accepted...): it stays queued, paused.
@@ -959,6 +965,7 @@
   function sendNow(raw: string, atts: Att[]): boolean {
     if (!chat.running) return send(raw, atts);
     const convId = chat.convId;
+    closeCard();
     chat = steerMessage(chat, raw, atts.map((a) => a.url));
     // This very message (not one with the same text) is taken back if the agent refuses it.
     const mine = chat.messages.at(-2);
@@ -976,6 +983,7 @@
     const convId = chat.convId;
     const r = queueTake(queueOf(convId), id);
     if (!r.item) return;
+    if (!sendableNow(r.item.raw, agent, catalog?.commands ?? [])) { showToast(t("queuedNotForAgent", lang, { agent: agentName }), 5000); return; }
     if (r.queue.items.length === 0) leaveQueue(convId);
     setQueue(convId, r.queue);
     sendNow(r.item.raw, r.item.atts);
@@ -1137,21 +1145,37 @@
     else if (cmd === "resume") { if (!historyOpen) toggleHistory(); }
     else newChat();
   }
-  /** The answer to `/usage`, `/status` or `/context`: local, never sent, stored or checkpointed. */
-  let card = $state<Card | null>(null);
-  /** The agent whose CLI was opened in a terminal: its sign-in and catalog are re-read on the next show. */
-  let pendingRefresh: api.AgentKind | null = null;
+  /** Which of `/usage`, `/status`, `/context` is shown, for which agent: local, never sent, stored
+   *  or checkpointed. The card itself follows the data as it arrives (a quota read, the context). */
+  let cardFor = $state<{ cmd: Card["cmd"]; agent: api.AgentKind } | null>(null);
+  const card = $derived.by((): Card | null => {
+    if (!cardFor) return null;
+    const k = cardFor.agent;
+    if (cardFor.cmd === "usage") return usageCard(k, quotas.find((q) => q.agent === k), nowSec, lang);
+    if (cardFor.cmd === "context") return contextCard(k, ctxState, lang);
+    return statusCard(k, providers.find((p) => p.agent === k), choice?.model ?? null, choice?.effort ?? null, savedFolder ?? folder ?? cfg?.default_cwd ?? "", ctxState, lang);
+  });
+  /** Agents whose CLI was opened in a terminal (with the folder): their sign-in and catalog are
+   *  re-read when the dock is shown or gets the focus back. */
+  const pendingRefresh = new Map<api.AgentKind, string | null>();
+  function refreshAfterTerminal() {
+    for (const [k, f] of pendingRefresh) {
+      api.refreshProvider(k).then((p) => (providers = putBy(providers, p))).catch(() => {});
+      api.refreshCatalog(k, f).catch(() => {});
+    }
+    pendingRefresh.clear();
+  }
   /** Settings opens on this tab (`/login`, `/logout` go to Provider). */
   let settingsTab = $state<"general" | "provider">("general");
   /** Show a card: whoever asked wants to see it, wherever they were reading. */
-  function showCard(c: Card) {
-    card = c;
-    tick().then(() => { if (chatEl && card) chatEl.scrollTop = chatEl.scrollHeight; });
+  function showCard(cmd: Card["cmd"]) {
+    cardFor = { cmd, agent };
+    tick().then(() => { if (chatEl && cardFor) chatEl.scrollTop = chatEl.scrollHeight; });
   }
   function closeCard() {
     // A focused close button must not be removed under the focus (WebKitGTK): the editor first.
     if (document.activeElement?.closest(".cmdcard")) editor()?.focus({ preventScroll: true });
-    card = null;
+    cardFor = null;
   }
   $effect(() => {
     chat.convId;
@@ -1161,8 +1185,9 @@
   function command(c: SlashCommand) {
     if (c.tier === "terminal") {
       const k = agent;
-      api.openCliTerminal(k, folder ?? null).then(
-        () => { pendingRefresh = k; showToast(t("openedTerminal", lang, { agent: agentMeta(k).name, cmd: "/" + c.name }), 6000); },
+      const f = folder ?? null;
+      api.openCliTerminal(k, chat.convId, f).then(
+        () => { pendingRefresh.set(k, f); showToast(t("openedTerminal", lang, { agent: agentMeta(k).name, cmd: "/" + c.name }), 6000); },
         (e) => {
           const s = String(e);
           showToast(t(s.includes("not_found") ? "err_not_found" : s.includes("bad_folder") ? "terminalNoFolder" : "terminalFailed", lang), 4000);
@@ -1173,17 +1198,16 @@
       );
       return;
     }
-    const nowS = Math.floor(Date.now() / 1000);
     switch (c.name) {
       case "usage":
-        showCard(usageCard(agent, quotas.find((q) => q.agent === agent), nowS, lang));
+        showCard("usage");
         askQuota();
         return;
       case "status":
-        showCard(statusCard(agent, providers.find((p) => p.agent === agent), choice?.model ?? null, choice?.effort ?? null, folder ?? cfg?.default_cwd ?? "", ctxState, lang));
+        showCard("status");
         return;
       case "context":
-        showCard(contextCard(agent, ctxState, lang));
+        showCard("context");
         return;
       case "login":
         // Already signed in: the Provider tab shows it; a second sign-in is never started.

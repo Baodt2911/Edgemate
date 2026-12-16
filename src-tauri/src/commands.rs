@@ -1446,21 +1446,31 @@ pub fn cli_terminal_parts(agent: AgentKind) -> (String, Vec<String>) {
     (program.to_string(), vec![])
 }
 
-/// The folder a CLI terminal starts in: the chat's, else the default one; it must exist.
-pub fn terminal_folder(folder: Option<String>, default_cwd: &str) -> Result<PathBuf, String> {
-    let dir = PathBuf::from(folder.unwrap_or_else(|| default_cwd.to_string()));
+/// The folder a CLI terminal starts in: a saved chat's own folder (kept in the history, so a
+/// changed default never moves it), else the folder the page names if it is the default or a known
+/// one (`resolve_dir`), else the default. It must exist.
+pub fn terminal_folder(saved: Option<String>, asked: Option<&str>, default: &Path, known: &HashSet<PathBuf>) -> Result<PathBuf, String> {
+    let dir = match saved {
+        Some(f) => PathBuf::from(f),
+        None => resolve_dir(asked, default, known),
+    };
     if dir.is_dir() { Ok(dir) } else { Err("bad_folder".into()) }
 }
 
 /// Open the agent's own CLI in a system terminal in the chat's folder, for `/` commands that only
 /// exist in its TUI. Nothing of the chat is passed to it.
 #[tauri::command]
-pub fn open_cli_terminal(app: AppHandle, agent: AgentKind, folder: Option<String>) -> Result<(), String> {
-    let default = app.state::<AppState>().config.lock().unwrap().default_cwd.clone();
-    let dir = terminal_folder(folder, &default.display().to_string())?;
+pub async fn open_cli_terminal(app: AppHandle, agent: AgentKind, conv: Option<String>, folder: Option<String>) -> Result<(), String> {
+    let saved = conv.filter(|c| valid_id(c)).and_then(|c| app.state::<Hist>().history.folder(&c).ok().flatten());
+    let st = app.state::<AppState>();
+    let default = st.config.lock().unwrap().default_cwd.clone();
+    let known = known_folders(&st.picked.lock().unwrap(), &app.state::<Hist>().history);
+    let dir = terminal_folder(saved, folder.as_deref(), &default, &known)?;
     let (program, args) = cli_terminal_parts(agent);
     let bin = crate::agent::launch::find_program(&program).ok_or("not_found")?;
-    if crate::terminal::launch_in(&bin, &args, Some(&dir)) { Ok(()) } else { Err("terminal_failed".into()) }
+    // Off the main thread: a launcher that fails is waited for a moment before the next is tried.
+    let opened = tauri::async_runtime::spawn_blocking(move || crate::terminal::launch_in(&bin, &args, Some(&dir))).await.unwrap_or(false);
+    if opened { Ok(()) } else { Err("terminal_failed".into()) }
 }
 
 #[cfg(test)]
@@ -1476,12 +1486,21 @@ mod tests {
     }
 
     #[test]
-    fn a_cli_terminal_needs_an_existing_folder() {
+    fn a_cli_terminal_starts_in_the_chats_own_folder() {
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(terminal_folder(Some(d.path().display().to_string()), "/unused"), Ok(d.path().to_path_buf()));
-        assert_eq!(terminal_folder(None, &d.path().display().to_string()), Ok(d.path().to_path_buf()));
-        assert_eq!(terminal_folder(Some(d.path().join("gone").display().to_string()), "/x"), Err("bad_folder".to_string()));
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let known: HashSet<PathBuf> = [a.clone()].into();
+        // A saved chat keeps its folder even when the default changed since (the dock then says null).
+        assert_eq!(terminal_folder(Some(a.display().to_string()), None, &b, &known), Ok(a.clone()));
+        // A new chat: the folder the page names only if it is the default or a known one.
+        assert_eq!(terminal_folder(None, Some(&a.display().to_string()), &b, &known), Ok(a.clone()));
+        assert_eq!(terminal_folder(None, Some("/somewhere/else"), &b, &known), Ok(b.clone()));
+        assert_eq!(terminal_folder(None, None, &b, &known), Ok(b.clone()));
+        assert_eq!(terminal_folder(Some(d.path().join("gone").display().to_string()), None, &b, &known), Err("bad_folder".to_string()));
     }
+
     use crate::agent::ToolKind;
     use crate::agent::telemetry::RateSource;
     use crate::quota::{QuotaState, QuotaStore, WindowKind};

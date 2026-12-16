@@ -52,6 +52,10 @@ export function contextCard(agent: AgentKind, ctx: ContextState | null, lang: La
   return {
     cmd: "context",
     agent,
-    rows: [{ label: t("stContext", lang), value: `${fmtTokens(ctx.used, lang)} / ${fmtTokens(ctx.window, lang)} · ${pct}%`, meter: pct / 100 }],
+    rows: [
+      { label: t("stContext", lang), value: `${fmtTokens(ctx.used, lang)} / ${fmtTokens(ctx.window, lang)} · ${pct}%`, meter: pct / 100 },
+      ...(ctx.compact_threshold ? [{ label: t("stCompaction", lang), value: t("ctxCompactAt", lang, { n: fmtTokens(ctx.compact_threshold, lang) }) }] : []),
+      ...(ctx.compacted ? [{ label: t("stCompaction", lang), value: t("ctxCompacted", lang) }] : []),
+    ],
   };
 }

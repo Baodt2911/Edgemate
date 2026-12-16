@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { mount, unmount, flushSync, tick } from "svelte";
 
-vi.mock("$lib/api", () => ({ searchFiles: async () => [] }));
+vi.mock("$lib/api", () => ({ searchFiles: async () => [], importDrop: () => new Promise(() => {}) }));
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 Element.prototype.scrollIntoView ??= function () {};
 import Composer from "./Composer.svelte";
@@ -157,6 +157,72 @@ describe("composer / commands", () => {
     flushSync();
     expect(s.onsendnow).toHaveBeenCalledWith("/nope", []);
     expect(s.onqueue).not.toHaveBeenCalled();
+  });
+  it("a draft changed by a drop closes the unknown bar (no stale Send as message)", async () => {
+    const s = render();
+    await type("/nope");
+    await press("Escape");
+    await press("Enter");
+    (app as unknown as { dropStarted: (id: number, n: number) => void }).dropStarted(1, 1);
+    flushSync();
+    await tick();
+    expect(document.querySelector(".unknowncmd")).toBeNull();
+    expect(s.onsend).not.toHaveBeenCalled();
+  });
+  it("Escape on a focused bar button closes the bar, keeps the draft and goes no further", async () => {
+    render();
+    await type("/nope");
+    await press("Escape");
+    await press("Enter");
+    const outside = vi.fn();
+    window.addEventListener("keydown", outside);
+    const b = document.querySelector(".unknowncmd .uc-term") as HTMLButtonElement;
+    b.focus();
+    b.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    flushSync();
+    window.removeEventListener("keydown", outside);
+    expect(document.querySelector(".unknowncmd")).toBeNull();
+    expect(document.activeElement).toBe(ta());
+    expect(outside).not.toHaveBeenCalled();
+    expect(ta().value).toBe("/nope");
+  });
+  it("a new draft with a bar button focused moves focus to the editor before the bar goes", async () => {
+    render();
+    await type("/nope");
+    await press("Escape");
+    await press("Enter");
+    (document.querySelector(".unknowncmd .uc-send") as HTMLButtonElement).focus();
+    const barThere: boolean[] = [];
+    const focus = HTMLTextAreaElement.prototype.focus;
+    HTMLTextAreaElement.prototype.focus = function (this: HTMLTextAreaElement, o?: FocusOptions) { barThere.push(document.querySelector(".unknowncmd") !== null); return focus.call(this, o); };
+    try {
+      (app as unknown as { setDraft: (t: string, a: unknown[]) => void }).setDraft("other chat", []);
+      flushSync();
+    } finally {
+      HTMLTextAreaElement.prototype.focus = focus;
+    }
+    expect(barThere[0]).toBe(true);
+  });
+  it("Ctrl+Enter on a suggestion sends the draft (it never inserts)", async () => {
+    const s = render({ commands: [{ name: "compact", description: "c" }] });
+    await type("/compact");
+    await press("Enter", { ctrlKey: true });
+    expect(s.onsend).toHaveBeenCalledWith("/compact", []);
+  });
+  it("many agent commands never push Edgemate's or the terminal ones out of the list", async () => {
+    render({ commands: Array.from({ length: 80 }, (_, i) => ({ name: "c" + i, description: "" })) });
+    await type("/c");
+    const names = [...document.querySelectorAll(".aci .k")].map((e) => e.textContent);
+    expect(names).toEqual(expect.arrayContaining(["/clear", "/context", "/config"]));
+    expect(names.indexOf("/clear")).toBeLessThan(names.indexOf("/c0"));
+    expect(names.indexOf("/config")).toBeGreaterThan(names.indexOf("/c0"));
+  });
+  it("a very long unknown token is shortened in the bar", async () => {
+    render();
+    await type("/" + "x".repeat(200));
+    await press("Escape");
+    await press("Enter");
+    expect(document.querySelector(".unknowncmd .ut")!.textContent!.length).toBeLessThan(120);
   });
   it("markers", async () => {
     render({ commands: [{ name: "compact", description: "c" }] });

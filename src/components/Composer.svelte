@@ -54,9 +54,21 @@
   let unknown = $state<string | null>(null);
   /** The bar came from Ctrl+Enter: "Send as message" then sends into the running answer. */
   let unknownNow = false;
+  /** The draft the bar was shown for: any change to it (typing, a drop, a paste) closes the bar. */
+  let unknownFor = "";
+  /** Close the bar; a focused bar button hands the focus to the editor first (WebKitGTK). */
+  function closeUnknown() {
+    if (unknown === null) return;
+    if (document.activeElement?.closest(".unknowncmd")) ta?.focus({ preventScroll: true });
+    unknown = null;
+  }
+  $effect(() => {
+    void text; void atts.length;
+    untrack(() => { if (unknown !== null && text !== unknownFor) closeUnknown(); });
+  });
   $effect(() => {
     agent; // another agent: the token may be one of its commands
-    untrack(() => { unknown = null; });
+    untrack(closeUnknown);
   });
   /** Image tokens Edgemate inserted (marked: a typed "[Image #1]" is only text). */
   const IMG = /\[Image #\d+\u200b\]/g;
@@ -64,7 +76,7 @@
   const wordsOf = (v: string) => v.replace(IMG, "").trim();
   /** Runs a command typed as the draft; the draft's images (and their tokens) stay. */
   function runCommand(cmd: SlashCommand) {
-    unknown = null;
+    closeUnknown();
     closeAc();
     text = (text.match(IMG) ?? []).join(" ");
     oncommand(cmd);
@@ -88,7 +100,11 @@
     if (tr.char === "/") {
       const mark = { dock: t("mkDock", lang), agent: undefined, terminal: t("mkTerminal", lang) };
       acHead = t("acCommands", lang, { agent: agentName });
-      acItems = rank(slashCommands.map((c) => ({ name: c.name, label: "/" + c.name, description: c.description, insert: "/" + c.name, mark: mark[c.tier], cmd: c })), tr.query);
+      const items = (tier: SlashCommand["tier"]) => rank(slashCommands.filter((c) => c.tier === tier).map((c) => ({ name: c.name, label: "/" + c.name, description: c.description, insert: "/" + c.name, mark: mark[c.tier], cmd: c })), tr.query);
+      // Grouped by tier, each ranked on its own: many agent commands never push Edgemate's or the
+      // terminal ones out of the list.
+      const own = items("dock"), term = items("terminal");
+      acItems = [...own, ...items("agent").slice(0, Math.max(0, 50 - own.length - term.length)), ...term];
     } else if (tr.char === "$") {
       if (!skills) {
         acHead = t("acNoDollar", lang, { agent: agentName });
@@ -124,7 +140,7 @@
       // As if typed alone and sent: the command runs, the rest of the draft stays.
       text = text.slice(0, now.start) + text.slice(caret);
       closeAc();
-      unknown = null;
+      closeUnknown();
       oncommand(it.cmd);
       return;
     }
@@ -196,9 +212,9 @@
       for (const [id, n] of places) if (hasPlace(v, id)) held.set(id, n);
       saving = held.size;
     }
+    closeUnknown();
     text = v;
     atts = images;
-    unknown = null;
     ta?.focus();
   }
   /** Take the keyboard (a list above the composer is going away). */
@@ -313,7 +329,7 @@
 
   /** Typing may delete or duplicate a token: re-derive the images and keep the caret in place. */
   function input() {
-    unknown = null;
+    closeUnknown();
     queueMicrotask(updateAc);
     if (atts.length === 0) return;
     const caret = ta?.selectionStart ?? text.length;
@@ -339,9 +355,9 @@
     if (!asMessage) {
       const c = classify(wordsOf(text), slashCommands);
       if (c.kind === "command" && c.cmd.tier !== "agent") { runCommand(c.cmd); return; }
-      if (c.kind === "unknown") { unknown = c.token; unknownNow = now; closeAc(); return; }
+      if (c.kind === "unknown") { unknown = c.token; unknownNow = now; unknownFor = text; closeAc(); return; }
     }
-    unknown = null;
+    closeUnknown();
     if (running && now && !text.trim() && atts.length === 0) { onsendfirst(); return; }
     const r = submitDraft(text, atts, running ? (now ? onsendnow : onqueue) : onsend);
     if (r.text === "" && r.atts.length === 0) closeAc();
@@ -355,7 +371,7 @@
   function key(e: KeyboardEvent) {
     // Enter while an IME (e.g. Vietnamese Telex) is composing confirms the word, not the message.
     if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-    if (unknown && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); unknown = null; return; }
+    if (unknown && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeUnknown(); return; }
     if (trig) {
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeAc(); return; }
       if (acItems.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
@@ -363,7 +379,8 @@
         acSel = (acSel + (e.key === "ArrowDown" ? 1 : -1) + acItems.length) % acItems.length;
         return;
       }
-      if (acItems.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) { e.preventDefault(); pickAc(acSel); return; }
+      // Ctrl+Enter always sends (into the running answer): a suggestion is picked with Enter or Tab.
+      if (acItems.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey))) { e.preventDefault(); pickAc(acSel); return; }
     }
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(e.ctrlKey || e.metaKey); }
   }
@@ -386,7 +403,7 @@
     <Suggest head={acHead} items={acItems} sel={acSel} empty={acEmpty} onpick={pickAc} />
   {/if}
   {#if unknown}
-    <UnknownCommandBar token={unknown} {agentName} {lang} onsend={() => { ta?.focus(); submit(unknownNow, true); }} onterminal={() => { const name = unknown!.slice(1); ta?.focus(); runCommand({ name, description: "", tier: "terminal" }); }} />
+    <UnknownCommandBar onescape={() => closeUnknown()} token={unknown} {agentName} {lang} onsend={() => { ta?.focus(); if (text === unknownFor) submit(unknownNow, true); else closeUnknown(); }} onterminal={() => { const name = unknown!.slice(1); ta?.focus(); runCommand({ name, description: "", tier: "terminal" }); }} />
   {/if}
   <textarea onselect={onDraftChange} onselectionchange={onDraftChange} bind:this={ta} bind:value={text} rows="2" placeholder={t(running ? "runningPlaceholder" : "askPlaceholderImages", lang)} onkeydown={key} onkeyup={keyup} onpaste={paste} oninput={input} onclick={updateAc} onblur={() => setTimeout(closeAc, 120)}></textarea>
   <div class="crow">

@@ -178,6 +178,33 @@ describe("dock / commands", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(top).toBe(2000);
   });
+  it("a usage card follows the quota as it arrives", async () => {
+    await firstLaunch("claude");
+    await command("/usage");
+    expect(card()!.textContent).toContain("Not known yet");
+    handlers.quota({ agent: "claude", exhausted: false, warning: false, plan: null, fetched_at: 1, source: "live", windows: [{ id: "a", kind: "five_hour", window_mins: 300, bucket_name: null, used_percent: 37, resets_at: null, status: "ok", expired: false }] });
+    await settle();
+    expect(card()!.textContent).toContain("37%");
+  });
+  it("a message sent into the running answer closes the card", async () => {
+    await firstLaunch("claude");
+    await command("hi");
+    await command("/usage");
+    ta().value = "more";
+    ta().dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    ta().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    expect(card()).toBeNull();
+  });
+  it("the dock getting focus back after a terminal re-reads that agent", async () => {
+    await firstLaunch("claude");
+    await command("/config");
+    fake.refreshProvider.mockClear();
+    window.dispatchEvent(new Event("focus"));
+    await settle();
+    expect(fake.refreshProvider).toHaveBeenCalledWith("claude");
+  });
   it("a dock command runs while an answer runs", async () => {
     await firstLaunch("claude");
     await command("hi");
@@ -240,7 +267,7 @@ describe("dock / commands", () => {
   it("a terminal command opens the agent's CLI and says what to type", async () => {
     await firstLaunch("claude");
     await command("/config");
-    expect(fake.openCliTerminal).toHaveBeenCalledWith("claude", null);
+    expect(fake.openCliTerminal).toHaveBeenCalledWith("claude", expect.any(String), null);
     expect(fake.sendPrompt).not.toHaveBeenCalled();
     expect(toastText()).toContain("Opened Claude in a terminal: type /config");
   });

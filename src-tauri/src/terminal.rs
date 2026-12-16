@@ -111,8 +111,11 @@ pub fn candidates_in(
         Os::Windows => {
             let mut out = Vec::new();
             if have("wt") {
+                // Windows Terminal starts programs, not batch files: an npm `.cmd` shim goes through cmd.
+                let shim = Path::new(&bin).extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
                 let lead: Vec<String> = dir.iter().flat_map(|d| ["-d".to_string(), d.clone()]).collect();
-                out.push(("wt".into(), lead.into_iter().chain(tail(&[])).collect()));
+                let run = if shim { tail(&["cmd", "/k"]) } else { tail(&[]) };
+                out.push(("wt".into(), lead.into_iter().chain(run).collect()));
             }
             out.push(("cmd".into(), tail(&["/c", "start", "", "cmd", "/k"])));
             out
@@ -218,6 +221,20 @@ pub fn launch_in(bin: &Path, args: &[String], cwd: Option<&Path>) -> bool {
             cmd.spawn()
         };
         if let Ok(mut child) = spawned {
+            // A launcher that fails at once (`wt` or `cmd start` refusing, a terminal without a
+            // display) exits non-zero within moments: try the next one. One still running, or
+            // done with success (wt hands the window over and exits 0), counts as opened.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+            let failed = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break !status.success(),
+                    Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(50)),
+                    _ => break false,
+                }
+            };
+            if failed {
+                continue;
+            }
             // Reap it when it ends, without holding anything up.
             std::thread::spawn(move || {
                 let _ = child.wait();
@@ -239,9 +256,18 @@ mod tests {
     #[test]
     fn windows_wt_starts_in_the_folder() {
         let c = candidates_in(Os::Windows, Path::new("C:\\bin\\claude.cmd"), &[], &|p| p == "wt", None, Some(Path::new("D:\\w s")));
-        assert_eq!(c[0], ("wt".to_string(), vec!["-d".to_string(), "D:\\w s".into(), "C:\\bin\\claude.cmd".into()]));
+        assert_eq!(c[0], ("wt".to_string(), vec!["-d".to_string(), "D:\\w s".into(), "cmd".into(), "/k".into(), "C:\\bin\\claude.cmd".into()]));
         // The cmd fallback inherits the folder from the spawn's current_dir (no `cd` in its payload).
         assert_eq!(c[1], candidates_for(Os::Windows, Path::new("C:\\bin\\claude.cmd"), &[], &|p| p == "wt", None)[1]);
+    }
+
+    #[test]
+    fn windows_runs_a_cmd_shim_through_cmd() {
+        // npm installs `claude.cmd`: Windows Terminal cannot start a batch file by itself.
+        let c = candidates_in(Os::Windows, Path::new("C:\\npm\\claude.cmd"), &[], &|p| p == "wt", None, Some(Path::new("D:\\w")));
+        assert_eq!(c[0].1, vec!["-d", "D:\\w", "cmd", "/k", "C:\\npm\\claude.cmd"]);
+        let exe = candidates_in(Os::Windows, Path::new("C:\\bin\\agy.exe"), &[], &|p| p == "wt", None, None);
+        assert_eq!(exe[0].1, vec!["C:\\bin\\agy.exe"]);
     }
 
     #[test]
@@ -303,7 +329,7 @@ mod tests {
         let c = candidates_for(Os::Windows, Path::new("C:\\bin\\claude.cmd"), &args, &|p| p == "wt", None);
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].0, "wt");
-        assert_eq!(c[0].1, vec!["C:\\bin\\claude.cmd", "auth", "login"]);
+        assert_eq!(c[0].1, vec!["cmd", "/k", "C:\\bin\\claude.cmd", "auth", "login"]);
         assert_eq!(c[1].0, "cmd");
         assert_eq!(c[1].1, vec!["/c", "start", "", "cmd", "/k", "C:\\bin\\claude.cmd", "auth", "login"]);
     }

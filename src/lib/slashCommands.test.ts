@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TERMINAL_COMMANDS, classify, commandsFor, dockCommands } from "./slashCommands";
+import { TERMINAL_COMMANDS, classify, commandsFor, dockCommands, sendableNow } from "./slashCommands";
 
 const id = (n: string) => n;
 
@@ -42,5 +42,16 @@ describe("classify", () => {
   it("paths are prose", () => {
     for (const t of ["/home/me/x.log fails", "/a/b", "/x.txt", "/C:\\w"]) expect(classify(t, cmds)).toEqual({ kind: "chat" });
     expect(classify("/tmp", cmds)).toEqual({ kind: "unknown", token: "/tmp" });
+  });
+});
+
+describe("sendableNow (a queued message, when it finally goes)", () => {
+  it("is a message, or a command the current agent runs itself", () => {
+    expect(sendableNow("hello", "codex", [])).toBe(true);
+    expect(sendableNow("/compact", "claude", [{ name: "compact", description: "" }])).toBe(true);
+    // Queued for Claude, the chat now on Codex: /review is a terminal command there.
+    expect(sendableNow("/review", "codex", [])).toBe(false);
+    expect(sendableNow("/nope", "codex", [])).toBe(false);
+    expect(sendableNow("/home/x.log", "codex", [])).toBe(true);
   });
 });

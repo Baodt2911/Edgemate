@@ -31,6 +31,11 @@ describe("command cards", () => {
     expect(v).toEqual(["Claude", "2.1.348", "signed in · Team", "opus · high", "D:/w", "25%"]);
     for (const r of c.rows) expect(r.value).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}/);
   });
+  it("context: says when the agent compacts and that it just did", () => {
+    const c = contextCard("claude", { ...ctx, compact_threshold: 160_000, compacted: true }, "en");
+    expect(c.rows.map((r) => r.value).join(" | ")).toContain("160,000");
+    expect(c.rows.map((r) => r.value).join(" | ")).toContain("just compacted");
+  });
   it("context: used of the window, or nothing", () => {
     const c = contextCard("claude", ctx, "en");
     expect(c.rows[0].meter).toBe(0.25);

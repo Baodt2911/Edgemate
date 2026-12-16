@@ -46,3 +46,11 @@ export function classify(text: string, commands: SlashCommand[]): Classified {
   const cmd = commands.find((c) => c.name === name);
   return cmd ? { kind: "command", cmd } : { kind: "unknown", token };
 }
+
+/** A queued message, when it finally goes (the chat may be on another agent by then): a message,
+ *  or a command the current agent runs itself. Edgemate's and terminal commands, and tokens that
+ *  are no command, were never meant for this agent's prompt. */
+export function sendableNow(raw: string, agent: AgentKind, catalog: { name: string; description: string }[]): boolean {
+  const c = classify(raw.replace(/\[Image #\d+\u200b\]/g, "").trim(), commandsFor(agent, catalog, (n) => n));
+  return c.kind === "chat" || (c.kind === "command" && c.cmd.tier === "agent");
+}
