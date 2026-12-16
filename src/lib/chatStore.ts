@@ -56,13 +56,11 @@ export interface ChatState {
   convId: string;
   messages: Msg[];
   running: boolean;
-  /** Background commands and subagents of this chat still running (also after the answer). */
-  background: Record<string, TaskInfo>;
   error?: { code: ErrorCode; hint?: string | null };
 }
 
 export function createChat(convId: string): ChatState {
-  return { convId, messages: [], running: false, background: {} };
+  return { convId, messages: [], running: false };
 }
 
 /** The agent starts in the folder chosen before the first message; later changes would be ignored. */
@@ -90,7 +88,6 @@ export function chatFromStored(c: Conversation): ChatState {
   return {
     convId: c.id,
     running: false,
-    background: {},
     messages: c.messages.map((m) => ({
       role: m.role,
       text: m.text,
@@ -162,9 +159,6 @@ export function applyEvent(s: ChatState, ev: AgentEvent, now = Date.now()): Chat
     }
     case "task": {
       const t: TaskInfo = { id: ev.id, kind: ev.kind, title: ev.title, background: ev.background, state: ev.state, detail: ev.detail };
-      const background = { ...s.background };
-      if (t.background && t.state === "running") background[t.id] = t;
-      else delete background[t.id];
       // Shown on the answer it started in (updates find it there also after that answer ended).
       const at = s.messages.findLastIndex((m) => m.role === "assistant" && (m.tasks ?? []).some((x) => x.id === t.id));
       const msgs = s.messages.slice();
@@ -174,7 +168,7 @@ export function applyEvent(s: ChatState, ev: AgentEvent, now = Date.now()): Chat
         const tasks = (m.tasks ?? []).some((x) => x.id === t.id) ? m.tasks!.map((x) => (x.id === t.id ? { ...t, detail: t.detail ?? x.detail } : x)) : [...(m.tasks ?? []), t];
         msgs[i] = { ...m, tasks };
       }
-      return { ...s, background, messages: msgs };
+      return { ...s, messages: msgs };
     }
     case "plan":
       return { ...s, messages: patchLast(s, (m) => ({ ...m, plan: ev.steps })) };

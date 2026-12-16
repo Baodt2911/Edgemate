@@ -886,7 +886,12 @@ pub fn start_flusher(app: AppHandle, recorder: Arc<Recorder>) {
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
         loop {
             tick.tick().await;
-            for s in recorder.flush_all() {
+            let ended = recorder.flush_all();
+            // A turn's end written only now (a retried write): the tray count changes with it.
+            if !ended.is_empty() {
+                refresh_running(&app);
+            }
+            for s in ended {
                 let _ = app.emit("conversation-updated", s);
             }
             for n in recorder.take_live() {

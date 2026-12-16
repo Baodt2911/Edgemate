@@ -238,13 +238,11 @@ describe("work beside the answer", () => {
     s = applyEvent(s, task("a1", "done", { detail: "There are 0 files" }));
     expect(s.messages.at(-1)!.tasks!.map((t) => [t.id, t.state, t.detail])).toEqual([["a1", "done", "There are 0 files"], ["a2", "running", null]]);
   });
-  it("lists background commands on the chat until they end, also after the answer", () => {
+  it("updates a background command on its answer also after that answer ended", () => {
     let s = userMessage(createChat("c1"), "q");
     s = applyEvent(s, task("b1", "running", { kind: "shell", title: "Sleep 25", background: true }));
     s = applyEvent(s, { type: "turn_end", conv_id: "c1", stop_reason: "end_turn" });
-    expect(Object.keys(s.background)).toEqual(["b1"]);
     s = applyEvent(s, task("b1", "done", { kind: "shell", title: "Sleep 25", background: true }));
-    expect(Object.keys(s.background)).toEqual([]);
     expect(s.messages.at(-1)!.tasks!.map((t) => t.state)).toEqual(["done"]);
   });
   it("opens an answer of its own when the agent continues by itself", () => {
