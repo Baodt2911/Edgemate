@@ -103,7 +103,14 @@ Running `edgemate --toggle` shows or hides the dock (and starts Edgemate and sho
 
 ## Agent permissions
 
-Edgemate runs all three agents with **fully automatic permissions** (reading/editing files and running shell commands without interactive approval prompts). Only use Edgemate in folders where you trust the agent to act automatically.
+Each agent has a permission mode in **Settings → Provider**:
+
+- **Full access** (default): the agent reads and edits files and runs shell commands without asking, as Edgemate always did. Only use it in folders where you trust the agent to act automatically.
+- **Approve for me**: the CLI's own automatic review decides (Claude `auto` mode, Codex automatic review); what it refers comes to you.
+- **Accept edits**: file edits go ahead; other actions ask you.
+- **Ask for approval**: every action the CLI would ask about waits for you.
+
+Antigravity offers only Ask for approval and Full access. When the agent asks, a card in the chat shows what it wants to do with **Allow once**, **Always allow** (where the CLI supports it) and **Deny**; Stop denies whatever is still waiting. A change applies to sessions started afterwards (a new chat, or the next time the agent starts).
 
 ## Build from source
 

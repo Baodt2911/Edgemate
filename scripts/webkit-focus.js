@@ -230,6 +230,31 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     document.title = "WEBKIT PASS overlays";
     return;
   }
+  if (target === "approval") {
+    // A permission request inside a held reply: a card in the transcript, the editor keeps focus.
+    const release = deferReply();
+    type(box, "prompt");
+    await press("send", q(".send"), () => q(".ai") && box.value === "");
+    emit("agent-event", { conv_id: window.__lastConv, type: "approval", id: "a1", kind: "command", title: "rm -rf build", always: true });
+    await until("approval card", () => q(".ap-card"));
+    if (document.activeElement !== box) throw Error("the card took the focus");
+    const r = q(".ap-card").getBoundingClientRect();
+    if (r.right > innerWidth + 1 || r.left < 0) throw Error("the card overflows the dock");
+    for (const b of all(".ap-card .qa")) if (b.getBoundingClientRect().height > 30) throw Error("a card button wraps: " + b.textContent);
+    // Keyboard-focus Deny and press it: Rust is asked; the card goes with approval_done, focus on the editor.
+    const deny = q(".ap-card .ap-deny");
+    deny.focus();
+    key("Return");
+    await until("answered", () => calls("answer_approval") === 1);
+    emit("agent-event", { conv_id: window.__lastConv, type: "approval_done", id: "a1" });
+    await until("card gone", () => !q(".ap-card"));
+    if (document.activeElement !== box) throw Error("focus was lost when the card went away");
+    const anchor = getSelection().anchorNode;
+    if (anchor && (anchor.nodeType === 1 ? anchor : anchor.parentElement)?.closest(".ap-card")) throw Error("a caret was left on the card");
+    release();
+    document.title = "WEBKIT PASS approval";
+    return;
+  }
   if (target === "stream") {
     const release = deferReply();
     type(box,"prompt");
