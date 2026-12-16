@@ -72,6 +72,17 @@ rl.on("line", (line) => {
     }
     return;
   }
+  // FAKE_PERM_IN_TURN: the turn asks for a permission and ends once it is answered.
+  if (m.method === "session/prompt" && env.FAKE_PERM_IN_TURN === "1") {
+    pendingPrompt = m.id;
+    update({ sessionUpdate: "tool_call", toolCallId: "tp", title: "rm -rf build", kind: "execute", status: "pending" });
+    return send({ id: 903, method: "session/request_permission", params: { sessionId: sid, toolCall: { toolCallId: "tp", title: "rm -rf build", kind: "execute" },
+      options: [{ optionId: "once", name: "Allow", kind: "allow_once" }, { optionId: "always", name: "Always", kind: "allow_always" }, { optionId: "no", name: "Reject", kind: "reject_once" }] } });
+  }
+  if (m.id === 903 && (m.result || m.error)) {
+    log("turn-permission:" + (m.result?.outcome?.optionId ?? m.result?.outcome?.outcome));
+    return send({ id: pendingPrompt, result: { stopReason: "end_turn" } });
+  }
   if (m.method === "session/prompt" && env.FAKE_PLAN === "1") {
     update({ sessionUpdate: "plan", entries: [{ content: "Read", priority: "high", status: "completed" }, { content: "Fix", priority: "high", status: "in_progress" }, { content: "Test", priority: "low", status: "pending" }] });
     return send({ id: m.id, result: { stopReason: "end_turn" } });

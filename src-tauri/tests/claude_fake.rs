@@ -243,6 +243,50 @@ async fn auth_error_gets_login_hint() {
     m.shutdown_all().await;
 }
 
+/// A permission mode other than Full: the request waits for the user's answer through the broker.
+async fn ask_mode_answer(answer: edgemate_lib::agent::approval::ApprovalAnswer) -> (String, Vec<AgentEvent>) {
+    use edgemate_lib::agent::approval::BROKER;
+    let log = tmp();
+    let mut sp = spec(&[("FAKE_ASK_PERMISSION", "1".into()), ("FAKE_LOG", log.path().display().to_string())]);
+    sp.permission = edgemate_lib::config::PermissionMode::Ask;
+    let (_c, crx) = oneshot::channel();
+    std::mem::forget(_c);
+    let b = Arc::new(ClaudeBackend::spawn(sp, "c-ask".into(), std::env::temp_dir(), SpawnOpts::default(), crx, &Prompt::text("hi")).await.expect("spawn"));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let b2 = b.clone();
+    let turn = tokio::spawn(async move { b2.prompt(Prompt::text("hi"), tx, no_stop()).await });
+    let id = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(AgentEvent::Approval { id, kind, title, .. }) = rx.recv().await {
+                assert_eq!((kind, title.as_str()), (ToolKind::Command, "rm -rf build"));
+                break id;
+            }
+        }
+    })
+    .await
+    .expect("an approval event");
+    assert!(!logged(log.path()).contains("permission:"), "nothing answered before the user");
+    assert!(BROKER.answer("c-ask", &id, answer));
+    tokio::time::timeout(Duration::from_secs(5), turn).await.expect("turn hung").unwrap();
+    let evs = drain(&mut rx);
+    let l = logged(log.path());
+    b.shutdown().await;
+    (l, evs)
+}
+
+#[tokio::test]
+async fn in_ask_mode_a_request_waits_for_allow() {
+    let (l, evs) = ask_mode_answer(edgemate_lib::agent::approval::ApprovalAnswer::Once).await;
+    assert!(l.contains("permission:allow"), "{l}");
+    assert!(evs.iter().any(|e| matches!(e, AgentEvent::ApprovalDone { .. })), "{evs:?}");
+}
+
+#[tokio::test]
+async fn in_ask_mode_a_request_can_be_denied() {
+    let (l, _) = ask_mode_answer(edgemate_lib::agent::approval::ApprovalAnswer::Deny).await;
+    assert!(l.contains("permission:deny"), "{l}");
+}
+
 #[tokio::test]
 async fn permission_requests_are_allowed() {
     let log = tmp();

@@ -104,6 +104,8 @@ fn conv_of(ev: &AgentEvent) -> &str {
         AgentEvent::TextDelta { conv_id, .. }
         | AgentEvent::Thinking { conv_id }
         | AgentEvent::AutoTurn { conv_id, .. }
+        | AgentEvent::Approval { conv_id, .. }
+        | AgentEvent::ApprovalDone { conv_id, .. }
         | AgentEvent::Plan { conv_id, .. }
         | AgentEvent::Status { conv_id, .. }
         | AgentEvent::Task { conv_id, .. }
@@ -591,7 +593,8 @@ impl Recorder {
                 None
             }
             // Reasoning is shown while it happens and not kept.
-            AgentEvent::Thinking { .. } | AgentEvent::Task { .. } | AgentEvent::AutoTurn { .. } | AgentEvent::Plan { .. } | AgentEvent::Status { .. } => None,
+            // Permission requests are live only: never written to the history (nor handed off).
+            AgentEvent::Thinking { .. } | AgentEvent::Task { .. } | AgentEvent::AutoTurn { .. } | AgentEvent::Plan { .. } | AgentEvent::Status { .. } | AgentEvent::Approval { .. } | AgentEvent::ApprovalDone { .. } => None,
             AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. } => {
                 let r = turns.remove(&conv)?;
                 drop(turns);

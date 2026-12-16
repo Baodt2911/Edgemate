@@ -1,5 +1,6 @@
 //! Agent layer: one backend per conversation, events streamed to the UI.
 pub mod acp;
+pub mod approval;
 pub mod catalog;
 pub mod claude;
 pub mod codex;
@@ -103,6 +104,11 @@ pub enum AgentEvent {
     /// a new answer with no question. Its events follow as usual, up to its TurnEnd. `agent` is
     /// the one that answers, which may no longer be the chat's choice (switched meanwhile).
     AutoTurn { conv_id: String, agent: AgentKind },
+    /// A permission request waits for the user (every mode but Full access): shown as a card in
+    /// the running answer, never recorded. `always`: the CLI can also allow it for the session.
+    Approval { conv_id: String, id: String, kind: ToolKind, title: String, always: bool },
+    /// That request was answered (or denied by Stop): its card goes.
+    ApprovalDone { conv_id: String, id: String },
     /// The agent's plan (todo list) changed. Shown, not recorded.
     Plan { conv_id: String, steps: Vec<PlanStep> },
     /// The agent compacts its context or retries a request. Shown, not recorded.

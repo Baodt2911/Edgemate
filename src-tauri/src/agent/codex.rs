@@ -183,6 +183,9 @@ impl Turn {
 }
 
 struct Conn {
+    /// The session's permission mode: in Full access approvals are answered at once, otherwise
+    /// a command or file-change approval waits for the user (`approval::BROKER`).
+    permission: crate::config::PermissionMode,
     telemetry: TelemetryTx,
     /// The model the thread runs on: from thread start/resume, a turn's `model`, or a reroute.
     current_model: Option<String>,
@@ -288,6 +291,32 @@ impl Conn {
                 let tid = p.get("turnId").and_then(Value::as_str);
                 let thread = p.get("threadId").and_then(Value::as_str);
                 let stopping = !self.ours(thread, tid) || self.turn.as_ref().is_none_or(|t| t.flag.load(SeqCst));
+                // Not Full access: a command or a file change waits for the user; the reply goes
+                // once they answer (the read loop goes on meanwhile).
+                if !stopping && self.permission != crate::config::PermissionMode::Full && matches!(m.as_str(), "item/commandExecution/requestApproval" | "item/fileChange/requestApproval") {
+                    let (kind, title) = if m.starts_with("item/fileChange") {
+                        (ToolKind::FileEdit, p.get("reason").and_then(Value::as_str).unwrap_or("").to_string())
+                    } else {
+                        let cmd = match p.get("command") {
+                            Some(Value::String(c)) => c.clone(),
+                            Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
+                            _ => String::new(),
+                        };
+                        (ToolKind::Command, cmd)
+                    };
+                    let events = self.turn.as_ref().map(|t| t.events.clone());
+                    let (aid, rx) = super::approval::BROKER.ask(&self.conv_id, events.as_ref(), kind, title, true);
+                    let (child, conv) = (self.child.clone(), self.conv_id.clone());
+                    tokio::spawn(async move {
+                        let decision = match super::approval::wait(&conv, &aid, rx, events).await {
+                            super::approval::ApprovalAnswer::Once => "accept",
+                            super::approval::ApprovalAnswer::Always => "acceptForSession",
+                            super::approval::ApprovalAnswer::Deny => "decline",
+                        };
+                        let _ = child.send(&json!({ "id": id, "result": { "decision": decision } })).await;
+                    });
+                    return;
+                }
                 let reply = match approval_reply(&m, &p, stopping) {
                     Some(r) => json!({ "id": id, "result": r }),
                     None => json!({ "id": id, "error": { "code": -32601, "message": "not supported by this client" } }),
@@ -586,7 +615,7 @@ impl CodexBackend {
         };
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
-        let conn = Conn { telemetry, current_model, child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default(), reads: Default::default(), steers: Default::default(), subagents: Default::default() };
+        let conn = Conn { permission: spec.permission, telemetry, current_model, child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default(), reads: Default::default(), steers: Default::default(), subagents: Default::default() };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {

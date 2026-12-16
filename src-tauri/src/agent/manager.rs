@@ -933,6 +933,8 @@ impl SessionManager {
     }
 
     async fn stop(&self, conv_id: &str, only: Option<u64>) -> bool {
+        // A request waiting for the user is denied by Stop (the CLI is told, the card goes).
+        super::approval::BROKER.deny_all(conv_id);
         let (start_cancel, flag, backends) = {
             let mut g = self.lock();
             let (sc, flag) = match g.turns.get_mut(conv_id) {

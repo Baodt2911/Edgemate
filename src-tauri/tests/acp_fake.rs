@@ -1291,3 +1291,33 @@ async fn the_agents_plan_is_reported() {
     assert_eq!(plan.iter().map(|s| (s.text.as_str(), s.state)).collect::<Vec<_>>(), vec![("Read", StepState::Done), ("Fix", StepState::Active), ("Test", StepState::Pending)]);
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn in_ask_mode_a_turn_permission_waits_and_deny_rejects() {
+    use edgemate_lib::agent::approval::{ApprovalAnswer, BROKER};
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let mut sp = cmd(&[("FAKE_PERM_IN_TURN", "1".into()), ("FAKE_LOG", log.path().display().to_string())]);
+    sp.permission = edgemate_lib::config::PermissionMode::Ask;
+    let (_c, crx) = tokio::sync::oneshot::channel();
+    std::mem::forget(_c);
+    let b = Arc::new(AcpBackend::spawn(sp, "c-ask".into(), std::env::temp_dir(), SpawnOpts::default(), crx).await.expect("spawn"));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let b2 = b.clone();
+    let turn = tokio::spawn(async move { b2.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await });
+    let (id, always) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(AgentEvent::Approval { id, title, always, kind, .. }) = rx.recv().await {
+                assert_eq!((kind, title.as_str()), (ToolKind::Command, "rm -rf build"));
+                break (id, always);
+            }
+        }
+    })
+    .await
+    .expect("an approval event");
+    assert!(always);
+    assert!(!std::fs::read_to_string(log.path()).unwrap_or_default().contains("turn-permission:"));
+    assert!(BROKER.answer("c-ask", &id, ApprovalAnswer::Deny));
+    tokio::time::timeout(Duration::from_secs(5), turn).await.expect("turn hung").unwrap();
+    assert!(std::fs::read_to_string(log.path()).unwrap().contains("turn-permission:no"));
+    b.shutdown().await;
+}

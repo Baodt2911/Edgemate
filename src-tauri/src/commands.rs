@@ -268,6 +268,7 @@ pub fn ui_event(ev: AgentEvent) -> Option<AgentEvent> {
         AgentEvent::Tool { conv_id, call_id, kind, title } => Some(AgentEvent::Tool { conv_id, call_id, kind, title: crate::history::bound_title(&title) }),
         AgentEvent::ToolDone { conv_id, call_id, output, exit_code, ok } => Some(AgentEvent::ToolDone { conv_id, call_id, output: crate::history::bound_output(&output).0, exit_code, ok }),
         AgentEvent::Task { conv_id, id, kind, title, background, state, detail } => Some(AgentEvent::Task { conv_id, id, kind, title: crate::history::bound_title(&title), background, state, detail: detail.map(|d| crate::history::bound_title(&d)) }),
+        AgentEvent::Approval { conv_id, id, kind, title, always } => Some(AgentEvent::Approval { conv_id, id, kind, title: crate::history::bound_title(&title), always }),
         AgentEvent::Session { .. } | AgentEvent::Accepted { .. } => None,
         // Notices reach the dock once, from the recorder (which decides what the user is told).
         AgentEvent::Notice { .. } => None,
@@ -1455,6 +1456,16 @@ pub fn install_hint(agent: AgentKind) -> crate::agent::InstallHint {
     crate::agent::install_hint(agent)
 }
 
+/// The user's answer to a permission request shown on a card. A request no longer waiting
+/// (answered, or denied by Stop) gives `not_found`, which the page ignores.
+#[tauri::command]
+pub fn answer_approval(conv: String, id: String, answer: crate::agent::approval::ApprovalAnswer) -> Result<(), String> {
+    if !valid_id(&conv) {
+        return Err("bad_request".into());
+    }
+    if crate::agent::approval::BROKER.answer(&conv, &id, answer) { Ok(()) } else { Err("not_found".into()) }
+}
+
 /// The agent's own interactive CLI, bare: no session to resume, no prompt, no permission flags
 /// (a terminal opened for a TUI-only `/` command never touches the chat's live session).
 pub fn cli_terminal_parts(agent: AgentKind) -> (String, Vec<String>) {
@@ -1589,6 +1600,14 @@ mod tests {
         // Numbers read for a signed-out account are not stored either.
         assert!(fold_codex_extras(&s, CodexExtras { account: acct(false), rate_limits: Some(limits) }, 14).is_some_and(|q| q.windows.is_empty()));
         assert!(s.raw(AgentKind::Codex).is_none());
+    }
+
+    #[test]
+    fn an_approval_title_is_bounded_like_a_tool_title() {
+        let long = "x".repeat(5000);
+        let e = ui_event(AgentEvent::Approval { conv_id: "c".into(), id: "a".into(), kind: crate::agent::ToolKind::Command, title: long, always: false }).unwrap();
+        let AgentEvent::Approval { title, .. } = e else { panic!() };
+        assert!(title.chars().count() <= 300, "{}", title.len());
     }
 
     #[test]

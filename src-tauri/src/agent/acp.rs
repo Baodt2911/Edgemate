@@ -54,6 +54,10 @@ enum Cmd {
 /// State shared between the backend handle and its connection task.
 #[derive(Default)]
 struct Shared {
+    /// Not Full access: a permission request waits for the user (`approval::BROKER`).
+    ask: AtomicBool,
+    /// The chat this session belongs to (for the approval broker).
+    conv: Mutex<String>,
     sink: Mutex<Option<EventTx>>,
     /// Set by Stop: pending/late permission requests are answered Cancelled.
     cancelling: AtomicBool,
@@ -334,6 +338,8 @@ impl AcpBackend {
         let (ready_tx, ready_rx) = oneshot::channel::<Result<(), StartError>>();
         let ready = Arc::new(Mutex::new(Some(ready_tx)));
         let shared = Arc::new(Shared::default());
+        shared.ask.store(cmd.permission != crate::config::PermissionMode::Full, SeqCst);
+        *shared.conv.lock().unwrap() = conv_id.clone();
         let cid = conv_id.clone();
         let grace = opts.cancel_grace;
 
@@ -409,6 +415,32 @@ impl AcpBackend {
                     )
                     .on_receive_request(
                         async move |req: RequestPermissionRequest, responder, _c| {
+                            // Not Full access: the user answers on a card; the reply goes once they
+                            // do (this handler returns at once, so updates keep flowing).
+                            if !s_perm.stopping() && s_perm.ask.load(SeqCst) {
+                                let f = &req.tool_call.fields;
+                                let kind = f.kind.as_ref().map(map_tool).unwrap_or(ToolKind::Other);
+                                let title = f.title.clone().unwrap_or_default();
+                                let pick = |ks: &[PermissionOptionKind]| ks.iter().find_map(|k| req.options.iter().find(|o| o.kind == *k).map(|o| o.option_id.clone()));
+                                let once = pick(&[PermissionOptionKind::AllowOnce, PermissionOptionKind::AllowAlways]);
+                                let always = pick(&[PermissionOptionKind::AllowAlways]);
+                                let reject = pick(&[PermissionOptionKind::RejectOnce, PermissionOptionKind::RejectAlways]);
+                                let events = s_perm.sink.lock().unwrap().clone();
+                                let conv = s_perm.conv.lock().unwrap().clone();
+                                let (aid, rx) = super::approval::BROKER.ask(&conv, events.as_ref(), kind, title, always.is_some());
+                                tokio::spawn(async move {
+                                    let chosen = match super::approval::wait(&conv, &aid, rx, events).await {
+                                        super::approval::ApprovalAnswer::Once => once,
+                                        super::approval::ApprovalAnswer::Always => always.or(once),
+                                        super::approval::ApprovalAnswer::Deny => reject,
+                                    };
+                                    let _ = responder.respond(RequestPermissionResponse::new(match chosen {
+                                        Some(id) => RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id)),
+                                        None => RequestPermissionOutcome::Cancelled,
+                                    }));
+                                });
+                                return Ok(());
+                            }
                             // Fully automatic while a turn is active; never approve after Stop.
                             let id = if s_perm.stopping() { None } else { permission_choice(&req.options) };
                             responder.respond(RequestPermissionResponse::new(match id {

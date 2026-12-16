@@ -226,6 +226,9 @@ struct Conn {
     ctx_wait: Option<PendingCtx>,
     child: Arc<Child>,
     conv_id: String,
+    /// The session's permission mode: in Full access a permission request is allowed at once,
+    /// otherwise it waits for the user (`approval::BROKER`).
+    permission: crate::config::PermissionMode,
     /// The CLI's session id, from its latest `system`/`init` message.
     native: Arc<Mutex<Option<String>>>,
     /// This turn's tool calls that edit files and have not answered yet: only their paths are
@@ -518,6 +521,25 @@ impl Conn {
             "control_request" => {
                 let id = v.get("request_id").cloned().unwrap_or(Value::Null);
                 let stopping = self.turn.as_ref().is_none_or(|t| t.flag.load(SeqCst));
+                // Not Full access: the request waits for the user; the reply goes once they answer
+                // (the read loop goes on meanwhile).
+                if !stopping && self.permission != crate::config::PermissionMode::Full && v.pointer("/request/subtype").and_then(Value::as_str) == Some("can_use_tool") {
+                    let input = v.pointer("/request/input").cloned().unwrap_or(json!({}));
+                    let block = json!({ "type": "tool_use", "name": v.pointer("/request/tool_name").cloned().unwrap_or(Value::Null), "input": input.clone() });
+                    let (kind, title) = tool_of(&block).unwrap_or((ToolKind::Other, String::new()));
+                    let events = self.turn.as_ref().map(|t| t.events.clone());
+                    let (aid, rx) = super::approval::BROKER.ask(&self.conv_id, events.as_ref(), kind, title, false);
+                    let (child, conv) = (self.child.clone(), self.conv_id.clone());
+                    tokio::spawn(async move {
+                        let a = super::approval::wait(&conv, &aid, rx, events).await;
+                        let r = match a {
+                            super::approval::ApprovalAnswer::Deny => json!({ "behavior": "deny", "message": "Denied by the user" }),
+                            _ => json!({ "behavior": "allow", "updatedInput": input }),
+                        };
+                        let _ = child.send(&json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": r } })).await;
+                    });
+                    return;
+                }
                 let reply = if v.pointer("/request/subtype").and_then(Value::as_str) == Some("can_use_tool") {
                     let r = if stopping {
                         json!({ "behavior": "deny", "message": "Stopped by the user" })
@@ -717,7 +739,7 @@ impl ClaudeBackend {
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
         let native = Arc::new(Mutex::new(resume));
-        let conn = Conn { auto: false, bg_done: false, tasks: Default::default(), telemetry, ctx_wait: None, child: child.clone(), conv_id: conv_id.clone(), native: native.clone(), edits: Default::default(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
+        let conn = Conn { auto: false, bg_done: false, tasks: Default::default(), telemetry, ctx_wait: None, child: child.clone(), conv_id: conv_id.clone(), permission: spec.permission, native: native.clone(), edits: Default::default(), model: first.model.clone(), effort: first.effort.clone(), next: 0, turn: None };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {
