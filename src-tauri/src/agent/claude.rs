@@ -177,6 +177,10 @@ fn is_thinking(ev: &Value) -> bool {
 }
 
 struct Turn {
+    /// The permission mode this turn runs in (a change in Settings waits for the next turn).
+    mode: crate::config::PermissionMode,
+    /// A `set_permission_mode` sent for this turn: only its success makes it the CLI's mode.
+    pending_mode: Option<(String, crate::config::PermissionMode)>,
     events: EventTx,
     done: oneshot::Sender<()>,
     flag: Arc<AtomicBool>,
@@ -335,7 +339,8 @@ impl Conn {
         let _ = tx.send(AgentEvent::AutoTurn { conv_id: self.conv_id.clone(), agent: crate::config::AgentKind::Claude });
         self.auto = true;
         self.bg_done = false;
-        self.turn = Some(Turn { events: tx, done, flag: Arc::new(AtomicBool::new(false)), deadline: None, auth_failed: false, rate_limited: false, waiting: vec![], queued: None, pending_model: None, pending_effort: None, accepted: true });
+        // A turn the CLI started itself runs in the mode the CLI has.
+        self.turn = Some(Turn { mode: self.applied, pending_mode: None, events: tx, done, flag: Arc::new(AtomicBool::new(false)), deadline: None, auth_failed: false, rate_limited: false, waiting: vec![], queued: None, pending_model: None, pending_effort: None, accepted: true });
     }
 
     async fn handle(&mut self, v: Value) {
@@ -492,7 +497,16 @@ impl Conn {
                     return;
                 }
                 let Some(t) = self.turn.as_mut() else { return };
-                if t.pending_model.as_ref().is_some_and(|(r, _)| *r == id) {
+                if t.pending_mode.as_ref().is_some_and(|(r, _)| *r == id) {
+                    let (_, mode) = t.pending_mode.take().unwrap();
+                    if failed {
+                        // The CLI kept its old mode: this turn does not run in it.
+                        let ev = self.error(ErrorCode::RequestFailed);
+                        self.finish(ev);
+                        return;
+                    }
+                    self.applied = mode;
+                } else if t.pending_model.as_ref().is_some_and(|(r, _)| *r == id) {
                     let (_, model) = t.pending_model.take().unwrap_or_default();
                     if failed {
                         // The CLI kept its old model: do not run this turn on it.
@@ -527,7 +541,7 @@ impl Conn {
                 let stopping = self.turn.as_ref().is_none_or(|t| t.flag.load(SeqCst));
                 // Not Full access: the request waits for the user; the reply goes once they answer
                 // (the read loop goes on meanwhile).
-                if !stopping && *self.mode.lock().unwrap() != crate::config::PermissionMode::Full && v.pointer("/request/subtype").and_then(Value::as_str) == Some("can_use_tool") {
+                if !stopping && self.turn.as_ref().is_some_and(|t| t.mode != crate::config::PermissionMode::Full) && v.pointer("/request/subtype").and_then(Value::as_str) == Some("can_use_tool") {
                     let input = v.pointer("/request/input").cloned().unwrap_or(json!({}));
                     let block = json!({ "type": "tool_use", "name": v.pointer("/request/tool_name").cloned().unwrap_or(Value::Null), "input": input.clone() });
                     let (kind, title) = tool_of(&block).unwrap_or((ToolKind::Other, String::new()));
@@ -577,13 +591,15 @@ impl Conn {
         let mut waiting = vec![];
         let mut sends = vec![];
         let (mut pending_model, mut pending_effort) = (None, None);
-        // The mode changed in Settings since the CLI was last told: tell it before this turn.
+        // The mode changed in Settings since the CLI was last told: tell it before this turn, and
+        // send the question only once it said yes (otherwise it would run in the old mode).
         let live = *self.mode.lock().unwrap();
+        let mut pending_mode = None;
         if live != self.applied {
             let id = self.next_id("mode");
             sends.push(control(&id, json!({ "subtype": "set_permission_mode", "mode": super::launch::claude_mode_name(live) })));
-            waiting.push(id);
-            self.applied = live;
+            waiting.push(id.clone());
+            pending_mode = Some((id, live));
         }
         if p.model.is_some() && p.model != self.model {
             let id = self.next_id("model");
@@ -602,7 +618,7 @@ impl Conn {
         self.ctx_wait = None;
         self.edits.clear();
         self.bg_done = false;
-        self.turn = Some(Turn { events, done, flag, deadline: None, auth_failed: false, rate_limited: false, waiting, queued: Some(msg), pending_model, pending_effort, accepted: false });
+        self.turn = Some(Turn { mode: live, pending_mode, events, done, flag, deadline: None, auth_failed: false, rate_limited: false, waiting, queued: Some(msg), pending_model, pending_effort, accepted: false });
         for s in sends {
             if self.child.send(&s).await.is_err() {
                 return false;

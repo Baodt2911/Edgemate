@@ -36,6 +36,7 @@ const fake = {
   loads: 0,
   oldRunning: false,
   pending: [] as unknown[],
+  pendingReply: null as Promise<unknown[]> | null,
   /** When set, each load waits here until the test answers it. */
   loadGate: null as null | ReturnType<typeof deferred<unknown>>[],
   convFolder: "/w",
@@ -89,7 +90,7 @@ vi.mock("$lib/api", async () => {
     logout: () => Promise.resolve(),
     setPermission: () => Promise.resolve(config),
     answerApproval: () => Promise.resolve(),
-    pendingApprovals: () => Promise.resolve(fake.pending),
+    pendingApprovals: () => fake.pendingReply ?? Promise.resolve(fake.pending),
     openCliTerminal: () => Promise.resolve(),
     hotkeyError: () => Promise.resolve(null),
     dockVisible: () => Promise.resolve(true),
@@ -176,6 +177,7 @@ beforeEach(() => {
   fake.loads = 0;
   fake.oldRunning = false;
   fake.pending = [];
+  fake.pendingReply = null;
   fake.loadGate = null;
   fake.convFolder = "/w";
   fake.userImages = [];
@@ -377,6 +379,22 @@ const openRow = async (i = 0) => { await openHistory(); (rows()[i].querySelector
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("review fixes", () => {
+  it("a late list of waiting requests never brings back one already answered", async () => {
+    fake.oldRunning = true;
+    fake.list = [{ ...OLD, running: true }];
+    let reply!: (l: unknown[]) => void;
+    fake.pendingReply = new Promise((r) => (reply = r));
+    await launch();
+    await openRow();
+    handlers.agent({ type: "approval", conv_id: "c-old", id: "p1", kind: "command", title: "ls", always: false, once: true });
+    handlers.agent({ type: "approval_done", conv_id: "c-old", id: "p1" });
+    await settle();
+    reply([{ id: "p1", kind: "command", title: "ls", always: false, once: true }]); // read before the answer
+    await wait(20);
+    await settle();
+    expect(document.querySelector(".ap-card")).toBeNull();
+    fake.oldRunning = false;
+  });
   it("a reopened running chat shows the permission request still waiting, and its live answers", async () => {
     fake.oldRunning = true;
     fake.list = [{ ...OLD, running: true }];

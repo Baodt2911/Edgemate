@@ -96,7 +96,7 @@
   /** An agent's permission mode: Rust keeps it (and refuses one the CLI lacks). */
   function setMode(a: AgentKind, m: PermissionMode) {
     if (cfg.permissions?.[a] === m) return;
-    api.setPermission(a, m).then(onconfig, () => ontoast(t("err_history", lang)));
+    api.setPermission(a, m).then(onconfig, () => ontoast(t("permSaveFailed", lang)));
   }
   async function signOut(a: AgentKind) {
     confirming = null;

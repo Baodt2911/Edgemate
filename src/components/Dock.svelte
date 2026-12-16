@@ -376,7 +376,7 @@
     if ((e.type === "approval" || e.type === "approval_done") && e.conv_id === chat.convId) {
       if (e.type === "approval_done" && document.activeElement?.closest(".ap-card")) editor()?.focus({ preventScroll: true });
       chat = applyEvent(chat, e);
-      if (e.type === "approval_done") { const b = new Set(approvalBusy); b.delete(e.id); approvalBusy = b; }
+      if (e.type === "approval_done") { const b = new Set(approvalBusy); b.delete(e.id); approvalBusy = b; approvalsDone.add(e.id); }
       // The agent waits on this card: it is brought into view, wherever the reader was.
       if (e.type === "approval") scrollToEnd();
       return;
@@ -698,7 +698,12 @@
   }
   /** The chat's permission requests still waiting in Rust (a reopened, followed or reloaded chat). */
   function loadApprovals(id: string) {
-    api.pendingApprovals(id).then((list) => { if (chat.convId === id && list.length) { chat = { ...chat, approvals: list }; scrollToEnd(); } }).catch(() => {});
+    api.pendingApprovals(id).then((all) => {
+      // Merged with what came live meanwhile; one already answered never comes back.
+      const known = new Set((chat.approvals ?? []).map((a) => a.id));
+      const list = all.filter((a) => !approvalsDone.has(a.id) && !known.has(a.id));
+      if (chat.convId === id && list.length) { chat = { ...chat, approvals: [...(chat.approvals ?? []), ...list] }; scrollToEnd(); }
+    }).catch(() => {});
   }
   /** Read the first `limit` rows again (in pages Rust accepts); entries that arrived meanwhile win. */
   async function refreshList(limit = 50) {
@@ -1168,7 +1173,11 @@
   }
   /** Permission requests answered and on their way to the CLI (their cards wait to go). */
   let approvalBusy = $state<Set<string>>(new Set());
+  /** Requests answered here: a waiting list read before the answer never brings them back. */
+  const approvalsDone = new Set<string>();
   function answerApproval(id: string, a: "once" | "always" | "deny") {
+    // The pressed button is disabled next: the focus goes to the editor first (WebKitGTK).
+    if (document.activeElement?.closest(".ap-card")) editor()?.focus({ preventScroll: true });
     approvalBusy = new Set([...approvalBusy, id]);
     // A request no longer waiting (Stop came first) is not an error: its card goes with the event.
     api.answerApproval(chat.convId, id, a).catch((e) => {

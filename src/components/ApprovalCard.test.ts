@@ -20,6 +20,13 @@ describe("approval card", () => {
     expect(t).toContain("Edited");
     expect(t).toContain("a.rs");
   });
+  it("shows the whole request on press (a long command, every path)", () => {
+    render({ title: "npm run build && npm run test -- --watch=false --reporter=dot" });
+    expect(document.querySelector(".ap-card .ap-full")).toBeNull();
+    (document.querySelector(".ap-card .ap-what") as HTMLButtonElement).click();
+    flushSync();
+    expect(document.querySelector(".ap-card .ap-full")!.textContent).toBe("npm run build && npm run test -- --watch=false --reporter=dot");
+  });
   it("offers Always allow only when the CLI can", () => {
     render({});
     expect(btn("ap-always")).toBeNull();

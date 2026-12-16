@@ -634,6 +634,10 @@ async fn on_idle(app: &AppHandle, recorder: &Recorder, dropped: &mut HashSet<Str
     } else if let Some(s) = recorder.on_event(&ev, now_ms()) {
         let _ = app.emit("conversation-updated", s);
     }
+    // A turn the agent started by itself ended (or its CLI died): what still waits is answered.
+    if matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. }) && !conv.is_empty() {
+        crate::agent::approval::BROKER.deny_all(&conv);
+    }
     let ends = matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. });
     let changes_running = ends || matches!(ev, AgentEvent::AutoTurn { .. });
     if let Some(e) = ui_event(ev) {

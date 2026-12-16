@@ -333,6 +333,15 @@ describe("Settings permission modes", () => {
     expect(modes("agy")).toEqual(["ask", "full"]);
     expect(q('.pcard[data-agent="claude"] .perm button[data-value="accept_edits"]').getAttribute("aria-checked")).toBe("true");
   });
+  it("a mode Rust refuses says so", async () => {
+    api.setPermission.mockRejectedValue("invalid");
+    render();
+    tab("Provider");
+    await flush();
+    q<HTMLButtonElement>('.pcard[data-agent="codex"] .perm button[data-value="ask"]').click();
+    await flush();
+    expect((props.ontoast as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0]).toBe("Không lưu được quyền");
+  });
   it("picking a mode saves only that agent's mode", async () => {
     api.setPermission.mockImplementation(async (a: string, m: string) => ({ ...(props.cfg as AppConfig), permissions: { ...(props.cfg as AppConfig).permissions, [a]: m } }));
     render();

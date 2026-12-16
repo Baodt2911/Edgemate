@@ -108,6 +108,8 @@ async function turn() {
     { type: "tool_result", tool_use_id: "t2", content: [{ type: "text", text: "edited" }] },
   ] } });
   if (env.FAKE_ASK_PERMISSION === "1") {
+    if (env.FAKE_CRASH_ON_PERMISSION === "1") setTimeout(() => process.exit(3), 300);
+    if (env.FAKE_PERM_DELAY) await new Promise((r) => setTimeout(r, Number(env.FAKE_PERM_DELAY)));
     const r = await new Promise((res) => {
       pending.set("perm-1", res);
       out({ type: "control_request", request_id: "perm-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "rm -rf build" },
@@ -159,6 +161,7 @@ rl.on("line", (line) => {
         return;
       case "set_permission_mode":
         log("set_permission_mode:" + q.mode);
+        if (env.FAKE_REJECT_MODE === "1") return out({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: "bypass_not_launched" } });
         return ok(m.request_id, { mode: q.mode });
       case "set_model":
         log("set_model:" + q.model);

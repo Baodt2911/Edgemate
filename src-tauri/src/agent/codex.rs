@@ -144,10 +144,11 @@ fn approval_card(method: &str, p: &Value) -> (ToolKind, String, bool) {
             let t = [s("grantRoot"), s("reason")].into_iter().find(|t| !t.is_empty()).unwrap_or_default();
             (ToolKind::FileEdit, t, true)
         }
-        // Network or file-system access beyond the sandbox, for this turn.
+        // Network or file-system access beyond the sandbox, for this turn: the card shows exactly
+        // what is asked (the paths included), the grant being for this turn only.
         _ => {
-            let what: Vec<&str> = ["network", "fileSystem"].into_iter().filter(|k| p.pointer(&format!("/permissions/{k}")).is_some_and(|v| !v.is_null())).collect();
-            (ToolKind::Other, format!("{}: {}", "permissions", what.join(", ")), false)
+            let asked: serde_json::Map<String, Value> = ["network", "fileSystem"].into_iter().filter_map(|k| p.pointer(&format!("/permissions/{k}")).filter(|v| !v.is_null()).map(|v| (k.to_string(), v.clone()))).collect();
+            (ToolKind::Other, format!("permissions (this turn): {}", Value::Object(asked)), false)
         }
     }
 }
@@ -200,6 +201,8 @@ fn turn_params(thread_id: &str, p: &Prompt) -> Value {
 }
 
 struct Turn {
+    /// The permission mode this turn runs in (sent with its `turn/start`).
+    mode: crate::config::PermissionMode,
     /// The model this turn asked for, current once the server accepts the turn.
     model: Option<String>,
     events: EventTx,
@@ -329,7 +332,7 @@ impl Conn {
                 let stopping = !self.ours(thread, tid) || self.turn.as_ref().is_none_or(|t| t.flag.load(SeqCst));
                 // Not Full access: every approval waits for the user; the reply goes once they
                 // answer (the read loop goes on meanwhile).
-                if !stopping && *self.mode.lock().unwrap() != crate::config::PermissionMode::Full && approval_reply(&m, &p, true).is_some() {
+                if !stopping && self.turn.as_ref().is_some_and(|t| t.mode != crate::config::PermissionMode::Full) && approval_reply(&m, &p, true).is_some() {
                     let (kind, title, always) = approval_card(&m, &p);
                     let events = self.turn.as_ref().map(|t| t.events.clone());
                     let (aid, rx) = super::approval::BROKER.ask(&self.conv_id, events.as_ref(), kind, title, always, true);
@@ -505,7 +508,8 @@ impl Conn {
                             self.next += 1;
                             // The mode as set now goes with every turn (Settings may have changed it).
                             let mut params = turn_params(&self.thread_id, &p);
-                            if let (Some(o), Value::Object(m)) = (params.as_object_mut(), super::launch::codex_turn_params(*self.mode.lock().unwrap())) {
+                            let mode = *self.mode.lock().unwrap();
+                            if let (Some(o), Value::Object(m)) = (params.as_object_mut(), super::launch::codex_turn_params(mode)) {
                                 o.extend(m);
                             }
                             let msg = json!({ "id": req, "method": "turn/start", "params": params });
@@ -516,7 +520,7 @@ impl Conn {
                                 return;
                             }
                             self.subagents.clear();
-                            self.turn = Some(Turn { model, events, done, flag, req, id: None, want_interrupt: false, deadline: None });
+                            self.turn = Some(Turn { mode, model, events, done, flag, req, id: None, want_interrupt: false, deadline: None });
                         }
                     }
                     Some(Cmd::Cancel(f)) => {

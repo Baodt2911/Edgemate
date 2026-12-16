@@ -398,6 +398,14 @@ describe("dock / permission requests", () => {
     await settle();
     expect(top).toBe(3000);
   });
+  it("answering from a focused button hands the focus to the editor before the button is disabled", async () => {
+    await asking();
+    const b = document.querySelector(".ap-card .ap-once") as HTMLButtonElement;
+    b.focus();
+    b.click();
+    await settle();
+    expect(document.activeElement).toBe(ta());
+  });
   it("a refused answer gives the buttons back", async () => {
     const conv = await asking();
     fake.answerApproval.mockImplementationOnce(() => Promise.reject("bad_request"));

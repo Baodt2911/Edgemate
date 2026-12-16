@@ -94,6 +94,7 @@ const MESSAGES = {
   permAcceptEdits: { vi: "Tự sửa file", en: "Accept edits" },
   permApproveForMe: { vi: "Tự duyệt giúp tôi", en: "Approve for me" },
   permFull: { vi: "Toàn quyền", en: "Full access" },
+  permSaveFailed: { vi: "Không lưu được quyền", en: "Couldn't save the permission" },
   permNextSession: { vi: "Áp dụng từ tin nhắn tiếp theo", en: "Applies from the next message" },
   cmd_terminal: { vi: "Mở trong terminal của {agent}", en: "Opens in {agent}'s terminal" },
   mkDock: { vi: "Edgemate", en: "Edgemate" },

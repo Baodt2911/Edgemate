@@ -893,7 +893,12 @@ impl SessionManager {
                 let _ = out.send(ev);
             }
         });
+        // The mode as set now (a change made while this session was starting reaches it too).
+        backend.set_permission((self.command_for)(agent).permission);
         backend.prompt(prompt, inner_tx, turn_flag).await;
+        // The turn is over (ended, failed or the CLI died): a request still waiting is answered
+        // now, so its waiting task lets go of the turn's events and the forwarder can finish.
+        super::approval::BROKER.deny_all(conv_id);
         let _ = fwd.await;
         let after = backend.native_id();
         if after != before {
@@ -945,8 +950,6 @@ impl SessionManager {
     }
 
     async fn stop(&self, conv_id: &str, only: Option<u64>) -> bool {
-        // A request waiting for the user is denied by Stop (the CLI is told, the card goes).
-        super::approval::BROKER.deny_all(conv_id);
         let (start_cancel, flag, backends) = {
             let mut g = self.lock();
             let (sc, flag) = match g.turns.get_mut(conv_id) {
@@ -959,6 +962,9 @@ impl SessionManager {
             let bs: Vec<Backend> = g.sessions.iter().filter(|(k, _)| k.0 == conv_id).map(|(_, e)| e.backend.clone()).collect();
             (sc, flag, bs)
         };
+        // Only a Stop of the turn running now answers its waiting requests (a stale Stop of an
+        // earlier turn returned above and touches nothing).
+        super::approval::BROKER.deny_all(conv_id);
         if let Some(c) = start_cancel {
             let _ = c.send(());
         }

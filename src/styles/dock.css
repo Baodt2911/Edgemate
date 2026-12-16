@@ -448,7 +448,8 @@ button{font:inherit;color:inherit}
 /* A permission request in the running answer: a quiet card with what is asked and three answers. */
 .ap-card{margin:6px 0 12px;padding:9px 11px;border:1px solid color-mix(in srgb,var(--acc) 45%,transparent);border-radius:12px;background:color-mix(in srgb,var(--acc) 9%,transparent);font-size:12.5px;max-width:100%;box-sizing:border-box}
 .ap-card .ap-head{color:var(--mut);font-size:12px;margin-bottom:4px}
-.ap-card .ap-what{display:flex;align-items:baseline;gap:6px;min-width:0;overflow:hidden;white-space:nowrap}
+.ap-card .ap-what{display:flex;align-items:baseline;gap:6px;width:100%;min-width:0;overflow:hidden;white-space:nowrap;background:none;border:0;padding:2px 0;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.ap-card .ap-full{margin:4px 0 2px;padding:6px 8px;border-radius:8px;background:rgba(6,8,11,.45);font:11.5px/1.5 "JetBrains Mono",ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow:auto}
 .ap-card .ap-ico{flex:none;display:inline-flex;color:var(--mut);align-self:center}.ap-card .ap-ico svg{width:13px;height:13px}
 .ap-card .ap-verb{flex:none;color:var(--mut)}
 .ap-card .ap-name{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:500}

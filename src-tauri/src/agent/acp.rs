@@ -57,6 +57,8 @@ struct Shared {
     /// The session's permission mode as set now: not Full access, a permission request waits for
     /// the user (`approval::BROKER`); in Full access Edgemate answers it (agy always asks).
     mode: Mutex<crate::config::PermissionMode>,
+    /// The mode the running turn started in (a change in Settings waits for the next turn).
+    turn_mode: Mutex<crate::config::PermissionMode>,
     /// The chat this session belongs to (for the approval broker).
     conv: Mutex<String>,
     sink: Mutex<Option<EventTx>>,
@@ -340,6 +342,7 @@ impl AcpBackend {
         let ready = Arc::new(Mutex::new(Some(ready_tx)));
         let shared = Arc::new(Shared::default());
         *shared.mode.lock().unwrap() = cmd.permission;
+        *shared.turn_mode.lock().unwrap() = cmd.permission;
         *shared.conv.lock().unwrap() = conv_id.clone();
         let cid = conv_id.clone();
         let grace = opts.cancel_grace;
@@ -418,7 +421,7 @@ impl AcpBackend {
                         async move |req: RequestPermissionRequest, responder, _c| {
                             // Not Full access: the user answers on a card; the reply goes once they
                             // do (this handler returns at once, so updates keep flowing).
-                            if !s_perm.stopping() && *s_perm.mode.lock().unwrap() != crate::config::PermissionMode::Full {
+                            if !s_perm.stopping() && *s_perm.turn_mode.lock().unwrap() != crate::config::PermissionMode::Full {
                                 let f = &req.tool_call.fields;
                                 let kind = f.kind.as_ref().map(map_tool).unwrap_or(ToolKind::Other);
                                 let title = f.title.clone().unwrap_or_default();
@@ -554,7 +557,9 @@ impl AcpBackend {
                                 // remembered only once the agent accepted them. Stop wins over a slow reply.
                                 let (mut setup_failed, mut abandoned) = (false, false);
                                 // agy's own mode follows the session's (Settings may have changed it).
-                                let want_mode = Some(super::launch::agy_mode_id(*shared.mode.lock().unwrap()).to_string());
+                                let live = *shared.mode.lock().unwrap();
+                                *shared.turn_mode.lock().unwrap() = live;
+                                let want_mode = Some(super::launch::agy_mode_id(live).to_string());
                                 for (config, want, cur) in [("model", &prompt.model, &mut cur_model), ("thought_level", &prompt.effort, &mut cur_effort), ("mode", &want_mode, &mut cur_mode)] {
                                     if want.is_none() || want == cur || turn_cancelled.load(SeqCst) {
                                         continue;

@@ -13,16 +13,19 @@
     onanswer: (a: "once" | "always" | "deny") => void;
   } = $props();
   const r = $derived(toolRow({ kind, title }, folder));
+  /** The whole request (a long command, every path), shown on press. */
+  let open = $state(false);
   const icon = $derived(r.verb === "ran" ? "term" : r.verb === "edited" ? "edit" : r.verb === "read" ? "file" : r.verb === "searched" ? "search" : "tool");
 </script>
 
 <div class="ap-card" role="group" aria-label={t("apAsk", lang, { agent: agentName })}>
   <div class="ap-head">{t("apAsk", lang, { agent: agentName })}</div>
-  <div class="ap-what" title={r.full}>
+  <button type="button" class="ap-what" aria-expanded={open} title={r.full} onclick={() => (open = !open)}>
     <span class="ap-ico"><Icon name={icon} /></span>
     {#if rowVerb(r, lang)}<span class="ap-verb">{rowVerb(r, lang)}</span>{/if}
     <span class="ap-name" class:mono={r.verb === "ran"}>{r.name || title}</span>{#if r.dir}<span class="ap-dir">{r.dir}</span>{/if}
-  </div>
+  </button>
+  {#if open}<div class="ap-full">{title}</div>{/if}
   <div class="ap-acts">
     {#if once}<button type="button" class="qa ap-once" disabled={busy} onclick={() => onanswer("once")}>{t("apOnce", lang)}</button>{/if}
     {#if always}<button type="button" class="qa ap-always" disabled={busy} onclick={() => onanswer("always")}>{t("apAlways", lang)}</button>{/if}

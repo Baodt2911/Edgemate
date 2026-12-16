@@ -316,6 +316,103 @@ async fn a_mode_change_applies_to_the_next_turn_of_a_live_session() {
 }
 
 #[tokio::test]
+async fn a_refused_mode_change_never_runs_the_turn_in_the_old_mode() {
+    use edgemate_lib::agent::manager::AgentBackend;
+    let log = tmp();
+    let mut sp = spec(&[("FAKE_REJECT_MODE", "1".into()), ("FAKE_LOG", log.path().display().to_string())]);
+    sp.permission = edgemate_lib::config::PermissionMode::Full;
+    let (_c, crx) = oneshot::channel();
+    std::mem::forget(_c);
+    let b = ClaudeBackend::spawn(sp, "c-rej".into(), std::env::temp_dir(), SpawnOpts::default(), crx, &Prompt::text("hi")).await.expect("spawn");
+    b.set_permission(edgemate_lib::config::PermissionMode::Ask);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::time::timeout(Duration::from_secs(5), b.prompt(Prompt::text("hi"), tx, no_stop())).await.expect("turn hung");
+    let evs = drain(&mut rx);
+    assert!(matches!(evs.last(), Some(AgentEvent::Error { .. })), "{evs:?}");
+    assert!(!logged(log.path()).lines().any(|l| l == "prompt"), "the question never went in Full access: {}", logged(log.path()));
+    // And the next turn tries again (the CLI still is in its old mode).
+    let (tx, _rx) = mpsc::unbounded_channel();
+    tokio::time::timeout(Duration::from_secs(5), b.prompt(Prompt::text("again"), tx, no_stop())).await.expect("turn hung");
+    assert_eq!(logged(log.path()).matches("set_permission_mode:manual").count(), 2);
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_mode_change_during_a_turn_waits_for_the_next_turn() {
+    use edgemate_lib::agent::manager::AgentBackend;
+    let log = tmp();
+    let mut sp = spec(&[("FAKE_ASK_PERMISSION", "1".into()), ("FAKE_PERM_DELAY", "300".into()), ("FAKE_LOG", log.path().display().to_string())]);
+    sp.permission = edgemate_lib::config::PermissionMode::Ask;
+    let (_c, crx) = oneshot::channel();
+    std::mem::forget(_c);
+    let b = Arc::new(ClaudeBackend::spawn(sp, "c-mid".into(), std::env::temp_dir(), SpawnOpts::default(), crx, &Prompt::text("hi")).await.expect("spawn"));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let b2 = b.clone();
+    let turn = tokio::spawn(async move { b2.prompt(Prompt::text("hi"), tx, no_stop()).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    b.set_permission(edgemate_lib::config::PermissionMode::Full); // while the turn runs
+    let id = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(AgentEvent::Approval { id, .. }) = rx.recv().await {
+                break id;
+            }
+        }
+    })
+    .await
+    .expect("the running turn still asks");
+    assert!(edgemate_lib::agent::approval::BROKER.answer("c-mid", &id, edgemate_lib::agent::approval::ApprovalAnswer::Deny));
+    tokio::time::timeout(Duration::from_secs(5), turn).await.expect("turn hung").unwrap();
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_cli_crashing_while_a_request_waits_ends_the_turn() {
+    use edgemate_lib::agent::manager::SessionManager;
+    let log = tmp();
+    let l = log.path().display().to_string();
+    let m = SessionManager::new(move |_| {
+        let mut s = spec(&[("FAKE_ASK_PERMISSION", "1".into()), ("FAKE_CRASH_ON_PERMISSION", "1".into()), ("FAKE_LOG", l.clone())]);
+        s.permission = edgemate_lib::config::PermissionMode::Ask;
+        s
+    });
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::time::timeout(Duration::from_secs(10), m.send("c9", AgentKind::Claude, std::env::temp_dir(), "hi".into(), tx)).await.expect("the turn never ended (deadlock)");
+    let evs = drain(&mut rx);
+    assert!(evs.iter().any(|e| matches!(e, AgentEvent::Approval { .. })), "a request was waiting when the CLI died: {evs:?}");
+    assert!(evs.iter().any(|e| matches!(e, AgentEvent::Error { .. } | AgentEvent::TurnEnd { .. })), "{evs:?}");
+    assert!(edgemate_lib::agent::approval::BROKER.pending("c9").is_empty());
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn a_stale_stop_leaves_the_running_turns_requests_alone() {
+    use edgemate_lib::agent::approval::{ApprovalAnswer, BROKER};
+    use edgemate_lib::agent::manager::SessionManager;
+    let m = Arc::new(SessionManager::new(move |_| {
+        let mut s = spec(&[("FAKE_ASK_PERMISSION", "1".into())]);
+        s.permission = edgemate_lib::config::PermissionMode::Ask;
+        s
+    }));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let m2 = m.clone();
+    let turn = tokio::spawn(async move { m2.send("c8", AgentKind::Claude, std::env::temp_dir(), "hi".into(), tx).await });
+    let id = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(AgentEvent::Approval { id, .. }) = rx.recv().await {
+                break id;
+            }
+        }
+    })
+    .await
+    .expect("an approval event");
+    assert!(!m.cancel_turn("c8", 987_654).await, "not the running turn");
+    assert_eq!(BROKER.pending("c8").len(), 1, "a stale Stop must not answer it");
+    assert!(BROKER.answer("c8", &id, ApprovalAnswer::Deny));
+    tokio::time::timeout(Duration::from_secs(5), turn).await.expect("turn hung").unwrap();
+    m.shutdown_all().await;
+}
+
+#[tokio::test]
 async fn in_ask_mode_a_request_can_be_denied() {
     let (l, _) = ask_mode_answer(edgemate_lib::agent::approval::ApprovalAnswer::Deny).await;
     assert!(l.contains("permission:deny"), "{l}");
