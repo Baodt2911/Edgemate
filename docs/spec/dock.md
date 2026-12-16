@@ -14,3 +14,4 @@
 | DOCK-10 | The glass background MUST follow what is behind the dock and refresh when the width changes; without glass it MUST fall back to a solid background. | Pass | `src/lib/glass.test.ts` |
 | DOCK-11 | Windows: the dock MUST be an AppBar reserving the right edge, and `show()` MUST set size before showing. | Not run | `docs/testing/hardware-checklist.md` |
 | DOCK-12 | macOS: the dock MUST be a floating panel against the right edge that does not cover the Dock or menu bar. | Not run | `docs/testing/hardware-checklist.md` |
+| DOCK-13 | A release build MUST NOT show the webview's page menu (Back, Reload, Save as, Print) or act on its page shortcuts (F5, Ctrl/Cmd+R, P, S, F, U, G, Alt+Left/Right, mouse Back/Forward); the menu stays on fields and selected text, and a dev build keeps both. | Pass | `src/lib/browserChrome.test.ts` |
