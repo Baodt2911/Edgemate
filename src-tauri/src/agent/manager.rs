@@ -1135,7 +1135,7 @@ mod tests {
     use super::*;
 
     fn missing(kind: AgentKind) -> LaunchSpec {
-        LaunchSpec { kind, program: "agy-does-not-exist".into(), args: vec![], envs: vec![] }
+        LaunchSpec { permission: Default::default(), kind, program: "agy-does-not-exist".into(), args: vec![], envs: vec![] }
     }
 
     #[tokio::test]

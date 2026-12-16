@@ -1625,7 +1625,7 @@ mod tests {
     async fn a_model_change_needs_the_saved_chat_and_its_agent() {
         use crate::agent::manager::SessionManager;
         use crate::config::AgentKind;
-        let mgr = SessionManager::new(|_| crate::agent::launch::LaunchSpec { kind: AgentKind::Agy, program: "false".into(), args: vec![], envs: vec![] });
+        let mgr = SessionManager::new(|_| crate::agent::launch::LaunchSpec { permission: Default::default(), kind: AgentKind::Agy, program: "false".into(), args: vec![], envs: vec![] });
         let h = codex_chat();
         let codex = |m: &str| crate::history::ConvChoice { agent: AgentKind::Codex, model: Some(m.into()), effort: None };
         assert_eq!(choice_now(&mgr, &h, "missing", &codex("m")), Err("not_found".to_string()));
@@ -1638,7 +1638,7 @@ mod tests {
     async fn a_switch_changes_the_choice_or_is_refused() {
         use crate::agent::manager::SessionManager;
         use crate::config::AgentKind;
-        let mgr = SessionManager::new(|_| crate::agent::launch::LaunchSpec { kind: AgentKind::Agy, program: "false".into(), args: vec![], envs: vec![] });
+        let mgr = SessionManager::new(|_| crate::agent::launch::LaunchSpec { permission: Default::default(), kind: AgentKind::Agy, program: "false".into(), args: vec![], envs: vec![] });
         let h = codex_chat();
         let claude = crate::history::ConvChoice { agent: AgentKind::Claude, model: Some("m".into()), effort: None };
         assert_eq!(switch_now(&mgr, &h, "missing", &claude), Err("not_found".to_string()));
@@ -1779,7 +1779,7 @@ mod tests {
         use crate::agent::manager::SessionManager;
         let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-acp-agent.mjs").display().to_string();
         let mgr = std::sync::Arc::new(
-            SessionManager::new(move |_| crate::agent::launch::LaunchSpec { kind: crate::config::AgentKind::Agy, program: "node".into(), args: vec![fake.clone()], envs: vec![("FAKE_HANG_PROMPT".into(), "1".into())] })
+            SessionManager::new(move |_| crate::agent::launch::LaunchSpec { permission: Default::default(), kind: crate::config::AgentKind::Agy, program: "node".into(), args: vec![fake.clone()], envs: vec![("FAKE_HANG_PROMPT".into(), "1".into())] })
                 .with_cancel_grace(std::time::Duration::from_millis(300)),
         );
         let h = crate::history::History::open_in_memory().unwrap();
@@ -2070,12 +2070,12 @@ mod tests {
 
     fn fake_codex(envs: &[(&str, String)]) -> crate::agent::launch::LaunchSpec {
         let f = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-codex.mjs");
-        crate::agent::launch::LaunchSpec { kind: AgentKind::Codex, program: "node".into(), args: vec![f.display().to_string()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
+        crate::agent::launch::LaunchSpec { permission: Default::default(), kind: AgentKind::Codex, program: "node".into(), args: vec![f.display().to_string()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
     }
 
     #[tokio::test]
     async fn refresh_quota_is_limited_to_once_per_60_seconds() {
-        let (s, mgr) = (store(), SessionManager::new(|k| crate::agent::launch::LaunchSpec { kind: k, program: "none-here".into(), args: vec![], envs: vec![] }));
+        let (s, mgr) = (store(), SessionManager::new(|k| crate::agent::launch::LaunchSpec { permission: Default::default(), kind: k, program: "none-here".into(), args: vec![], envs: vec![] }));
         let asked = std::cell::Cell::new(0);
         for t in [1000, 1010, 1059] {
             refresh_quota_with(&s, &mgr, AgentKind::Codex, false, t, || asked.set(asked.get() + 1)).await;
@@ -2087,7 +2087,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_quota_force_bypasses_the_limit() {
-        let (s, mgr) = (store(), SessionManager::new(|k| crate::agent::launch::LaunchSpec { kind: k, program: "none-here".into(), args: vec![], envs: vec![] }));
+        let (s, mgr) = (store(), SessionManager::new(|k| crate::agent::launch::LaunchSpec { permission: Default::default(), kind: k, program: "none-here".into(), args: vec![], envs: vec![] }));
         let asked = std::cell::Cell::new(0);
         for _ in 0..3 {
             refresh_quota_with(&s, &mgr, AgentKind::Codex, true, 1000, || asked.set(asked.get() + 1)).await;
@@ -2097,7 +2097,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_quota_for_claude_and_agy_never_spawns() {
-        let (s, mgr) = (store(), SessionManager::new(|k| crate::agent::launch::LaunchSpec { kind: k, program: "none-here".into(), args: vec![], envs: vec![] }));
+        let (s, mgr) = (store(), SessionManager::new(|k| crate::agent::launch::LaunchSpec { permission: Default::default(), kind: k, program: "none-here".into(), args: vec![], envs: vec![] }));
         let asked = std::cell::Cell::new(0);
         s.put(crate::quota::apply_claude(None, &json!({"status":"allowed","rateLimitType":"five_hour","utilization":0.3,"resetsAt":4102444800i64}), 10));
         for a in [AgentKind::Claude, AgentKind::Agy] {

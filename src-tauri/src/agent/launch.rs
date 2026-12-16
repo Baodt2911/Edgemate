@@ -1,6 +1,6 @@
 //! How an agent CLI is launched (shared by every backend).
 use super::acp::StartError;
-use crate::config::AgentKind;
+use crate::config::{AgentKind, PermissionMode};
 use crate::platform::Os;
 use std::path::{Path, PathBuf};
 
@@ -11,10 +11,56 @@ pub struct LaunchSpec {
     pub program: String,
     pub args: Vec<String>,
     pub envs: Vec<(String, String)>,
+    /// The session's permission mode: in its flags (Claude, agy), its `thread/start` (Codex), and
+    /// whether a permission request is answered by itself or waits for the user.
+    pub permission: PermissionMode,
 }
 
-/// The official CLI and protocol flags for each agent (permissions fully automatic).
+/// The official CLI and protocol flags for each agent, with Full access (what Edgemate always ran).
 pub fn default_spec(kind: AgentKind) -> LaunchSpec {
+    spec_for(kind, PermissionMode::Full)
+}
+
+/// The CLI and flags for `kind` in permission mode `mode`. Checked against Claude 2.1.348
+/// (`--permission-mode manual|acceptEdits|auto|bypassPermissions`; `--permission-prompts host`
+/// sends what would prompt to this host as `can_use_tool` control requests), agy 1.5.31 (without
+/// `--dangerously-skip-permissions` it asks with ACP `session/request_permission`) and Codex
+/// 0.178.0 (its mode goes in `thread/start`: `codex_permission_params`).
+pub fn spec_for(kind: AgentKind, mode: PermissionMode) -> LaunchSpec {
+    let claude_mode = match mode {
+        PermissionMode::Ask => "manual",
+        PermissionMode::AcceptEdits => "acceptEdits",
+        PermissionMode::ApproveForMe => "auto",
+        PermissionMode::Full => "bypassPermissions",
+    };
+    let mut spec = full_spec(kind);
+    spec.permission = mode;
+    match kind {
+        AgentKind::Claude => {
+            let at = spec.args.iter().position(|a| a == "bypassPermissions").expect("claude's mode flag");
+            spec.args[at] = claude_mode.into();
+            if mode != PermissionMode::Full {
+                spec.args.extend(["--permission-prompts".to_string(), "host".to_string()]);
+            }
+        }
+        AgentKind::Agy if mode != PermissionMode::Full => spec.args.retain(|a| a != "--dangerously-skip-permissions"),
+        _ => {}
+    }
+    spec
+}
+
+/// Codex app-server `thread/start` fields for a mode (`app-server-protocol` v2 at rust-v0.178.0:
+/// `SandboxMode`, `AskForApproval`, `ApprovalsReviewer`).
+pub fn codex_permission_params(mode: PermissionMode) -> serde_json::Value {
+    match mode {
+        PermissionMode::Full => serde_json::json!({ "sandbox": "danger-full-access", "approvalPolicy": "never" }),
+        PermissionMode::Ask => serde_json::json!({ "sandbox": "read-only", "approvalPolicy": "untrusted" }),
+        PermissionMode::AcceptEdits => serde_json::json!({ "sandbox": "workspace-write", "approvalPolicy": "on-request" }),
+        PermissionMode::ApproveForMe => serde_json::json!({ "sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "auto_review" }),
+    }
+}
+
+fn full_spec(kind: AgentKind) -> LaunchSpec {
     let (program, args): (&str, &[&str]) = match kind {
         AgentKind::Agy => ("agy", &["acp", "--dangerously-skip-permissions"]),
         AgentKind::Codex => ("codex", &["app-server"]),
@@ -23,7 +69,7 @@ pub fn default_spec(kind: AgentKind) -> LaunchSpec {
             &["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "bypassPermissions"],
         ),
     };
-    LaunchSpec { kind, program: program.into(), args: args.iter().map(|s| s.to_string()).collect(), envs: vec![] }
+    LaunchSpec { permission: Default::default(), kind, program: program.into(), args: args.iter().map(|s| s.to_string()).collect(), envs: vec![] }
 }
 
 /// The CLI started only to read its catalog (models, commands, skills): it never gets a prompt,
@@ -282,6 +328,40 @@ mod tests {
     }
 
     #[test]
+    fn each_permission_mode_gives_its_flags() {
+        use crate::config::PermissionMode::*;
+        // Full access is exactly what Edgemate always ran.
+        for k in [AgentKind::Claude, AgentKind::Codex, AgentKind::Agy] {
+            let full = spec_for(k, Full);
+            assert_eq!((full.program.clone(), full.args.clone()), (default_spec(k).program, default_spec(k).args));
+            assert_eq!(full.permission, Full);
+        }
+        let mode = |m| {
+            let a = spec_for(AgentKind::Claude, m).args;
+            let i = a.iter().position(|x| x == "--permission-mode").unwrap();
+            (a[i + 1].clone(), a.windows(2).any(|w| w[0] == "--permission-prompts" && w[1] == "host"))
+        };
+        assert_eq!(mode(Ask), ("manual".to_string(), true));
+        assert_eq!(mode(AcceptEdits), ("acceptEdits".to_string(), true));
+        assert_eq!(mode(ApproveForMe), ("auto".to_string(), true));
+        assert_eq!(mode(Full), ("bypassPermissions".to_string(), false));
+        assert!(!spec_for(AgentKind::Agy, Ask).args.contains(&"--dangerously-skip-permissions".to_string()));
+        assert!(spec_for(AgentKind::Agy, Full).args.contains(&"--dangerously-skip-permissions".to_string()));
+        assert_eq!(spec_for(AgentKind::Codex, Ask).args, default_spec(AgentKind::Codex).args, "codex takes its mode in thread/start");
+        assert_eq!(spec_for(AgentKind::Codex, Ask).permission, Ask);
+    }
+
+    #[test]
+    fn codex_thread_params_per_mode() {
+        use crate::config::PermissionMode::*;
+        let p = |m| codex_permission_params(m);
+        assert_eq!(p(Full), serde_json::json!({ "sandbox": "danger-full-access", "approvalPolicy": "never" }));
+        assert_eq!(p(Ask), serde_json::json!({ "sandbox": "read-only", "approvalPolicy": "untrusted" }));
+        assert_eq!(p(AcceptEdits), serde_json::json!({ "sandbox": "workspace-write", "approvalPolicy": "on-request" }));
+        assert_eq!(p(ApproveForMe), serde_json::json!({ "sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "auto_review" }));
+    }
+
+    #[test]
     fn default_specs_use_official_clis() {
         let agy = default_spec(AgentKind::Agy);
         assert_eq!((agy.program.as_str(), agy.args.clone()), ("agy", vec!["acp".to_string(), "--dangerously-skip-permissions".into()]));
@@ -315,7 +395,7 @@ mod tests {
 
     #[test]
     fn missing_program_is_not_found() {
-        let spec = LaunchSpec { kind: AgentKind::Codex, program: "codex-does-not-exist".into(), args: vec![], envs: vec![] };
+        let spec = LaunchSpec { permission: Default::default(), kind: AgentKind::Codex, program: "codex-does-not-exist".into(), args: vec![], envs: vec![] };
         assert_eq!(resolve(&spec).err(), Some(StartError::NotFound));
     }
 

@@ -63,7 +63,7 @@ pub fn default_oneshot(kind: AgentKind, what: OneShot) -> LaunchSpec {
         (AgentKind::Agy, OneShot::Login) => ("agy", &["login"]),
         (AgentKind::Agy, OneShot::Logout) => ("agy", &["logout"]),
     };
-    LaunchSpec { kind, program: program.into(), args: args.iter().map(|s| s.to_string()).collect(), envs: vec![] }
+    LaunchSpec { permission: Default::default(), kind, program: program.into(), args: args.iter().map(|s| s.to_string()).collect(), envs: vec![] }
 }
 
 /// The first dotted number with three parts (`2.1.346`) in the first line of `out`

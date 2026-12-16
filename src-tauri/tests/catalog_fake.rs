@@ -15,7 +15,7 @@ fn spec(kind: AgentKind, envs: &[(&str, String)]) -> LaunchSpec {
         AgentKind::Codex => "fake-codex.mjs",
         AgentKind::Claude => "fake-claude.mjs",
     };
-    LaunchSpec { kind, program: "node".into(), args: vec![fixture(file)], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
+    LaunchSpec { permission: Default::default(), kind, program: "node".into(), args: vec![fixture(file)], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
 }
 
 const T: Duration = Duration::from_secs(10);
@@ -75,7 +75,7 @@ async fn signed_out_cli_is_reported() {
 
 #[tokio::test]
 async fn missing_cli_is_not_found() {
-    let s = LaunchSpec { kind: AgentKind::Codex, program: "codex-does-not-exist".into(), args: vec![], envs: vec![] };
+    let s = LaunchSpec { permission: Default::default(), kind: AgentKind::Codex, program: "codex-does-not-exist".into(), args: vec![], envs: vec![] };
     assert_eq!(fetch(&s, &std::env::temp_dir(), T).await.status, CatalogStatus::NotFound);
 }
 
@@ -144,7 +144,7 @@ async fn quit_kills_a_hung_probe() {
 
 #[tokio::test]
 async fn every_outcome_carries_its_time() {
-    let s = LaunchSpec { kind: AgentKind::Codex, program: "codex-does-not-exist".into(), args: vec![], envs: vec![] };
+    let s = LaunchSpec { permission: Default::default(), kind: AgentKind::Codex, program: "codex-does-not-exist".into(), args: vec![], envs: vec![] };
     assert!(fetch(&s, &std::env::temp_dir(), T).await.fetched_at > 0);
 }
 

@@ -15,7 +15,7 @@ fn fixture() -> String {
 }
 
 fn spec(envs: &[(&str, String)]) -> LaunchSpec {
-    LaunchSpec { kind: AgentKind::Codex, program: "node".into(), args: vec![fixture()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
+    LaunchSpec { permission: Default::default(), kind: AgentKind::Codex, program: "node".into(), args: vec![fixture()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
 }
 
 fn tmp() -> tempfile::NamedTempFile {
@@ -219,7 +219,7 @@ async fn approval_requests_are_accepted() {
 
 #[tokio::test]
 async fn missing_codex_is_not_found() {
-    let m = SessionManager::new(|_| LaunchSpec { kind: AgentKind::Codex, program: "codex-does-not-exist".into(), args: vec![], envs: vec![] });
+    let m = SessionManager::new(|_| LaunchSpec { permission: Default::default(), kind: AgentKind::Codex, program: "codex-does-not-exist".into(), args: vec![], envs: vec![] });
     let (tx, mut rx) = mpsc::unbounded_channel();
     m.send("c1", AgentKind::Codex, std::env::temp_dir(), "hi".into(), tx).await;
     let expected = if cfg!(windows) { "where codex" } else { "which codex" };

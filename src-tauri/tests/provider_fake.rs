@@ -31,12 +31,12 @@ fn fake(envs: &[(&str, String)]) -> OneShotFor {
         };
         let mut a = vec![fixture()];
         a.extend(args.iter().map(|s| s.to_string()));
-        LaunchSpec { kind, program: "node".into(), args: a, envs: envs.clone() }
+        LaunchSpec { permission: Default::default(), kind, program: "node".into(), args: a, envs: envs.clone() }
     })
 }
 
 fn missing() -> OneShotFor {
-    Arc::new(|kind, _| LaunchSpec { kind, program: "cli-does-not-exist".into(), args: vec![], envs: vec![] })
+    Arc::new(|kind, _| LaunchSpec { permission: Default::default(), kind, program: "cli-does-not-exist".into(), args: vec![], envs: vec![] })
 }
 
 const LIMIT: Duration = Duration::from_secs(5);
@@ -213,7 +213,7 @@ fn fixture_of(name: &str) -> String {
 
 fn codex_spec(envs: &[(&str, String)]) -> Arc<dyn Fn() -> LaunchSpec + Send + Sync> {
     let envs: Vec<(String, String)> = envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-    Arc::new(move || LaunchSpec { kind: AgentKind::Codex, program: "node".into(), args: vec![fixture_of("fake-codex.mjs")], envs: envs.clone() })
+    Arc::new(move || LaunchSpec { permission: Default::default(), kind: AgentKind::Codex, program: "node".into(), args: vec![fixture_of("fake-codex.mjs")], envs: envs.clone() })
 }
 
 /// A state file the fakes share ("in" / "out").
@@ -422,7 +422,7 @@ async fn login_for_a_missing_cli_is_not_found() {
     let (pm, _, _) = login_manager(missing(), &[]);
     assert_eq!(pm.login(AgentKind::Claude), Err("not_found".to_string()));
     assert_eq!(pm.login(AgentKind::Agy), Err("not_found".to_string()));
-    let pm = pm.with_codex_spec(Arc::new(|| LaunchSpec { kind: AgentKind::Codex, program: "cli-does-not-exist".into(), args: vec![], envs: vec![] }));
+    let pm = pm.with_codex_spec(Arc::new(|| LaunchSpec { permission: Default::default(), kind: AgentKind::Codex, program: "cli-does-not-exist".into(), args: vec![], envs: vec![] }));
     assert_eq!(pm.login(AgentKind::Codex), Err("not_found".to_string()));
     assert_eq!(login_of(&pm, AgentKind::Codex), LoginState::Idle);
 }
@@ -442,7 +442,7 @@ fn chat_of(kind: AgentKind) -> LaunchSpec {
         AgentKind::Codex => "fake-codex.mjs",
         AgentKind::Claude => "fake-claude.mjs",
     };
-    LaunchSpec { kind, program: "node".into(), args: vec![fixture_of(file)], envs: vec![] }
+    LaunchSpec { permission: Default::default(), kind, program: "node".into(), args: vec![fixture_of(file)], envs: vec![] }
 }
 
 fn world(chat_envs: Vec<(String, String)>, stop_wait: Option<Duration>) -> (World, Arc<AgentControl>) {
@@ -530,7 +530,7 @@ async fn logout_busy_when_chat_does_not_stop() {
     let hang: Vec<(String, String)> = ["FAKE_HANG_TURN", "FAKE_IGNORE_INTERRUPT", "FAKE_IGNORE_EOF"].iter().map(|k| (k.to_string(), "1".to_string())).collect();
     let dir = tempfile::tempdir().unwrap();
     let mgr = Arc::new(
-        SessionManager::new(move |kind| LaunchSpec { envs: hang.clone(), ..chat_of(kind) }).with_cancel_grace(Duration::from_secs(2)),
+        SessionManager::new(move |kind| LaunchSpec { permission: Default::default(), envs: hang.clone(), ..chat_of(kind) }).with_cancel_grace(Duration::from_secs(2)),
     );
     let catalogs = Arc::new(CatalogStore::new(dir.path().to_path_buf(), || 1_000));
     let quotas = Arc::new(QuotaStore::new(dir.path().to_path_buf()));
@@ -786,7 +786,7 @@ async fn quit_stops_a_running_status_read_and_waits_for_its_process() {
 async fn logout_of_a_missing_cli_is_not_found_and_stops_nothing() {
     let (w, ctl) = world(vec![], None);
     let (pm, _, _) = login_manager(missing(), &[]);
-    let pm = pm.with_codex_spec(Arc::new(|| LaunchSpec { kind: AgentKind::Codex, program: "cli-does-not-exist".into(), args: vec![], envs: vec![] }));
+    let pm = pm.with_codex_spec(Arc::new(|| LaunchSpec { permission: Default::default(), kind: AgentKind::Codex, program: "cli-does-not-exist".into(), args: vec![], envs: vec![] }));
     pm.set_control(ctl);
     for a in [AgentKind::Claude, AgentKind::Agy, AgentKind::Codex] {
         assert_eq!(pm.logout(a).await, Err("not_found".to_string()), "{a:?}");

@@ -160,7 +160,12 @@ pub fn run() {
             let hub_cell: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<agent::probe::ProbeHub>>> = Default::default();
             let (kick_catalogs, kick_hub) = (catalogs.clone(), hub_cell.clone());
             let mgr = std::sync::Arc::new(
-                agent::manager::SessionManager::new(agent::launch::default_spec)
+                agent::manager::SessionManager::new({
+                    // Each session starts with its agent's permission mode as set now; a live
+                    // session keeps the one it started with.
+                    let h = app.handle().clone();
+                    move |k| agent::launch::spec_for(k, h.state::<AppState>().config.lock().unwrap().permissions.of(k))
+                })
                     .with_telemetry(commands::telemetry_sink(app.handle().clone(), recorder.clone(), windows, quotas.clone()))
                     .with_observer(commands::observer(app.handle().clone(), recorder))
                     // Whenever room may have appeared, waiting probes get their turn.

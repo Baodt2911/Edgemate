@@ -828,7 +828,7 @@ mod tests {
 
     #[tokio::test]
     async fn claude_rejects_unsafe_values_without_spawning() {
-        let spec = || LaunchSpec { kind: crate::config::AgentKind::Claude, program: "/nonexistent/edgemate-no-such-claude".into(), args: vec![], envs: vec![] };
+        let spec = || LaunchSpec { permission: Default::default(), kind: crate::config::AgentKind::Claude, program: "/nonexistent/edgemate-no-such-claude".into(), args: vec![], envs: vec![] };
         let cases: [(Option<&str>, Option<&str>, Option<&str>); 4] = [(Some("x&calc"), None, None), (None, Some("%PATH%"), None), (None, None, Some("-x")), (Some(&"a".repeat(129)), None, None)];
         for (model, effort, resume) in cases {
             let (_c, cancel) = oneshot::channel();

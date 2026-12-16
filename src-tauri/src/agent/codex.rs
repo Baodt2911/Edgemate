@@ -543,7 +543,10 @@ impl CodexBackend {
                 let info = json!({ "clientInfo": { "name": "edgemate", "version": env!("CARGO_PKG_VERSION") }, "capabilities": null });
                 request(&child, &mut rx, 1, "initialize", info).await?;
                 child.send(&json!({ "method": "initialized" })).await.map_err(|_| START_FAILED)?;
-                let mut params = json!({ "cwd": cwd.display().to_string(), "sandbox": "danger-full-access", "approvalPolicy": "never" });
+                let mut params = json!({ "cwd": cwd.display().to_string() });
+                if let (Some(p), Value::Object(m)) = (params.as_object_mut(), super::launch::codex_permission_params(spec.permission)) {
+                    p.extend(m);
+                }
                 let mut notes = vec![];
                 let r = match &resume {
                     Some(id) => {

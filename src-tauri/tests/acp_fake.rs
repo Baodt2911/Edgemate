@@ -15,7 +15,7 @@ fn fixture() -> String {
 }
 
 fn cmd(envs: &[(&str, String)]) -> LaunchSpec {
-    LaunchSpec { kind: AgentKind::Agy, program: "node".into(), args: vec![fixture()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
+    LaunchSpec { permission: Default::default(), kind: AgentKind::Agy, program: "node".into(), args: vec![fixture()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
 }
 
 fn factory(envs: Vec<(&'static str, String)>) -> impl Fn(AgentKind) -> LaunchSpec + Send + Sync + 'static {
@@ -94,7 +94,7 @@ async fn streams_text_tools_and_allows_permission() {
 
 #[tokio::test]
 async fn missing_binary_is_not_found() {
-    let c = LaunchSpec { kind: AgentKind::Agy, program: "agy-does-not-exist".into(), args: vec![], envs: vec![] };
+    let c = LaunchSpec { permission: Default::default(), kind: AgentKind::Agy, program: "agy-does-not-exist".into(), args: vec![], envs: vec![] };
     let (_c, rx_cancel) = oneshot::channel();
     let r = AcpBackend::spawn(c, "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx_cancel).await;
     assert_eq!(r.err(), Some(StartError::NotFound));
@@ -798,7 +798,7 @@ async fn switch_at_capacity_evicts_the_idle_sibling() {
             if k == AgentKind::Claude {
                 envs.push(("FAKE_HANG_PROMPT".into(), "1".into()));
             }
-            LaunchSpec { kind: AgentKind::Agy, program: "node".into(), args: vec![fixture()], envs }
+            LaunchSpec { permission: Default::default(), kind: AgentKind::Agy, program: "node".into(), args: vec![fixture()], envs }
         })
         .with_max_live(2)
         .with_cancel_grace(Duration::from_millis(300)),
@@ -1025,7 +1025,7 @@ async fn processes_never_exceed_the_cap() {
     let script = mine.display().to_string();
     let logp = log.path().display().to_string();
     let m = Arc::new(
-        SessionManager::new(move |_| LaunchSpec { kind: AgentKind::Agy, program: "node".into(), args: vec![script.clone()], envs: vec![("FAKE_LOG".into(), logp.clone())] })
+        SessionManager::new(move |_| LaunchSpec { permission: Default::default(), kind: AgentKind::Agy, program: "node".into(), args: vec![script.clone()], envs: vec![("FAKE_LOG".into(), logp.clone())] })
             .with_max_live(2)
             .with_cancel_grace(Duration::from_millis(300)),
     );

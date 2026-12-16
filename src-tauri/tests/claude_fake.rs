@@ -15,7 +15,7 @@ fn fixture() -> String {
 }
 
 fn spec(envs: &[(&str, String)]) -> LaunchSpec {
-    LaunchSpec { kind: AgentKind::Claude, program: "node".into(), args: vec![fixture()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
+    LaunchSpec { permission: Default::default(), kind: AgentKind::Claude, program: "node".into(), args: vec![fixture()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
 }
 
 fn tmp() -> tempfile::NamedTempFile {
@@ -255,7 +255,7 @@ async fn permission_requests_are_allowed() {
 
 #[tokio::test]
 async fn missing_claude_is_not_found() {
-    let m = SessionManager::new(|_| LaunchSpec { kind: AgentKind::Claude, program: "claude-does-not-exist".into(), args: vec![], envs: vec![] });
+    let m = SessionManager::new(|_| LaunchSpec { permission: Default::default(), kind: AgentKind::Claude, program: "claude-does-not-exist".into(), args: vec![], envs: vec![] });
     let (tx, mut rx) = mpsc::unbounded_channel();
     m.send("c1", AgentKind::Claude, std::env::temp_dir(), "hi".into(), tx).await;
     let expected = if cfg!(windows) { "where claude" } else { "which claude" };

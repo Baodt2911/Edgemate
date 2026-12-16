@@ -173,7 +173,7 @@ mod tests {
 
     fn spec(envs: &[(&str, String)]) -> LaunchSpec {
         let f = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-codex.mjs");
-        LaunchSpec { kind: AgentKind::Codex, program: "node".into(), args: vec![f.display().to_string()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
+        LaunchSpec { permission: Default::default(), kind: AgentKind::Codex, program: "node".into(), args: vec![f.display().to_string()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
     }
 
     fn pids(log: &Path) -> Vec<u32> {
