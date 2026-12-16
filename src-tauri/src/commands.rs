@@ -1435,8 +1435,52 @@ pub fn install_hint(agent: AgentKind) -> crate::agent::InstallHint {
     crate::agent::install_hint(agent)
 }
 
+/// The agent's own interactive CLI, bare: no session to resume, no prompt, no permission flags
+/// (a terminal opened for a TUI-only `/` command never touches the chat's live session).
+pub fn cli_terminal_parts(agent: AgentKind) -> (String, Vec<String>) {
+    let program = match agent {
+        AgentKind::Claude => "claude",
+        AgentKind::Codex => "codex",
+        AgentKind::Agy => "agy",
+    };
+    (program.to_string(), vec![])
+}
+
+/// The folder a CLI terminal starts in: the chat's, else the default one; it must exist.
+pub fn terminal_folder(folder: Option<String>, default_cwd: &str) -> Result<PathBuf, String> {
+    let dir = PathBuf::from(folder.unwrap_or_else(|| default_cwd.to_string()));
+    if dir.is_dir() { Ok(dir) } else { Err("bad_folder".into()) }
+}
+
+/// Open the agent's own CLI in a system terminal in the chat's folder, for `/` commands that only
+/// exist in its TUI. Nothing of the chat is passed to it.
+#[tauri::command]
+pub fn open_cli_terminal(app: AppHandle, agent: AgentKind, folder: Option<String>) -> Result<(), String> {
+    let default = app.state::<AppState>().config.lock().unwrap().default_cwd.clone();
+    let dir = terminal_folder(folder, &default.display().to_string())?;
+    let (program, args) = cli_terminal_parts(agent);
+    let bin = crate::agent::launch::find_program(&program).ok_or("not_found")?;
+    if crate::terminal::launch_in(&bin, &args, Some(&dir)) { Ok(()) } else { Err("terminal_failed".into()) }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_cli_terminal_is_the_bare_cli() {
+        use crate::config::AgentKind;
+        assert_eq!(cli_terminal_parts(AgentKind::Claude), ("claude".to_string(), Vec::<String>::new()));
+        assert_eq!(cli_terminal_parts(AgentKind::Codex), ("codex".to_string(), Vec::<String>::new()));
+        assert_eq!(cli_terminal_parts(AgentKind::Agy), ("agy".to_string(), Vec::<String>::new()));
+    }
+
+    #[test]
+    fn a_cli_terminal_needs_an_existing_folder() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(terminal_folder(Some(d.path().display().to_string()), "/unused"), Ok(d.path().to_path_buf()));
+        assert_eq!(terminal_folder(None, &d.path().display().to_string()), Ok(d.path().to_path_buf()));
+        assert_eq!(terminal_folder(Some(d.path().join("gone").display().to_string()), "/x"), Err("bad_folder".to_string()));
+    }
     use super::*;
     use crate::agent::ToolKind;
     use crate::agent::telemetry::RateSource;

@@ -31,22 +31,34 @@ pub fn sh_quote(s: &str) -> String {
 
 /// Content of a macOS `.command` launcher file running `exec '<bin>' '<args>...'`.
 pub fn command_file_text(bin: &Path, args: &[String]) -> String {
+    command_file_text_in(bin, args, None)
+}
+
+/// Like `command_file_text`, first changing to `cwd` (the file stops if it cannot).
+pub fn command_file_text_in(bin: &Path, args: &[String], cwd: Option<&Path>) -> String {
     let mut line = format!("exec {}", sh_quote(&bin.display().to_string()));
     for a in args {
         line.push(' ');
         line.push_str(&sh_quote(a));
     }
-    format!("#!/bin/bash\n{line}\n")
+    let cd = cwd.map(|d| format!("cd {} || exit 1\n", sh_quote(&d.display().to_string()))).unwrap_or_default();
+    format!("#!/bin/bash\n{cd}{line}\n")
 }
 
 /// Create a random `edgemate-login-<uuid>.command` file with mode `0o700` inside `dir`.
 #[cfg(unix)]
 pub fn write_command_file(dir: &Path, bin: &Path, args: &[String]) -> io::Result<PathBuf> {
+    write_command_file_in(dir, bin, args, None)
+}
+
+/// Like `write_command_file`, the launcher first changing to `cwd`.
+#[cfg(unix)]
+pub fn write_command_file_in(dir: &Path, bin: &Path, args: &[String], cwd: Option<&Path>) -> io::Result<PathBuf> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::create_dir_all(dir)?;
     let path = dir.join(format!("edgemate-login-{}.command", uuid::Uuid::new_v4()));
-    let text = command_file_text(bin, args);
+    let text = command_file_text_in(bin, args, cwd);
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&path)?;
     f.write_all(text.as_bytes())?;
     Ok(path)
@@ -60,6 +72,21 @@ pub fn candidates_for(
     have: &dyn Fn(&str) -> bool,
     command_file: Option<&Path>,
 ) -> Vec<(String, Vec<String>)> {
+    candidates_in(os, bin, args, have, command_file, None)
+}
+
+/// Like `candidates_for`, the terminal starting in `cwd` where it has a flag for it (`wt -d`,
+/// the Linux terminals' working-directory options). The others (Windows `cmd`, xterm) inherit it
+/// from the spawn's `current_dir`; on macOS the `.command` file changes to it.
+pub fn candidates_in(
+    os: Os,
+    bin: &Path,
+    args: &[String],
+    have: &dyn Fn(&str) -> bool,
+    command_file: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Vec<(String, Vec<String>)> {
+    let dir = cwd.map(|d| d.display().to_string());
     let bin = bin.display().to_string();
     let tail = |lead: &[&str]| -> Vec<String> {
         let mut v: Vec<String> = lead.iter().map(|s| s.to_string()).collect();
@@ -68,16 +95,24 @@ pub fn candidates_for(
         v
     };
     match os {
-        Os::Linux => vec![
-            ("gnome-terminal".into(), tail(&["--wait", "--"])),
-            ("xfce4-terminal".into(), tail(&["--disable-server", "-x"])),
-            ("konsole".into(), tail(&["--nofork", "-e"])),
-            ("xterm".into(), tail(&["-e"])),
-        ],
+        Os::Linux => {
+            let with = |flags: Vec<String>, lead: &[&str]| -> Vec<String> { flags.into_iter().chain(tail(lead)).collect() };
+            let (gnome, xfce, konsole) = match &dir {
+                Some(d) => (vec![format!("--working-directory={d}")], vec!["--working-directory".to_string(), d.clone()], vec!["--workdir".to_string(), d.clone()]),
+                None => (vec![], vec![], vec![]),
+            };
+            vec![
+                ("gnome-terminal".into(), with(gnome, &["--wait", "--"])),
+                ("xfce4-terminal".into(), with(xfce, &["--disable-server", "-x"])),
+                ("konsole".into(), with(konsole, &["--nofork", "-e"])),
+                ("xterm".into(), tail(&["-e"])),
+            ]
+        }
         Os::Windows => {
             let mut out = Vec::new();
             if have("wt") {
-                out.push(("wt".into(), tail(&[])));
+                let lead: Vec<String> = dir.iter().flat_map(|d| ["-d".to_string(), d.clone()]).collect();
+                out.push(("wt".into(), lead.into_iter().chain(tail(&[])).collect()));
             }
             out.push(("cmd".into(), tail(&["/c", "start", "", "cmd", "/k"])));
             out
@@ -108,6 +143,11 @@ pub fn win_cmd_k_raw_arg(bin: &Path, args: &[String]) -> String {
 /// Start the first terminal that exists, running `bin args…`. False when none could be started.
 /// The terminal is not waited for: the caller reads the sign-in state instead.
 pub fn launch(bin: &Path, args: &[String]) -> bool {
+    launch_in(bin, args, None)
+}
+
+/// Like `launch`, the terminal starting in `cwd`.
+pub fn launch_in(bin: &Path, args: &[String], cwd: Option<&Path>) -> bool {
     #[cfg(target_os = "macos")]
     let command_file: Option<PathBuf> = {
         let dir = LOGIN_DIR
@@ -115,7 +155,7 @@ pub fn launch(bin: &Path, args: &[String]) -> bool {
             .ok()
             .and_then(|g| g.clone())
             .unwrap_or_else(|| std::env::temp_dir().join("edgemate-login"));
-        match write_command_file(&dir, bin, args) {
+        match write_command_file_in(&dir, bin, args, cwd) {
             Ok(p) => {
                 if let Ok(mut files) = COMMAND_FILES.lock() {
                     files.push(p.clone());
@@ -128,12 +168,13 @@ pub fn launch(bin: &Path, args: &[String]) -> bool {
     #[cfg(not(target_os = "macos"))]
     let command_file: Option<PathBuf> = None;
 
-    let list = candidates_for(
+    let list = candidates_in(
         Os::current(),
         bin,
         args,
         &|p| crate::agent::launch::find_program(p).is_some(),
         command_file.as_deref(),
+        cwd,
     );
     for (program, argv) in list {
         let Some(path) = crate::agent::launch::find_program(&program) else { continue };
@@ -150,6 +191,9 @@ pub fn launch(bin: &Path, args: &[String]) -> bool {
                 cmd.stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null());
+                if let Some(d) = cwd {
+                    cmd.current_dir(d);
+                }
                 if breakaway {
                     cmd.creation_flags(0x0100_0000); // CREATE_BREAKAWAY_FROM_JOB
                 }
@@ -164,6 +208,9 @@ pub fn launch(bin: &Path, args: &[String]) -> bool {
         #[cfg(not(windows))]
         let spawned = {
             let mut cmd = std::process::Command::new(path);
+            if let Some(d) = cwd {
+                cmd.current_dir(d);
+            }
             cmd.args(argv)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -188,6 +235,39 @@ pub fn launch(bin: &Path, args: &[String]) -> bool {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn windows_wt_starts_in_the_folder() {
+        let c = candidates_in(Os::Windows, Path::new("C:\\bin\\claude.cmd"), &[], &|p| p == "wt", None, Some(Path::new("D:\\w s")));
+        assert_eq!(c[0], ("wt".to_string(), vec!["-d".to_string(), "D:\\w s".into(), "C:\\bin\\claude.cmd".into()]));
+        // The cmd fallback inherits the folder from the spawn's current_dir (no `cd` in its payload).
+        assert_eq!(c[1], candidates_for(Os::Windows, Path::new("C:\\bin\\claude.cmd"), &[], &|p| p == "wt", None)[1]);
+    }
+
+    #[test]
+    fn linux_terminals_get_the_folder() {
+        let c = candidates_in(Os::Linux, Path::new("/usr/bin/claude"), &[], &|_| true, None, Some(Path::new("/w/p")));
+        let argv = |name: &str| c.iter().find(|(p, _)| p == name).unwrap().1.clone();
+        assert!(argv("gnome-terminal").contains(&"--working-directory=/w/p".to_string()));
+        assert_eq!(&argv("xfce4-terminal")[..2], &["--working-directory".to_string(), "/w/p".into()]);
+        assert_eq!(&argv("konsole")[..2], &["--workdir".to_string(), "/w/p".into()]);
+        assert_eq!(argv("xterm"), vec!["-e".to_string(), "/usr/bin/claude".into()], "xterm relies on current_dir");
+    }
+
+    #[test]
+    fn macos_command_file_cds() {
+        let text = command_file_text_in(Path::new("/usr/local/bin/claude"), &[], Some(Path::new("/Users/u/it's")));
+        assert_eq!(text, "#!/bin/bash\ncd '/Users/u/it'\\''s' || exit 1\nexec '/usr/local/bin/claude'\n");
+    }
+
+    #[test]
+    fn no_cwd_is_unchanged() {
+        let a = vec!["login".to_string()];
+        for os in [Os::Linux, Os::Windows] {
+            assert_eq!(candidates_in(os, Path::new("/b/agy"), &a, &|_| true, None, None), candidates_for(os, Path::new("/b/agy"), &a, &|_| true, None));
+        }
+        assert_eq!(command_file_text_in(Path::new("/b/agy"), &a, None), command_file_text(Path::new("/b/agy"), &a));
+    }
 
     #[test]
     fn terminal_candidates_use_argv_without_a_shell() {

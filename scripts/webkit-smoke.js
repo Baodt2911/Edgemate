@@ -83,6 +83,7 @@
         };
         case "switch_agent": switches.push(args.choice.agent); return;
         case "steer_prompt": return;
+        case "open_cli_terminal": return;
         case "send_prompt":
           window.__lastConv = args.convId;
           setTimeout(async () => {

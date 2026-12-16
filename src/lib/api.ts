@@ -189,6 +189,8 @@ export const login = (agent: AgentKind) => invoke<void>("login", { agent });
 export const cancelLogin = (agent: AgentKind) => invoke<void>("cancel_login", { agent });
 /** Errors: busy, not_found, failed. */
 export const logout = (agent: AgentKind) => invoke<void>("logout", { agent });
+/** Open the agent's own CLI in a terminal in `folder` (the default folder when null), for `/` commands only its TUI has. */
+export const openCliTerminal = (agent: AgentKind, folder: string | null) => invoke<void>("open_cli_terminal", { agent, folder });
 
 // ---- dock width (plan 4)
 export interface DockBounds { min_width: number; max_width: number }
