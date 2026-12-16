@@ -52,10 +52,19 @@
   const slashCommands = $derived(commandsFor(agent, commands, describe));
   /** A `/token` that is no command: shown in a bar until the user says what it is. */
   let unknown = $state<string | null>(null);
+  $effect(() => {
+    agent; // another agent: the token may be one of its commands
+    untrack(() => { unknown = null; });
+  });
+  /** Image tokens Edgemate inserted (marked: a typed "[Image #1]" is only text). */
+  const IMG = /\[Image #\d+\u200b\]/g;
+  /** The draft's own words, without its image tokens: what a `/` command is read from. */
+  const wordsOf = (v: string) => v.replace(IMG, "").trim();
+  /** Runs a command typed as the draft; the draft's images (and their tokens) stay. */
   function runCommand(cmd: SlashCommand) {
     unknown = null;
     closeAc();
-    text = "";
+    text = (text.match(IMG) ?? []).join(" ");
     oncommand(cmd);
   }
 
@@ -110,10 +119,11 @@
     if (!now || now.char !== trig.char || now.start !== trig.start) { closeAc(); return; }
     if (now.char === "@" && "@" + now.start + ":" + now.query !== acFor) { closeAc(); return; }
     if (it.cmd && it.cmd.tier !== "agent") {
-      // The same path as typing it and pressing Enter.
-      text = text.slice(0, now.start) + "/" + it.cmd.name + text.slice(caret);
+      // As if typed alone and sent: the command runs, the rest of the draft stays.
+      text = text.slice(0, now.start) + text.slice(caret);
       closeAc();
-      submit(false);
+      unknown = null;
+      oncommand(it.cmd);
       return;
     }
     const r = acceptAt(text, caret, now.char, it.insert);
@@ -186,6 +196,7 @@
     }
     text = v;
     atts = images;
+    unknown = null;
     ta?.focus();
   }
   /** Take the keyboard (a list above the composer is going away). */
@@ -323,8 +334,8 @@
     // An image still being read (here or while this draft waited in another chat) is never sent as a placeholder.
     if (saving > 0 || hasPlaces(text)) { onerror("imagesSaving"); return; }
     // A `/` command is classified once, here, before a send, a queue or a send into the answer.
-    if (!asMessage && atts.length === 0) {
-      const c = classify(text.trimEnd(), slashCommands);
+    if (!asMessage) {
+      const c = classify(wordsOf(text), slashCommands);
       if (c.kind === "command" && c.cmd.tier !== "agent") { runCommand(c.cmd); return; }
       if (c.kind === "unknown") { unknown = c.token; closeAc(); return; }
     }

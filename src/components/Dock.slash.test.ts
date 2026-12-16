@@ -201,6 +201,30 @@ describe("dock / commands", () => {
     expect(card()).toBeNull();
     expect(document.activeElement).toBe(ta());
   });
+  it("a queued send with the card's close button focused moves focus to the editor first", async () => {
+    await firstLaunch("claude");
+    await command("hi");
+    fake.sends[0].resolve(1);
+    await settle();
+    await command("queued");
+    await command("/usage");
+    (card()!.querySelector(".cx") as HTMLButtonElement).focus();
+    // WebKitGTK aborts when a focused element is removed: the editor must take the focus while the
+    // card is still there (jsdom alone would just drop the focus to <body>).
+    const cardThere: boolean[] = [];
+    const focus = HTMLTextAreaElement.prototype.focus;
+    HTMLTextAreaElement.prototype.focus = function (this: HTMLTextAreaElement, o?: FocusOptions) { cardThere.push(card() !== null); return focus.call(this, o); };
+    try {
+      handlers.agent({ type: "turn_end", conv_id: fake.sendPrompt.mock.calls[0][0], stop_reason: "end_turn" });
+      await new Promise((r) => setTimeout(r, 50));
+      await settle();
+    } finally {
+      HTMLTextAreaElement.prototype.focus = focus;
+    }
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(2);
+    expect(card()).toBeNull();
+    expect(cardThere[0]).toBe(true);
+  });
   it("a terminal command opens the agent's CLI and says what to type", async () => {
     await firstLaunch("claude");
     await command("/config");

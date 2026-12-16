@@ -997,7 +997,7 @@
   /** False when the dock refuses the send (the composer then keeps the draft). `raw` keeps the
    *  image markers: the transcript and a refused send use it, the agent gets the plain text. */
   function send(raw: string, atts: Att[] = [], fromQueue = false): boolean {
-    card = null;
+    closeCard();
     const text = plainText(raw);
     if (!ready || switching) return false;
     // Images and skills depend on this folder's catalog (read, not failed): ask for it first.
@@ -1150,7 +1150,7 @@
   }
   $effect(() => {
     chat.convId;
-    untrack(() => { card = null; });
+    untrack(closeCard);
   });
   /** A `/` command the dock answers itself, or one only the agent's own TUI has. */
   function command(c: SlashCommand) {

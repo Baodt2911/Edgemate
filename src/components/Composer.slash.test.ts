@@ -5,6 +5,7 @@ vi.mock("$lib/api", () => ({ searchFiles: async () => [] }));
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 Element.prototype.scrollIntoView ??= function () {};
 import Composer from "./Composer.svelte";
+import { token } from "$lib/attachments";
 
 let app: ReturnType<typeof mount> | null = null;
 type Spies = { onsend: ReturnType<typeof vi.fn>; oncommand: ReturnType<typeof vi.fn>; onqueue: ReturnType<typeof vi.fn> };
@@ -116,6 +117,34 @@ describe("composer / commands", () => {
     await type("/home/me/x.log fails");
     await press("Enter");
     expect(s.onsend).toHaveBeenCalledWith("/home/me/x.log fails", []);
+  });
+  it("a suggestion picked in the middle of a draft runs the command and keeps the rest", async () => {
+    const s = render();
+    await type("please fix /confi");
+    await press("Enter");
+    expect(s.oncommand).toHaveBeenCalledWith(expect.objectContaining({ name: "config", tier: "terminal" }));
+    expect(s.onsend).not.toHaveBeenCalled();
+    expect(ta().value).toBe("please fix ");
+  });
+  it("a dock command with an image in the draft is still the dock's, and the image stays", async () => {
+    const s = render();
+    const att = { id: "i1", path: "/d/a.png", url: "data:image/png;base64,AA" };
+    (app as unknown as { setDraft: (t: string, a: unknown[]) => void }).setDraft("/usage " + token(1), [att]);
+    flushSync();
+    await press("Enter");
+    expect(s.oncommand).toHaveBeenCalledWith(expect.objectContaining({ name: "usage", tier: "dock" }));
+    expect(s.onsend).not.toHaveBeenCalled();
+    expect(ta().value).toBe(token(1));
+  });
+  it("a new draft (another chat) closes the unknown bar", async () => {
+    render();
+    await type("/nope");
+    await press("Escape");
+    await press("Enter");
+    expect(document.querySelector(".unknowncmd")).not.toBeNull();
+    (app as unknown as { setDraft: (t: string, a: unknown[]) => void }).setDraft("other chat", []);
+    flushSync();
+    expect(document.querySelector(".unknowncmd")).toBeNull();
   });
   it("markers", async () => {
     render({ commands: [{ name: "compact", description: "c" }] });
