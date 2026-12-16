@@ -71,7 +71,7 @@ All shortcuts can be changed in **Settings → Shortcuts**.
 
 Typing `/` lists the selected agent's commands in three groups:
 
-- **Edgemate** (`/new`, `/clear`, `/model`, `/resume`, `/usage`, `/status`, `/context`, `/login`, `/logout`): answered in the dock. `/usage` (Claude and Codex only: Edgemate keeps no Antigravity quota, so Antigravity's own `/usage` answers there), `/status` and `/context` show a small card that is never sent to the agent or saved.
+- **Edgemate** (`/new`, `/clear`, `/model`, `/resume`, `/usage`, `/status`, `/context`, `/login`, `/logout`): answered in the dock. `/usage` (for Antigravity read with `agy usage`, agy 1.5.22 or newer), `/status` and `/context` show a small card that is never sent to the agent or saved.
 - **The agent's own** commands it supports without its terminal UI (for example Claude's custom commands and skills): sent to the agent as today.
 - **↗ Terminal** (for example `/config`, `/permissions`, `/mcp`, `/doctor`): these exist only in the CLI's own terminal UI, so Edgemate opens that CLI in a new terminal window in the chat's folder and tells you which command to type. It is a fresh session; nothing of the chat is passed to it.
 

@@ -392,6 +392,8 @@
     }
     chat = s;
     if (ended) turnEnded(s.convId, ended === "done");
+    // agy's quota is read with a command (Claude's comes with its turns, Codex pushes): a turn used some.
+    if (ended && agent === "agy") askQuota();
     // Only this chat's replies scroll, and only when the reader is at the end.
     if (mine) followEnd();
   });

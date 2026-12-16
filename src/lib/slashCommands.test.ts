@@ -8,7 +8,7 @@ describe("slash command registry", () => {
     const all = ["new", "clear", "model", "resume", "usage", "status", "context", "login", "logout"];
     expect(dockCommands("claude")).toEqual(all);
     expect(dockCommands("codex")).toEqual(all);
-    expect(dockCommands("agy")).toEqual(all.filter((n) => n !== "usage"));
+    expect(dockCommands("agy")).toEqual(all);
   });
   it("terminal lists", () => {
     expect(TERMINAL_COMMANDS.claude).toEqual(["config", "permissions", "doctor", "mcp", "agents", "hooks", "memory", "theme", "terminal-setup", "ide", "install-github-app", "release-notes", "help"]);
@@ -24,8 +24,8 @@ describe("slash command registry", () => {
     expect(tiers).toEqual([...tiers].sort((a, b) => ["dock", "agent", "terminal"].indexOf(a) - ["dock", "agent", "terminal"].indexOf(b)));
     expect(tiers.at(-1)).toBe("terminal");
   });
-  it("agy usage stays the agent's", () => {
-    expect(commandsFor("agy", [{ name: "usage", description: "u" }], id).find((c) => c.name === "usage")!.tier).toBe("agent");
+  it("agy usage is answered by the dock, also when agy lists its own", () => {
+    expect(commandsFor("agy", [{ name: "usage", description: "u" }], id).filter((c) => c.name === "usage")).toEqual([{ name: "usage", description: "usage", tier: "dock" }]);
   });
 });
 

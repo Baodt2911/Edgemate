@@ -23,6 +23,7 @@ describe("command cards", () => {
   });
   it("usage: nothing known yet", () => {
     expect(usageCard("codex", undefined, NOW, "en").empty).toBe("Not known yet");
+    expect(usageCard("agy", { agent: "agy", windows: [], exhausted: false, warning: false, plan: null, fetched_at: 0, source: "unsupported" }, NOW, "en").empty).toBe("This agy does not report quota (needs agy 1.5.22 or newer)");
     expect(usageCard("codex", { ...q, windows: [] }, NOW, "en").empty).toBe("Not known yet");
   });
   it("status: agent, version, sign-in and plan, model, folder, context; never a session id", () => {

@@ -21,10 +21,19 @@ export function contextPercent(s: ContextState | null): number | null {
 
 export const contextLeft = (s: ContextState): number => Math.max(0, s.window - s.used);
 
+const isGemini = (w: QuotaWindow) => /^gemini/i.test(w.id) || /^gemini/i.test(w.bucket_name ?? "");
+
+/** The windows that colour the ring and decide warning/exhausted (Rust's `counted_windows`): agy
+ *  reports a group per model family, and when a Gemini group is there only it counts, so a full
+ *  group of models the user may never pick does not mark agy as out of quota. */
+export function countedWindows(q: QuotaState): QuotaWindow[] {
+  return q.agent === "agy" && q.windows.some(isGemini) ? q.windows.filter(isGemini) : q.windows;
+}
+
 /** The window the ring shows: the fullest one that still counts. */
 export function bestWindow(q: QuotaState): QuotaWindow | null {
   let best: QuotaWindow | null = null;
-  for (const w of q.windows) {
+  for (const w of countedWindows(q)) {
     if (w.expired) continue;
     if (!best || (w.used_percent ?? -1) > (best.used_percent ?? -1)) best = w;
   }
@@ -34,9 +43,10 @@ export function bestWindow(q: QuotaState): QuotaWindow | null {
 /** `exhausted` and `warning` from the windows that still count (the rule of `QuotaState::effective`),
  *  given each window's `expired` flag. */
 function recompute(q: QuotaState): QuotaState {
-  const live = q.windows.filter((w) => !w.expired);
+  const counted = countedWindows(q);
+  const live = counted.filter((w) => !w.expired);
   const full = live.some((w) => w.status === "rejected" || (w.used_percent ?? 0) >= 100);
-  const exhausted = full || (q.exhausted && !q.windows.some((w) => w.expired));
+  const exhausted = full || (q.exhausted && !counted.some((w) => w.expired));
   const warning = live.some((w) => w.status === "warning" || (w.used_percent ?? 0) >= 90);
   return { ...q, exhausted, warning };
 }
@@ -105,14 +115,13 @@ export function statusText(w: QuotaWindow, lang: Lang): string {
 
 /** One line about an agent for the quota popover. */
 export function agentSummary(q: QuotaState, p: ProviderStatus | undefined, lang: Lang): string {
-  if (q.agent === "agy") return t("quotaNoReport", lang);
   if (p?.auth_status === "not_found") return t("notInstalledShort", lang);
   if (p?.auth_status === "signed_out") return t("signedOutShort", lang);
   const best = bestWindow(q);
   if (best && best.used_percent !== null) return `${best.used_percent}% · ${windowLabel(best, lang)}`;
   if (best) return windowLabel(best, lang);
   if (q.windows.length > 0) return t("quotaAllExpired", lang);
-  return t("quotaNoData", lang);
+  return t(q.source === "unsupported" ? "quotaNoReport" : "quotaNoData", lang);
 }
 
 /** 1299 → "1.299" (vi) or "1,299" (en). */
@@ -134,7 +143,7 @@ export interface BannerState { level: BannerLevel; window: QuotaWindow | null }
 export function bannerState(q: QuotaState, show: boolean, nowSec?: number): BannerState | null {
   if (!show) return null;
   const s = nowSec === undefined ? recompute(q) : settleQuota(q, nowSec);
-  const live = s.windows.filter((w) => !w.expired);
+  const live = countedWindows(s).filter((w) => !w.expired);
   const fullest = (ws: QuotaWindow[]) => ws.reduce<QuotaWindow | null>((a, w) => (!a || (w.used_percent ?? -1) > (a.used_percent ?? -1) ? w : a), null);
   if (s.exhausted) return { level: "exhausted", window: live.find((w) => w.status === "rejected") ?? fullest(live) };
   if (s.warning) return { level: "warning", window: fullest(live.filter((w) => w.status === "warning" || (w.used_percent ?? 0) >= 90)) };

@@ -203,7 +203,7 @@ const MESSAGES = {
   quotaAllExpired: { vi: "đã đặt lại, sẽ cập nhật ở lượt tới", en: "reset, will update on the next turn" },
   quotaResetIn: { vi: "đặt lại sau {t}", en: "resets in {t}" },
   quotaResetAt: { vi: "đặt lại lúc {t}", en: "resets at {t}" },
-  quotaNoReport: { vi: "agy không báo quota", en: "agy does not report quota" },
+  quotaNoReport: { vi: "agy này không báo quota (cần agy 1.5.22 trở lên)", en: "This agy does not report quota (needs agy 1.5.22 or newer)" },
   signedOutShort: { vi: "chưa đăng nhập", en: "not signed in" },
   notInstalledShort: { vi: "chưa cài", en: "not installed" },
   welcomeTitle: { vi: "Chào mừng đến với Edgemate", en: "Welcome to Edgemate" },

@@ -36,5 +36,5 @@ test("ring and quota strings are verbatim in Vietnamese", () => {
   expect(t("ctxCompactAt", "vi", { n: "9" })).toBe("Agent tự nén khi đạt 9 token");
   expect(t("quotaNone", "vi")).toBe("Claude báo quota trong lúc trả lời; chưa có số liệu");
   expect(t("quotaAllExpired", "vi")).toBe("đã đặt lại, sẽ cập nhật ở lượt tới");
-  expect(t("quotaNoReport", "en")).toBe("agy does not report quota");
+  expect(t("quotaNoReport", "en")).toBe("This agy does not report quota (needs agy 1.5.22 or newer)");
 });

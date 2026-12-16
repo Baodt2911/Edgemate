@@ -16,7 +16,7 @@ export function usageCard(agent: AgentKind, q: QuotaState | undefined, now: numb
       const reset = resetText(w, now, lang);
       return { label: windowLabel(w, lang), value: reset ? `${pct} · ${reset}` : pct, meter: w.used_percent === null ? undefined : w.used_percent / 100 };
     });
-  return rows.length ? { cmd: "usage", agent, rows } : { cmd: "usage", agent, rows, empty: t("notKnownYet", lang) };
+  return rows.length ? { cmd: "usage", agent, rows } : { cmd: "usage", agent, rows, empty: t(q?.source === "unsupported" ? "quotaNoReport" : "notKnownYet", lang) };
 }
 
 function signIn(p: ProviderStatus | undefined, lang: Lang): string {

@@ -9,6 +9,7 @@ const NOW = Math.floor(Date.now() / 1000);
 const win = (o: Record<string, unknown> = {}) => ({ id: "w", kind: "five_hour", window_mins: 300, bucket_name: null, used_percent: 94, resets_at: NOW + 4800, status: "ok", expired: false, ...o });
 const quota = (agent: string, windows: unknown[] = []) => ({ agent, windows, exhausted: false, warning: false, plan: null, fetched_at: 1, source: "live" });
 const fake = {
+  quotaReads: [] as string[],
   quotas: [] as unknown[],
   providers: [] as unknown[],
   catalogs: catalogs as { agent: string; status: string }[],
@@ -64,7 +65,7 @@ vi.mock("$lib/api", async () => {
     contextOf: () => Promise.resolve(null),
     quotaState: (agent: string) => Promise.resolve(quota(agent)),
     quotaStates: () => Promise.resolve(fake.quotas),
-    refreshQuota: (agent: string) => Promise.resolve(quota(agent)),
+    refreshQuota: (agent: string) => { fake.quotaReads.push(agent); return Promise.resolve(quota(agent)); },
     providerStatus: () => Promise.resolve(fake.providers),
     refreshProvider: (agent: string) => Promise.resolve({ agent, auth_status: "unknown", version: null, plan: null, login: "idle" }),
     login: (...a: unknown[]) => { fake.login(...a); return Promise.resolve(); },
@@ -261,5 +262,23 @@ describe("sign-in prompts", () => {
     await settle();
     expect(fake.login).toHaveBeenCalledWith("codex");
     expect(box()).not.toBeNull(); // the composer stays usable
+  });
+  it("an_agy_turn_that_ends_reads_agy_quota_again_and_another_agent_does_not", async () => {
+    await launch("agy");
+    const conv = await sendFirst();
+    fake.quotaReads.length = 0;
+    handlers.agent({ type: "turn_end", conv_id: conv, stop_reason: "end_turn" });
+    await frame();
+    await settle();
+    expect(fake.quotaReads).toEqual(["agy"]);
+  });
+  it("a_codex_turn_that_ends_reads_no_quota", async () => {
+    await launch("codex");
+    const conv = await sendFirst();
+    fake.quotaReads.length = 0;
+    handlers.agent({ type: "turn_end", conv_id: conv, stop_reason: "end_turn" });
+    await frame();
+    await settle();
+    expect(fake.quotaReads).toEqual([]);
   });
 });

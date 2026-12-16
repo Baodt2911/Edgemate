@@ -170,7 +170,8 @@ export interface QuotaState {
   plan: string | null;
   /** Unix seconds. */
   fetched_at: number;
-  source: "live" | "cache" | "none";
+  /** `unsupported`: this CLI cannot report quota (an agy older than `agy usage`). */
+  source: "live" | "cache" | "none" | "unsupported";
 }
 export type AuthStatus = "loading" | "not_found" | "signed_in" | "signed_out" | "unknown";
 export type LoginState = "idle" | "waiting" | "logging_out" | "failed" | "manual_required";

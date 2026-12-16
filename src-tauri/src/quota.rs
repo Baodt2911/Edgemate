@@ -40,6 +40,8 @@ pub enum QuotaSource {
     Live,
     Cache,
     None,
+    /// This CLI cannot say (an agy older than `usage`): the dock says so instead of "no figures yet".
+    Unsupported,
 }
 
 /// One limit window of an account.
@@ -87,8 +89,9 @@ impl QuotaState {
         for w in &mut s.windows {
             w.expired = w.resets_at.is_some_and(|r| r <= now);
         }
-        let live = || s.windows.iter().filter(|w| !w.expired);
-        let any_expired = s.windows.iter().any(|w| w.expired);
+        let counted = counted_windows(&s);
+        let live = || s.windows.iter().filter(|w| !w.expired && counted.contains(&w.id));
+        let any_expired = s.windows.iter().any(|w| w.expired && counted.contains(&w.id));
         let full = |w: &&QuotaWindow| w.status == WindowStatus::Rejected || w.used_percent.is_some_and(|p| p >= 100);
         let exhausted = live().any(|w| full(&w)) || (self.exhausted && !any_expired);
         let warning = live().any(|w| w.status == WindowStatus::Warning || w.used_percent.is_some_and(|p| p >= WARN_PERCENT));
@@ -96,6 +99,133 @@ impl QuotaState {
         s.warning = warning;
         s
     }
+}
+
+/// The windows that colour the ring and decide `warning`/`exhausted`. agy reports a group per model
+/// family (Gemini; Claude and GPT): when a Gemini group is there, only it counts, so a full group of
+/// models the user may never pick does not mark agy as out of quota (the popover lists them all).
+pub fn counted_windows(s: &QuotaState) -> Vec<String> {
+    let gemini = |w: &&QuotaWindow| w.id.to_ascii_lowercase().starts_with("gemini") || w.bucket_name.as_deref().is_some_and(|n| n.to_ascii_lowercase().starts_with("gemini"));
+    if s.agent == AgentKind::Agy && s.windows.iter().any(|w| gemini(&w)) {
+        return s.windows.iter().filter(gemini).map(|w| w.id.clone()).collect();
+    }
+    s.windows.iter().map(|w| w.id.clone()).collect()
+}
+
+/// What `agy usage --output-format json` printed.
+#[derive(Debug, PartialEq)]
+pub enum AgyUsage {
+    Windows(Vec<QuotaWindow>),
+    /// It answered as a model turn (an agy that takes `usage` for a prompt): never ask it again.
+    ModelTurn,
+    Unreadable,
+}
+
+/// Unix seconds of an RFC 3339 time (`2026-12-23T10:44:10Z`, fractions and offsets allowed).
+pub fn rfc3339_secs(t: &str) -> Option<i64> {
+    let b = t.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
+    let (y, mo, d, h, mi, se) = (num(0..4)?, num(5..7)?, num(8..10)?, num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 {
+        return None;
+    }
+    let mut rest = &t[19..];
+    if let Some(r) = rest.strip_prefix('.') {
+        let n = r.bytes().take_while(u8::is_ascii_digit).count();
+        if n == 0 {
+            return None;
+        }
+        rest = &r[n..];
+    }
+    let offset = match rest {
+        "Z" | "z" => 0,
+        _ => {
+            let sign = match rest.as_bytes().first()? {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let (oh, om) = (rest.get(1..3)?.parse::<i64>().ok()?, rest.get(4..6)?.parse::<i64>().ok()?);
+            if rest.len() != 6 || rest.as_bytes()[3] != b':' {
+                return None;
+            }
+            sign * (oh * 3600 + om * 60)
+        }
+    };
+    // Days from 1970-01-01 (Howard Hinnant's days_from_civil).
+    let y = if mo <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (mo + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3600 + mi * 60 + se - offset)
+}
+
+fn agy_window(group: &str, b: &Value) -> Option<QuotaWindow> {
+    if b.get("disabled").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let id = b.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+    let left = b.get("remaining_fraction").and_then(Value::as_f64).filter(|f| f.is_finite())?;
+    let (kind, mins) = match b.get("window").and_then(Value::as_str) {
+        Some("5h") => (WindowKind::FiveHour, Some(300)),
+        Some("weekly") => (WindowKind::SevenDay, Some(10080)),
+        _ => (WindowKind::Duration, None),
+    };
+    Some(QuotaWindow {
+        id: id.to_string(),
+        kind,
+        window_mins: mins,
+        bucket_name: Some(group.to_string()),
+        used_percent: Some(((1.0 - left) * 100.0).round().clamp(0.0, 100.0) as u32),
+        resets_at: b.get("reset_time").and_then(Value::as_str).and_then(rfc3339_secs),
+        status: WindowStatus::Ok,
+        expired: false,
+    })
+}
+
+/// A JSON object that is a model's answer, not the `usage` command's (it spent quota).
+fn is_model_turn(v: &Value) -> bool {
+    v.get("num_turns").and_then(Value::as_u64).is_some_and(|n| n > 0)
+        || v.get("conversation_id").and_then(Value::as_str).is_some_and(|c| !c.is_empty())
+        || v.get("denied_actions").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+}
+
+/// Read what `agy usage --output-format json` printed (one JSON object, on a line of its own or
+/// pretty-printed). Each group's buckets become windows named after the group.
+pub fn parse_agy_usage(out: &str) -> AgyUsage {
+    let whole = serde_json::from_str::<Value>(out.trim()).ok();
+    let lines = out.lines().filter(|l| l.trim_start().starts_with('{')).filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok());
+    let objects: Vec<Value> = whole.into_iter().chain(lines).collect();
+    let mut turn = false;
+    for v in &objects {
+        let cmd = v.get("command");
+        let usage = v.get("status").and_then(Value::as_str) == Some("SUCCESS") && cmd.and_then(|c| c.get("name")).and_then(Value::as_str) == Some("usage");
+        if let (true, Some(groups)) = (usage, cmd.and_then(|c| c.get("data")).and_then(|d| d.get("groups")).and_then(Value::as_array)) {
+            let mut windows = Vec::new();
+            for g in groups {
+                let (Some(name), Some(buckets)) = (g.get("name").and_then(Value::as_str), g.get("buckets").and_then(Value::as_array)) else { continue };
+                windows.extend(buckets.iter().filter_map(|b| agy_window(name, b)));
+            }
+            // Groups that all failed to read are not "no quota".
+            if !groups.is_empty() && windows.is_empty() {
+                return AgyUsage::Unreadable;
+            }
+            return AgyUsage::Windows(windows);
+        }
+        turn |= is_model_turn(v);
+    }
+    if turn { AgyUsage::ModelTurn } else { AgyUsage::Unreadable }
+}
+
+/// agy's quota as read now.
+pub fn from_agy(windows: Vec<QuotaWindow>, now: i64) -> QuotaState {
+    QuotaState { agent: AgentKind::Agy, windows, exhausted: false, warning: false, plan: None, fetched_at: now, source: QuotaSource::Live }
 }
 
 fn kind_from_mins(mins: Option<u64>) -> WindowKind {
@@ -216,34 +346,55 @@ pub fn merge_codex_push(prev: &QuotaState, params: &Value, now: i64) -> Option<Q
 /// `rateLimitType`). Unknown or missing keys are tolerated; a missing `utilization` is "unknown".
 pub fn apply_claude(prev: Option<QuotaState>, info: &Value, now: i64) -> QuotaState {
     let mut s = prev.unwrap_or_else(|| QuotaState::empty(AgentKind::Claude));
-    let ty = info.get("rateLimitType").and_then(Value::as_str);
-    let kind = match ty {
-        Some("five_hour") => WindowKind::FiveHour,
-        Some("seven_day") => WindowKind::SevenDay,
-        Some("seven_day_opus") => WindowKind::SevenDayOpus,
-        Some("seven_day_sonnet") => WindowKind::SevenDaySonnet,
-        Some("overage") => WindowKind::Overage,
-        _ => WindowKind::Duration,
-    };
-    let status = match info.get("status").and_then(Value::as_str) {
+    let status_of = |v: Option<&Value>| match v.and_then(Value::as_str) {
         Some("allowed_warning") => WindowStatus::Warning,
         Some("rejected") => WindowStatus::Rejected,
         _ => WindowStatus::Ok,
     };
-    let used = info.get("utilization").and_then(Value::as_f64).map(|u| (u.clamp(0.0, 1.0) * 100.0).round() as u32);
-    let w = QuotaWindow {
-        id: ty.unwrap_or("other").to_string(),
-        kind,
-        window_mins: None,
-        bucket_name: None,
-        used_percent: used,
-        resets_at: secs(info.get("resetsAt")),
-        status,
-        expired: false,
+    let window = |ty: Option<&str>, v: &Value| {
+        let (kind, mins) = match ty {
+            Some("five_hour") => (WindowKind::FiveHour, Some(300)),
+            Some("seven_day") => (WindowKind::SevenDay, Some(10080)),
+            Some("seven_day_opus") => (WindowKind::SevenDayOpus, Some(10080)),
+            Some("seven_day_sonnet") => (WindowKind::SevenDaySonnet, Some(10080)),
+            Some("overage") => (WindowKind::Overage, None),
+            _ => (WindowKind::Duration, None),
+        };
+        QuotaWindow {
+            id: ty.unwrap_or("other").to_string(),
+            kind,
+            window_mins: mins,
+            bucket_name: None,
+            used_percent: v.get("utilization").and_then(Value::as_f64).map(|u| (u.clamp(0.0, 1.0) * 100.0).round() as u32),
+            resets_at: secs(v.get("resetsAt")),
+            status: status_of(v.get("status")),
+            expired: false,
+        }
     };
-    match s.windows.iter_mut().find(|o| o.id == w.id) {
-        Some(old) => *old = w,
-        None => s.windows.push(w),
+    // Claude Code 2.1+ sends every window with its use in `unifiedWindows`; the top level is the
+    // one window the event is about, often without a percentage.
+    let mut fresh: Vec<QuotaWindow> = info
+        .get("unifiedWindows")
+        .and_then(Value::as_object)
+        .map(|m| m.iter().filter(|(_, v)| v.is_object()).map(|(k, v)| window(Some(k.as_str()), v)).collect())
+        .unwrap_or_default();
+    let ty = info.get("rateLimitType").and_then(Value::as_str);
+    match fresh.iter_mut().find(|w| Some(w.id.as_str()) == ty) {
+        // The event's own status wins (a rejection may only be said there).
+        Some(w) => {
+            let top = status_of(info.get("status"));
+            if top != WindowStatus::Ok {
+                w.status = top;
+            }
+        }
+        None => fresh.push(window(ty, info)),
+    }
+    for w in fresh {
+        match s.windows.iter_mut().find(|o| o.id == w.id) {
+            // A window the event names without a percentage keeps the one known.
+            Some(old) => *old = QuotaWindow { used_percent: w.used_percent.or(old.used_percent).filter(|_| w.resets_at == old.resets_at || w.used_percent.is_some()), ..w },
+            None => s.windows.push(w),
+        }
     }
     s.agent = AgentKind::Claude;
     s.source = QuotaSource::Live;
@@ -254,11 +405,14 @@ pub fn apply_claude(prev: Option<QuotaState>, info: &Value, now: i64) -> QuotaSt
 }
 
 /// The last quota state of each agent, kept in memory and in `quota.json` (Rust-only file: written
-/// atomically, a failed write keeps memory, a corrupt file is ignored). agy has no quota and is
-/// never stored.
+/// atomically, a failed write keeps memory, a corrupt file is ignored).
 pub struct QuotaStore {
     path: PathBuf,
     map: Mutex<HashMap<AgentKind, QuotaState>>,
+    /// Agents whose CLI cannot report quota (an old agy); `get` says so while nothing is stored.
+    unsupported: Mutex<std::collections::HashSet<AgentKind>>,
+    /// agy answered a usage read as a model turn: it is not asked again until the next start.
+    agy_turned: std::sync::atomic::AtomicBool,
     last_read: Mutex<HashMap<AgentKind, i64>>,
     /// Bumped by `clear`: a read started before it (the previous account) is not stored.
     generation: Mutex<HashMap<AgentKind, u64>>,
@@ -270,7 +424,6 @@ impl QuotaStore {
         let list: Vec<QuotaState> = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let map = list
             .into_iter()
-            .filter(|s| s.agent != AgentKind::Agy)
             .map(|mut s| {
                 s.source = QuotaSource::Cache;
                 for w in &mut s.windows {
@@ -279,7 +432,7 @@ impl QuotaStore {
                 (s.agent, s)
             })
             .collect();
-        Self { path, map: Mutex::new(map), last_read: Mutex::default(), generation: Mutex::default() }
+        Self { path, map: Mutex::new(map), unsupported: Mutex::default(), agy_turned: Default::default(), last_read: Mutex::default(), generation: Mutex::default() }
     }
 
     fn save(&self, map: &HashMap<AgentKind, QuotaState>) {
@@ -296,7 +449,35 @@ impl QuotaStore {
 
     /// The state as of `now` (already `effective`); empty when nothing is known.
     pub fn get(&self, agent: AgentKind, now: i64) -> QuotaState {
-        self.raw(agent).map_or_else(|| QuotaState::empty(agent), |s| s.effective(now))
+        self.raw(agent).map_or_else(
+            || {
+                let mut s = QuotaState::empty(agent);
+                if self.is_unsupported(agent) {
+                    s.source = QuotaSource::Unsupported;
+                }
+                s
+            },
+            |s| s.effective(now),
+        )
+    }
+
+    pub fn is_unsupported(&self, agent: AgentKind) -> bool {
+        self.unsupported.lock().unwrap().contains(&agent)
+    }
+
+    /// Mark (or clear) that `agent`'s CLI cannot report quota; true when this changed it.
+    pub fn set_unsupported(&self, agent: AgentKind, on: bool) -> bool {
+        let mut u = self.unsupported.lock().unwrap();
+        if on { u.insert(agent) } else { u.remove(&agent) }
+    }
+
+    /// agy answered a usage read as a model turn (it took `usage` for a prompt and spent quota).
+    pub fn agy_turned(&self) -> bool {
+        self.agy_turned.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn mark_agy_turned(&self) {
+        self.agy_turned.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Agy, Codex, Claude, in that order.
@@ -305,9 +486,6 @@ impl QuotaStore {
     }
 
     pub fn put(&self, state: QuotaState) {
-        if state.agent == AgentKind::Agy {
-            return;
-        }
         let mut m = self.map.lock().unwrap();
         m.insert(state.agent, state);
         self.save(&m);
@@ -321,7 +499,7 @@ impl QuotaStore {
     /// `put`, unless the agent's quota was cleared since `generation` was taken.
     pub fn put_if_current(&self, generation: u64, state: QuotaState) -> bool {
         let mut m = self.map.lock().unwrap();
-        if state.agent == AgentKind::Agy || self.generation(state.agent) != generation {
+        if self.generation(state.agent) != generation {
             return false;
         }
         m.insert(state.agent, state);
@@ -507,6 +685,30 @@ mod tests {
     }
 
     #[test]
+    fn claude_unified_windows_give_every_window_its_percentage() {
+        // A real rate_limit_event from Claude Code 2.1.348: the top level has no utilization.
+        let e = serde_json::json!({"status":"allowed","resetsAt":1797456600,"rateLimitType":"five_hour","overageStatus":"rejected","isUsingOverage":false,
+            "unifiedWindows":{"five_hour":{"utilization":0.11,"resetsAt":1797456600,"status":"allowed"},"seven_day":{"utilization":0.52,"resetsAt":1797465600,"status":"allowed"}},
+            "usageScopes":{"others":{"264d05e766ec":{"utilization":0,"resets_at":1797465600,"at_limit":false}}}});
+        let s = apply_claude(None, &e, 10);
+        let got: Vec<_> = s.windows.iter().map(|w| (w.id.as_str(), w.kind, w.used_percent, w.resets_at, w.window_mins)).collect();
+        assert_eq!(got, [("five_hour", WindowKind::FiveHour, Some(11), Some(1797456600), Some(300)), ("seven_day", WindowKind::SevenDay, Some(52), Some(1797465600), Some(10080))]);
+        assert!(!s.exhausted && !s.warning);
+        // A later event about one window without numbers keeps the percentage of that period.
+        let bare = serde_json::json!({"status":"allowed","resetsAt":1797456600,"rateLimitType":"five_hour"});
+        let s2 = apply_claude(Some(s.clone()), &bare, 20);
+        assert_eq!(s2.windows[0].used_percent, Some(11));
+        // ...but not across a new period.
+        let next = serde_json::json!({"status":"allowed","resetsAt":1797474600,"rateLimitType":"five_hour"});
+        assert_eq!(apply_claude(Some(s), &next, 30).windows[0].used_percent, None);
+        // A rejection said only at the top level marks the unified window.
+        let rej = serde_json::json!({"status":"rejected","resetsAt":1797456600,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":1.0,"resetsAt":1797456600,"status":"allowed"}}});
+        let s3 = apply_claude(None, &rej, 40);
+        assert_eq!(s3.windows[0].status, WindowStatus::Rejected);
+        assert!(s3.exhausted);
+    }
+
+    #[test]
     fn claude_event_without_utilization_is_unknown() {
         let s = apply_claude(None, &ev(Some("five_hour"), "allowed_warning", None, 1000), 1);
         assert_eq!(s.windows[0].used_percent, None, "missing is not 0%");
@@ -644,11 +846,78 @@ mod tests {
         // `get` is already effective.
         assert!(again.get(AgentKind::Claude, 10_000).windows[0].expired);
         assert!(!again.get(AgentKind::Claude, 10).windows[0].expired);
-        // agy never stores anything.
-        let mut agy = QuotaState::empty(AgentKind::Agy);
-        agy.windows = codex_state().windows;
-        st.put(agy);
-        assert!(st.get(AgentKind::Agy, 1).windows.is_empty());
+        // agy is stored like the others now that it reports quota.
+        st.put(from_agy(vec![agy_w("gemini-5h", "Gemini Models", WindowKind::FiveHour, 40, Some(9999))], 1));
+        assert_eq!(QuotaStore::new(d.path().to_path_buf()).raw(AgentKind::Agy).unwrap().windows.len(), 1);
+    }
+
+    fn agy_w(id: &str, group: &str, kind: WindowKind, used: u32, resets: Option<i64>) -> QuotaWindow {
+        QuotaWindow { id: id.into(), kind, window_mins: Some(if kind == WindowKind::FiveHour { 300 } else { 10080 }), bucket_name: Some(group.into()), used_percent: Some(used), resets_at: resets, status: WindowStatus::Ok, expired: false }
+    }
+
+    /// What agy 1.5.31 printed for `agy usage --output-format json` (one line).
+    const AGY_USAGE: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t95%\t2026-12-23T10:44:10Z\n","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit.","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.9506242871284485,"reset_time":"2026-12-23T10:44:10Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.9278140664100647,"reset_time":"2026-12-16T22:08:09Z"}]},{"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1},{"id":"3p-off","window":"5h","remaining_fraction":0.1,"disabled":true}]}]}}}"#;
+
+    #[test]
+    fn agy_usage_becomes_windows_named_after_their_group() {
+        let AgyUsage::Windows(w) = parse_agy_usage(AGY_USAGE) else { panic!("not read") };
+        assert_eq!(w.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"], "a disabled bucket is left out");
+        assert_eq!((w[0].kind, w[0].window_mins, w[0].used_percent, w[0].bucket_name.as_deref()), (WindowKind::SevenDay, Some(10080), Some(5), Some("Gemini Models")));
+        assert_eq!((w[1].kind, w[1].used_percent, w[1].resets_at), (WindowKind::FiveHour, Some(7), Some(1_797_458_889)));
+        assert_eq!((w[2].used_percent, w[2].resets_at, w[2].bucket_name.as_deref()), (Some(0), None, Some("Claude and GPT models")));
+        // Pretty-printed output and noise lines around it read the same.
+        let pretty = serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(AGY_USAGE).unwrap()).unwrap();
+        assert_eq!(parse_agy_usage(&pretty), parse_agy_usage(AGY_USAGE));
+        assert_eq!(parse_agy_usage(&format!("Checking for updates...\n{AGY_USAGE}\n")), parse_agy_usage(AGY_USAGE));
+    }
+
+    #[test]
+    fn an_agy_answer_that_is_a_model_turn_is_told_apart_and_garbage_is_unreadable() {
+        let turn = r#"{"conversation_id":"abc","status":"SUCCESS","response":"Here is your usage...","num_turns":1}"#;
+        assert_eq!(parse_agy_usage(turn), AgyUsage::ModelTurn);
+        assert_eq!(parse_agy_usage(r#"{"status":"SUCCESS","num_turns":0,"denied_actions":["x"]}"#), AgyUsage::ModelTurn);
+        assert_eq!(parse_agy_usage("not json"), AgyUsage::Unreadable);
+        assert_eq!(parse_agy_usage(r#"{"status":"ERROR","error":"not logged in"}"#), AgyUsage::Unreadable);
+        // Groups that are all unreadable are not "no quota"; no groups at all is.
+        assert_eq!(parse_agy_usage(r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"G","buckets":[{"id":"x"}]}]}}}"#), AgyUsage::Unreadable);
+        assert_eq!(parse_agy_usage(r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}"#), AgyUsage::Windows(vec![]));
+    }
+
+    #[test]
+    fn rfc3339_times_become_unix_seconds() {
+        assert_eq!(rfc3339_secs("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(rfc3339_secs("2026-12-23T10:44:10Z"), Some(1_798_022_650));
+        assert_eq!(rfc3339_secs("2026-12-23T10:44:10.123456Z"), Some(1_798_022_650));
+        assert_eq!(rfc3339_secs("2026-12-23T17:44:10+07:00"), Some(1_798_022_650));
+        assert_eq!(rfc3339_secs("2000-02-29T00:00:00Z"), Some(951_782_400));
+        for bad in ["", "2026-12-23", "2026-13-01T00:00:00Z", "2026-12-23T10:44:10", "2026-12-23T10:44:10+0700", "garbage-xx-yyTaa:bb:ccZ"] {
+            assert_eq!(rfc3339_secs(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_full_claude_group_in_agy_does_not_mark_it_out_of_quota_while_gemini_counts() {
+        let q = from_agy(vec![agy_w("gemini-5h", "Gemini Models", WindowKind::FiveHour, 40, None), agy_w("3p-5h", "Claude and GPT models", WindowKind::FiveHour, 100, None)], 1);
+        let e = q.effective(2);
+        assert!(!e.exhausted && !e.warning);
+        let q = from_agy(vec![agy_w("gemini-5h", "Gemini Models", WindowKind::FiveHour, 100, None), agy_w("3p-5h", "Claude and GPT models", WindowKind::FiveHour, 10, None)], 1);
+        assert!(q.effective(2).exhausted);
+        // Without a Gemini group every window counts.
+        let q = from_agy(vec![agy_w("3p-5h", "Claude and GPT models", WindowKind::FiveHour, 95, None)], 1);
+        assert!(q.effective(2).warning);
+    }
+
+    #[test]
+    fn an_agy_that_cannot_report_says_so_until_a_read_stores_numbers() {
+        let d = tempfile::tempdir().unwrap();
+        let st = QuotaStore::new(d.path().to_path_buf());
+        assert_eq!(st.get(AgentKind::Agy, 1).source, QuotaSource::None);
+        assert!(st.set_unsupported(AgentKind::Agy, true));
+        assert!(!st.set_unsupported(AgentKind::Agy, true), "no change the second time");
+        assert_eq!(st.get(AgentKind::Agy, 1).source, QuotaSource::Unsupported);
+        assert_eq!(st.get(AgentKind::Codex, 1).source, QuotaSource::None);
+        assert!(st.set_unsupported(AgentKind::Agy, false));
+        assert_eq!(st.get(AgentKind::Agy, 1).source, QuotaSource::None);
     }
 
     #[test]

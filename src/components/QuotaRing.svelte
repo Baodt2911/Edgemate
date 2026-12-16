@@ -30,7 +30,7 @@
   const otherState = (k: AgentKind): QuotaState => settled.find((q) => q.agent === k) ?? { agent: k, windows: [], exhausted: false, warning: false, plan: null, fetched_at: 0, source: "none" };
 </script>
 
-{#if show && agent !== "agy"}
+{#if show}
   <div class="rwrap">
     <RingGauge {pct} {level} label={mine?.exhausted ? "!" : pct === null ? "–" : String(pct)} title={[t("quotaTitle", lang), best && windowLabel(best, lang), pct !== null && pct + "%"].filter(Boolean).join(" · ")} expanded={shown} onclick={toggle} />
     {#if shown}
@@ -58,7 +58,7 @@
           {#if mine.windows.every((w) => w.expired)}<div class="rsub allold">{t("quotaAllExpired", lang)}</div>{/if}
           {#if mine.fetched_at > 0}<div class="rsub">{t("ctxUpdatedAt", lang, { time: clock(mine.fetched_at * 1000) })}</div>{/if}
         {:else}
-          <div class="rsub">{agent === "claude" ? t("quotaNone", lang) : t("quotaNoData", lang)}</div>
+          <div class="rsub">{mine?.source === "unsupported" ? t("quotaNoReport", lang) : agent === "claude" ? t("quotaNone", lang) : t("quotaNoData", lang)}</div>
         {/if}
         <div class="rothers" role="group" aria-label={t("quotaOthers", lang)}>
           {#each others as a (a.kind)}
@@ -68,7 +68,7 @@
             <div class="rother" style:--acc={a.accent}>
               <img class="agico" class:inv={a.invert} src={a.icon} alt="" />
               <span class="rname">{a.name}</span>
-              {#if a.kind !== "agy" && provider?.auth_status !== "not_found" && provider?.auth_status !== "signed_out" && w && w.used_percent !== null}
+              {#if provider?.auth_status !== "not_found" && provider?.auth_status !== "signed_out" && w && w.used_percent !== null}
                 <span class="rwn">{windowLabel(w, lang)}</span>
                 <div class="rbar"><i class={ringLevel(w.used_percent)} style:width={w.used_percent + "%"}></i></div>
                 <span class="rwp">{w.used_percent}%</span>

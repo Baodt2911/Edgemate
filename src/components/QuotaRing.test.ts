@@ -18,7 +18,21 @@ const open = () => { ring()!.click(); flushSync(); };
 afterEach(() => { if (app) unmount(app); app = null; document.body.innerHTML = ""; });
 
 describe("QuotaRing", () => {
-  it("hidden_for_agy", () => { render({ agent: "agy" }); expect(ring()).toBeNull(); });
+  it("agy_shows_its_gemini_group_and_lists_every_group", () => {
+    const gem = win({ id: "gemini-5h", bucket_name: "Gemini Models", used_percent: 30 });
+    const other = win({ id: "3p-5h", bucket_name: "Claude and GPT models", used_percent: 95 });
+    render({ agent: "agy", quotas: [q("agy", [gem, other]), q("codex", [win()]), q("claude")] });
+    expect(ring()!.textContent).toContain("30");
+    expect(ring()!.classList.contains("ok")).toBe(true);
+    open();
+    const names = [...document.body.querySelectorAll(".rpop .rwin .rwn")].map((e) => e.textContent);
+    expect(names).toEqual(["Gemini Models · 5 giờ", "Claude and GPT models · 5 giờ"]);
+  });
+  it("an_old_agy_says_it_cannot_report", () => {
+    render({ agent: "agy", quotas: [q("agy", [], { source: "unsupported" }), q("codex", [win()]), q("claude")] });
+    open();
+    expect(document.body.querySelector(".rpop")!.textContent).toContain("agy này không báo quota (cần agy 1.5.22 trở lên)");
+  });
   it("hidden_when_show_is_false", () => { render({ show: false }); expect(ring()).toBeNull(); });
   it("shows_best_window_percent_and_colour", () => {
     render({ quotas: [q("agy"), q("codex", [win({ id: "a", used_percent: 40 }), win({ id: "b", used_percent: 88 })]), q("claude")] });
@@ -50,7 +64,7 @@ describe("QuotaRing", () => {
     expect(pop.textContent).toContain("đặt lại sau 1 giờ");
     const rows = pop.querySelectorAll(".rother");
     expect(rows.length).toBe(2);
-    expect(rows[0].textContent).toContain("agy không báo quota");
+    expect(rows[0].textContent).toContain("chưa có số liệu");
     expect(pop.querySelector(".rp-h strong")!.textContent).toBe("Codex");
     expect(pop.querySelectorAll(".rp-h img, .rother img").length).toBe(3);
     expect(rows[0].querySelector(".rbar")).toBeNull();

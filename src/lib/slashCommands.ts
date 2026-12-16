@@ -17,9 +17,10 @@ export const TERMINAL_COMMANDS: Record<AgentKind, readonly string[]> = {
 
 const DOCK = ["new", "clear", "model", "resume", "usage", "status", "context", "login", "logout"] as const;
 
-/** Edgemate's own commands for `agent`: `/usage` only where Edgemate keeps that agent's quota. */
-export function dockCommands(agent: AgentKind): readonly string[] {
-  return agent === "agy" ? DOCK.filter((n) => n !== "usage") : DOCK;
+/** Edgemate's own commands for `agent` (the same for all: Edgemate keeps every agent's quota, agy's
+ *  from `agy usage`, so `/usage` never costs a turn). */
+export function dockCommands(_agent: AgentKind): readonly string[] {
+  return DOCK;
 }
 
 /** Edgemate's own first, then what the agent reported, then the TUI-only ones; a name appears once

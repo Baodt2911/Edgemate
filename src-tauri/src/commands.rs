@@ -373,7 +373,16 @@ pub fn refresh_all_catalogs(app: &AppHandle) {
         let providers = app.state::<Providers>().0.clone();
         for a in [AgentKind::Agy, AgentKind::Codex, AgentKind::Claude] {
             refresh(&app, a, cwd.clone());
-            providers.refresh(a);
+            if a == AgentKind::Agy {
+                // agy's quota needs its version (`agy usage` is new): read after its status.
+                let (app, providers) = (app.clone(), providers.clone());
+                tauri::async_runtime::spawn(async move {
+                    providers.refresh_now(AgentKind::Agy).await;
+                    refresh_quota_app(&app, AgentKind::Agy, false).await;
+                });
+            } else {
+                providers.refresh(a);
+            }
         }
     });
 }
@@ -734,8 +743,84 @@ pub async fn refresh_quota_with(store: &crate::quota::QuotaStore, mgr: &SessionM
     (store.get(agent, now), false)
 }
 
+/// The oldest agy that has `agy usage` (an older one would take `/usage` for a prompt).
+pub const AGY_USAGE_SINCE: &str = "1.5.22";
+
+/// Whether dotted version `v` is `min` or newer (`1.5.31` >= `1.5.22`).
+pub fn version_at_least(v: &str, min: &str) -> bool {
+    let parts = |s: &str| s.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let (a, b) = (parts(v), parts(min));
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y {
+            return x > y;
+        }
+    }
+    true
+}
+
+/// `agy usage --output-format json`: one short command, no session, no model turn.
+pub fn agy_usage_spec() -> crate::agent::launch::LaunchSpec {
+    crate::agent::launch::LaunchSpec {
+        permission: Default::default(),
+        kind: AgentKind::Agy,
+        program: "agy".into(),
+        args: ["usage", "--output-format", "json"].iter().map(|s| s.to_string()).collect(),
+        envs: vec![("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into())],
+    }
+}
+
+/// agy's quota after an attempt to read it (and whether what the dock shows changed). `version` is
+/// agy's as last read (None: not read yet, nothing is asked). An agy older than `usage` is marked
+/// unsupported; one that answers with a model turn is never asked again until the next start.
+pub async fn refresh_agy_quota_with<F, Fut>(store: &crate::quota::QuotaStore, version: Option<&str>, force: bool, now: i64, run: F) -> (crate::quota::QuotaState, bool)
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = crate::provider::OneShotResult>,
+{
+    use crate::quota::{from_agy, parse_agy_usage, AgyUsage};
+    let agent = AgentKind::Agy;
+    if store.agy_turned() {
+        return (store.get(agent, now), false);
+    }
+    let Some(v) = version else { return (store.get(agent, now), false) };
+    if !version_at_least(v, AGY_USAGE_SINCE) {
+        let changed = store.set_unsupported(agent, true);
+        return (store.get(agent, now), changed);
+    }
+    let mut changed = store.set_unsupported(agent, false);
+    if !store.due(agent, now, force) {
+        return (store.get(agent, now), changed);
+    }
+    store.note_read(agent, now);
+    let generation = store.generation(agent);
+    if let crate::provider::OneShotResult::Stdout(out) = run().await {
+        match parse_agy_usage(&out) {
+            AgyUsage::Windows(w) => changed |= store.put_if_current(generation, from_agy(w, now)),
+            AgyUsage::ModelTurn => {
+                store.mark_agy_turned();
+                changed |= store.set_unsupported(agent, true);
+            }
+            AgyUsage::Unreadable => {}
+        }
+    }
+    (store.get(agent, now), changed)
+}
+
 async fn refresh_quota_app(app: &AppHandle, agent: AgentKind, force: bool) -> crate::quota::QuotaState {
     let store = app.state::<Quotas>().0.clone();
+    if agent == AgentKind::Agy {
+        let version = app.state::<Providers>().0.status(AgentKind::Agy).version;
+        let now = now_secs_i64();
+        let (q, changed) = refresh_agy_quota_with(&store, version.as_deref(), force, now, || async {
+            crate::provider::run_oneshot(&agy_usage_spec(), std::time::Duration::from_secs(30), true).await
+        })
+        .await;
+        if changed {
+            let _ = app.emit("quota-updated", &q);
+        }
+        return q;
+    }
     let mgr = app.state::<Agents>().0.clone();
     let hub = app.state::<Probes>().0.clone();
     let cwd = allowed_dir(app, None);
@@ -851,14 +936,16 @@ pub fn agent_changed(app: &AppHandle, agent: AgentKind) {
 }
 
 /// Background quota read: every 10 minutes while the dock is visible, and when the dock is shown
-/// with an expired Codex window. Claude's numbers cannot be read without a turn; agy has none.
+/// with an expired window (Codex, agy). Claude's numbers cannot be read without a turn.
 pub fn start_quota_timer(app: AppHandle) {
     use tauri::Listener;
     let a = app.clone();
     app.listen("dock-shown", move |_| {
-        let expired = a.state::<Quotas>().0.get(AgentKind::Codex, now_secs_i64()).windows.iter().any(|w| w.expired);
-        if expired {
-            request_quota_read(&a, AgentKind::Codex, false);
+        for agent in [AgentKind::Codex, AgentKind::Agy] {
+            let expired = a.state::<Quotas>().0.get(agent, now_secs_i64()).windows.iter().any(|w| w.expired);
+            if expired {
+                request_quota_read(&a, agent, false);
+            }
         }
     });
     tauri::async_runtime::spawn(async move {
@@ -868,6 +955,7 @@ pub fn start_quota_timer(app: AppHandle) {
             tick.tick().await;
             if crate::dock::CURRENT.lock().unwrap().is_some() {
                 request_quota_read(&app, AgentKind::Codex, false);
+                request_quota_read(&app, AgentKind::Agy, false);
             }
         }
     });
@@ -1597,7 +1685,7 @@ mod tests {
         assert!(matches!(route_rate(&empty, AgentKind::Codex, &RateSource::CodexPush(json!({"rateLimits": w("codex", "C", 1)})), 6), RateRoute::Reread));
         assert!(empty.raw(AgentKind::Codex).is_none());
         assert!(matches!(route_rate(&empty, AgentKind::Codex, &RateSource::CodexReread, 6), RateRoute::Reread));
-        // agy has no quota: nothing is taken from it.
+        // agy's quota is read by `agy usage`, never taken from another agent's events.
         assert!(matches!(route_rate(&empty, AgentKind::Agy, &RateSource::CodexReread, 6), RateRoute::Nothing));
     }
 
@@ -2113,6 +2201,63 @@ mod tests {
     fn fake_codex(envs: &[(&str, String)]) -> crate::agent::launch::LaunchSpec {
         let f = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-codex.mjs");
         crate::agent::launch::LaunchSpec { permission: Default::default(), kind: AgentKind::Codex, program: "node".into(), args: vec![f.display().to_string()], envs: envs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
+    }
+
+    #[test]
+    fn versions_compare_by_number_not_text() {
+        assert!(version_at_least("1.5.31", "1.5.22"));
+        assert!(version_at_least("1.5.22", "1.5.22"));
+        assert!(version_at_least("1.10.0", "1.5.22"));
+        assert!(version_at_least("2", "1.5.22"));
+        assert!(!version_at_least("1.5.21", "1.5.22"));
+        assert!(!version_at_least("1.4.99", "1.5.22"));
+    }
+
+    #[test]
+    fn agy_usage_is_a_short_command_that_never_updates_agy() {
+        let s = agy_usage_spec();
+        assert_eq!((s.program.as_str(), s.args.clone()), ("agy", vec!["usage".to_string(), "--output-format".into(), "json".into()]));
+        assert!(s.envs.contains(&("AGY_CLI_DISABLE_AUTO_UPDATE".to_string(), "true".to_string())));
+    }
+
+    #[tokio::test]
+    async fn agy_quota_is_read_only_from_an_agy_that_has_usage_and_never_after_a_model_turn() {
+        use crate::provider::OneShotResult;
+        use crate::quota::QuotaSource;
+        let d = tempfile::tempdir().unwrap();
+        let st = crate::quota::QuotaStore::new(d.path().to_path_buf());
+        let ran = std::cell::Cell::new(0);
+        let usage = r#"{"status":"SUCCESS","num_turns":0,"conversation_id":"","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.75,"reset_time":"2026-12-16T22:08:09Z"}]}]}}}"#;
+        let out = |text: &'static str| { ran.set(ran.get() + 1); async move { OneShotResult::Stdout(text.into()) } };
+        // Version not read yet: nothing runs.
+        assert_eq!(refresh_agy_quota_with(&st, None, false, 1000, || out(usage)).await.1, false);
+        // Too old: nothing runs, the dock is told it cannot report.
+        let (q, changed) = refresh_agy_quota_with(&st, Some("1.5.21"), false, 1000, || out(usage)).await;
+        assert!(changed && q.source == QuotaSource::Unsupported && ran.get() == 0);
+        // New enough: the numbers.
+        let (q, changed) = refresh_agy_quota_with(&st, Some("1.5.31"), false, 1000, || out(usage)).await;
+        assert!(changed && ran.get() == 1);
+        assert_eq!((q.source, q.windows[0].used_percent, q.windows[0].bucket_name.as_deref()), (QuotaSource::Live, Some(25), Some("Gemini Models")));
+        // Within 60 s: not asked again unless forced.
+        refresh_agy_quota_with(&st, Some("1.5.31"), false, 1030, || out(usage)).await;
+        assert_eq!(ran.get(), 1);
+        // A model turn: agy is never asked again, even forced.
+        let turn = r#"{"status":"SUCCESS","num_turns":1,"conversation_id":"c1","response":"..."}"#;
+        refresh_agy_quota_with(&st, Some("1.5.31"), true, 1100, || out(turn)).await;
+        assert!(st.agy_turned() && ran.get() == 2);
+        refresh_agy_quota_with(&st, Some("1.5.31"), true, 1200, || out(usage)).await;
+        assert_eq!(ran.get(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_agy_read_started_before_a_sign_out_is_not_stored() {
+        use crate::provider::OneShotResult;
+        let d = tempfile::tempdir().unwrap();
+        let st = crate::quota::QuotaStore::new(d.path().to_path_buf());
+        let usage = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.5}]}]}}}"#;
+        let (_, changed) = refresh_agy_quota_with(&st, Some("1.5.31"), true, 1000, || { st.clear(AgentKind::Agy); async { OneShotResult::Stdout(usage.into()) } }).await;
+        assert!(!changed);
+        assert!(st.raw(AgentKind::Agy).is_none());
     }
 
     #[tokio::test]
