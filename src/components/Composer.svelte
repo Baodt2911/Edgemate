@@ -9,7 +9,7 @@
   import { acceptAt, rank, trigger, type Trigger } from "$lib/autocomplete";
   import { classify, commandsFor, dockCommands, type SlashCommand } from "$lib/slashCommands";
   import UnknownCommandBar from "./UnknownCommandBar.svelte";
-  import { browse, type Browse } from "$lib/inputHistory";
+  import { browse, IDLE, type Browse } from "$lib/inputHistory";
   import { submitDraft } from "$lib/draft";
   import Suggest, { type SuggestItem } from "./Suggest.svelte";
 
@@ -216,6 +216,7 @@
       saving = held.size;
     }
     closeUnknown();
+    hist = IDLE; // another chat's draft: its own history
     text = v;
     atts = images;
     ta?.focus();
@@ -225,7 +226,9 @@
     ta?.focus({ preventScroll: true });
   }
   export function draft(): { text: string; atts: Att[]; held?: [number, number][] } {
-    return held.size ? { text, atts, held: [...held.entries()] } : { text, atts };
+    // While a recalled message is shown, the chat's draft is still the one the user was typing.
+    const t = browsing() ? hist.draft : text;
+    return held.size ? { text: t, atts, held: [...held.entries()] } : { text: t, atts };
   }
 
   async function caretTo(pos: number) {
@@ -332,9 +335,14 @@
 
   /** Typing may delete or duplicate a token: re-derive the images and keep the caret in place. */
   /** Where Up/Down are in the earlier messages (typing leaves them: the text is the user's now). */
-  let hist: Browse = { at: -1, draft: "" };
+  let hist: Browse = IDLE;
+  /** The text in the editor is a recalled message the user has not changed. */
+  const browsing = () => hist.at >= 0 && text === hist.shown;
   function recall(dir: "up" | "down"): boolean {
-    if (atts.length) return false;
+    // Never with images, or while an image is still being read into the draft.
+    if (atts.length || saving > 0 || hasPlaces(text)) return false;
+    // Edited since it was recalled (typing, a drop): the text is the user's own now.
+    if (hist.at >= 0 && text !== hist.shown) hist = IDLE;
     const r = browse(hist, dir, sent, text);
     if (!r) return false;
     hist = r.state;
@@ -343,7 +351,7 @@
     return true;
   }
   function input() {
-    hist = { at: -1, draft: "" };
+    if (hist.at >= 0 && text !== hist.shown) hist = IDLE;
     closeUnknown();
     queueMicrotask(updateAc);
     if (atts.length === 0) return;
@@ -378,6 +386,8 @@
     if (r.text === "" && r.atts.length === 0) closeAc();
     text = r.text;
     atts = r.atts;
+    // Sent: the history starts over (a refused send keeps the way back to the draft).
+    if (r.text === "" && r.atts.length === 0) hist = IDLE;
   }
   /** Moving the caret with the keyboard re-reads the suggestion trigger. */
   function keyup(e: KeyboardEvent) {
@@ -397,12 +407,14 @@
       // Ctrl+Enter always sends (into the running answer): a suggestion is picked with Enter or Tab.
       if (acItems.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey))) { e.preventDefault(); pickAc(acSel); return; }
     }
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); hist = { at: -1, draft: "" }; submit(e.ctrlKey || e.metaKey); return; }
-    // Up on the first line / Down on the last one: the messages sent before (as the CLIs do).
-    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && ta) {
-      const caret = ta.selectionStart ?? 0;
-      const edge = e.key === "ArrowUp" ? !text.slice(0, caret).includes("\n") : !text.slice(ta.selectionEnd ?? caret).includes("\n");
-      if (edge && recall(e.key === "ArrowUp" ? "up" : "down")) e.preventDefault();
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(e.ctrlKey || e.metaKey); return; }
+    // The messages sent before, as the CLIs do: Up from an empty editor or the very start of the
+    // text, Up/Down again while a recalled message is shown unchanged. Anywhere else (a wrapped
+    // line, a multi-line draft) the arrows move the caret; a `/ $ @` trigger keeps them too.
+    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !trig && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && ta) {
+      const atStart = (ta.selectionStart ?? 0) === 0 && (ta.selectionEnd ?? 0) === 0;
+      const may = browsing() || (e.key === "ArrowUp" && (text === "" || atStart));
+      if (may && recall(e.key === "ArrowUp" ? "up" : "down")) e.preventDefault();
     }
   }
 </script>

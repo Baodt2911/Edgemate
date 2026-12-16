@@ -280,7 +280,13 @@
     if (all(".switchline .sw").length !== 14) throw Error("each switch line names both agents");
     if (all(".who img.agico").length !== 8) throw Error("each answer shows its agent icon");
     // A short sent message is as wide as its text, not the whole column.
-    { const me = all(".msg.me")[0], col = q(".chat").clientWidth; if (me.getBoundingClientRect().width > col * 0.6) throw Error("a short sent message spans the column: " + me.getBoundingClientRect().width + " of " + col); }
+    {
+      const me = all(".msg.me")[0], row = me.closest(".merow").getBoundingClientRect(), r = me.getBoundingClientRect();
+      if (r.width > row.width * 0.6) throw Error("a short sent message spans the column: " + r.width + " of " + row.width);
+      if (Math.abs(r.right - row.right) > 1) throw Error("a sent message is not right-aligned: " + r.right + " vs " + row.right);
+      const copy = me.closest(".merow").querySelector(".mecopy").getBoundingClientRect();
+      if (copy.top < r.bottom - 1 || Math.abs(copy.right - (r.right - 2)) > 2) throw Error("the copy button is not under the message, right-aligned");
+    }
     // Edgemate's own /usage: a local card, no message, nothing sent.
     {
       const before = calls("send_prompt"), msgs = all(".msg").length;

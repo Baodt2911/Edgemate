@@ -267,6 +267,51 @@ describe("composer / earlier messages with Up and Down", () => {
     await press("ArrowUp");
     expect(ta().value).toBe("line one\nline two");
   });
+  it("Up recalls only from an empty editor, the start of the text, or while browsing (never inside a soft-wrapped line)", async () => {
+    render({ sent: ["old"] });
+    await type("a long single line that the editor wraps on screen");
+    caretTo(30);
+    await press("ArrowUp");
+    expect(ta().value).toBe("a long single line that the editor wraps on screen");
+    await press("ArrowDown");
+    expect(ta().value).toBe("a long single line that the editor wraps on screen");
+  });
+  it("a suggestion trigger with no matches still keeps Up away from the history", async () => {
+    render({ sent: ["old"] });
+    await type("/zzzz");
+    await press("ArrowUp");
+    expect(ta().value).toBe("/zzzz");
+  });
+  it("a new draft (another chat) ends browsing: Down never brings the other chat's draft", async () => {
+    render({ sent: ["old"] });
+    await type("mine");
+    caretTo(0);
+    await press("ArrowUp");
+    (app as unknown as { setDraft: (t: string, a: unknown[]) => void }).setDraft("", []);
+    flushSync();
+    await press("ArrowDown");
+    expect(ta().value).toBe("");
+  });
+  it("while browsing, the draft kept for the chat is the user's own, not the recalled text", async () => {
+    render({ sent: ["old"] });
+    await type("mine");
+    caretTo(0);
+    await press("ArrowUp");
+    expect(ta().value).toBe("old");
+    expect((app as unknown as { draft: () => { text: string } }).draft().text).toBe("mine");
+  });
+  it("a refused send of a recalled message keeps the way back to the draft", async () => {
+    const s = render({ sent: ["old"] });
+    s.onsend.mockReturnValue(false);
+    await type("mine");
+    caretTo(0);
+    await press("ArrowUp");
+    await press("Enter");
+    expect(ta().value).toBe("old");
+    caretTo(3);
+    await press("ArrowDown");
+    expect(ta().value).toBe("mine");
+  });
   it("Up in an open suggestion list moves in the list", async () => {
     render({ sent: ["old"] });
     await type("/");
