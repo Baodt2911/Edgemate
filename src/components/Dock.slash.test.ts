@@ -25,6 +25,7 @@ const fake = {
   refreshProvider: vi.fn(),
   refreshCatalog: vi.fn(),
   saved: [] as unknown[],
+  answerApproval: vi.fn(),
 };
 vi.mock("$lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
@@ -53,6 +54,7 @@ vi.mock("$lib/api", async () => {
     cancelLogin: () => Promise.resolve(),
     logout: (a: string) => { fake.logout(a); return Promise.resolve(); },
     setPermission: () => Promise.resolve(config),
+    answerApproval: (...a: unknown[]) => { fake.answerApproval(...a); return Promise.resolve(); },
     openCliTerminal: (...a: unknown[]) => { fake.openCliTerminal(...a); return fake.terminalFails ? Promise.reject(fake.terminalFails) : Promise.resolve(); },
     hotkeyError: () => Promise.resolve(null),
     dockVisible: () => Promise.resolve(true),
@@ -131,6 +133,7 @@ beforeEach(() => {
   fake.importDrop.mockClear();
   fake.sendPrompt.mockClear();
   fake.closeConversation.mockClear();
+  fake.answerApproval.mockClear();
   for (const f of [fake.openCliTerminal, fake.login, fake.logout, fake.refreshProvider, fake.refreshCatalog]) f.mockClear();
   fake.terminalFails = false;
   fake.saved = [];
@@ -355,5 +358,52 @@ describe("dock / commands", () => {
     const last = JSON.stringify(fake.saved.at(-1) ?? null);
     expect(last).toContain("/nope");
     expect(last).not.toContain("Not known yet");
+  });
+});
+
+describe("dock / permission requests", () => {
+  async function asking() {
+    await firstLaunch("claude");
+    await command("hi");
+    const conv = fake.sendPrompt.mock.calls[0][0] as string;
+    handlers.agent({ type: "approval", conv_id: conv, id: "a1", kind: "command", title: "rm -rf build", always: true });
+    await new Promise((r) => setTimeout(r, 50));
+    await settle();
+    return conv;
+  }
+  it("a request shows a card in the running answer, answered through Rust", async () => {
+    const conv = await asking();
+    expect(document.querySelector(".ap-card")).not.toBeNull();
+    (document.querySelector(".ap-card .ap-deny") as HTMLButtonElement).click();
+    await settle();
+    expect(fake.answerApproval).toHaveBeenCalledWith(conv, "a1", "deny");
+    handlers.agent({ type: "approval_done", conv_id: conv, id: "a1" });
+    await new Promise((r) => setTimeout(r, 50));
+    await settle();
+    expect(document.querySelector(".ap-card")).toBeNull();
+  });
+  it("a waiting card survives hide and show", async () => {
+    await asking();
+    handlers.hidden(undefined);
+    await settle();
+    handlers.shown(undefined);
+    await settle();
+    expect(document.querySelector(".ap-card")).not.toBeNull();
+  });
+  it("a card going away with its button focused hands the focus to the editor first", async () => {
+    const conv = await asking();
+    (document.querySelector(".ap-card .ap-once") as HTMLButtonElement).focus();
+    const cardThere: boolean[] = [];
+    const focus = HTMLTextAreaElement.prototype.focus;
+    HTMLTextAreaElement.prototype.focus = function (this: HTMLTextAreaElement, o?: FocusOptions) { cardThere.push(document.querySelector(".ap-card") !== null); return focus.call(this, o); };
+    try {
+      handlers.agent({ type: "approval_done", conv_id: conv, id: "a1" });
+      await new Promise((r) => setTimeout(r, 50));
+      await settle();
+    } finally {
+      HTMLTextAreaElement.prototype.focus = focus;
+    }
+    expect(document.querySelector(".ap-card")).toBeNull();
+    expect(cardThere[0]).toBe(true);
   });
 });

@@ -193,6 +193,8 @@ export const cancelLogin = (agent: AgentKind) => invoke<void>("cancel_login", { 
 /** Errors: busy, not_found, failed. */
 export const logout = (agent: AgentKind) => invoke<void>("logout", { agent });
 /** An agent's permission mode; Rust refuses a mode its CLI does not support. */
+/** The user's answer to a permission request (a request no longer waiting gives `not_found`). */
+export const answerApproval = (conv: string, id: string, answer: "once" | "always" | "deny") => invoke<void>("answer_approval", { conv, id, answer });
 export const setPermission = (agent: AgentKind, mode: PermissionMode) => invoke<AppConfig>("set_permission", { agent, mode });
 /** Open the agent's own CLI in a terminal in the chat's folder (Rust reads a saved chat's own folder; `folder` counts only for a new chat), for `/` commands only its TUI has. */
 export const openCliTerminal = (agent: AgentKind, conv: string | null, folder: string | null) => invoke<void>("open_cli_terminal", { agent, conv, folder });

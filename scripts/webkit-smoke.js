@@ -84,6 +84,7 @@
         case "switch_agent": switches.push(args.choice.agent); return;
         case "steer_prompt": return;
         case "open_cli_terminal": return;
+        case "answer_approval": return;
         case "set_permission": config.permissions = { ...config.permissions, [args.agent]: args.mode }; return config;
         case "send_prompt":
           window.__lastConv = args.convId;

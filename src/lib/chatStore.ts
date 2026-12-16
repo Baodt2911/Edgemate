@@ -14,7 +14,12 @@ export type AgentEvent =
   | { type: "tool_done"; conv_id: string; call_id: string; output: string; exit_code: number | null; ok: boolean }
   | { type: "turn_end"; conv_id: string; stop_reason: string }
   | { type: "error"; conv_id: string; code: ErrorCode; hint?: string | null }
-  | { type: "notice"; conv_id: string; code: string };
+  | { type: "notice"; conv_id: string; code: string }
+  | { type: "approval"; conv_id: string; id: string; kind: ToolKind; title: string; always: boolean }
+  | { type: "approval_done"; conv_id: string; id: string };
+
+/** A permission request waiting for the user (live only: never stored). */
+export type Approval = { id: string; kind: ToolKind; title: string; always: boolean };
 
 export type TaskKind = "subagent" | "shell" | "other";
 export type TaskState = "running" | "done" | "failed" | "stopped";
@@ -57,6 +62,8 @@ export interface ChatState {
   messages: Msg[];
   running: boolean;
   error?: { code: ErrorCode; hint?: string | null };
+  /** Permission requests of the running turn that wait for the user. */
+  approvals?: Approval[];
 }
 
 export function createChat(convId: string): ChatState {
@@ -204,9 +211,13 @@ export function applyEvent(s: ChatState, ev: AgentEvent, now = Date.now()): Chat
         }),
       };
     case "turn_end":
-      return { ...s, running: false, messages: patchLast(s, (m) => ended(m, now, "done")) };
+      return { ...s, running: false, approvals: [], messages: patchLast(s, (m) => ended(m, now, "done")) };
     case "error":
-      return { ...s, running: false, messages: patchLast(s, (m) => ended(m, now, "error")), error: { code: ev.code, hint: ev.hint } };
+      return { ...s, running: false, approvals: [], messages: patchLast(s, (m) => ended(m, now, "error")), error: { code: ev.code, hint: ev.hint } };
+    case "approval":
+      return { ...s, approvals: [...(s.approvals ?? []).filter((a) => a.id !== ev.id), { id: ev.id, kind: ev.kind, title: ev.title, always: ev.always }] };
+    case "approval_done":
+      return { ...s, approvals: (s.approvals ?? []).filter((a) => a.id !== ev.id) };
     case "notice": {
       // Insert just before the in-progress assistant message of this turn.
       const msgs = s.messages.slice();

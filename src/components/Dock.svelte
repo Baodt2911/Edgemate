@@ -43,6 +43,7 @@
   import { contextCard, statusCard, usageCard, type Card } from "$lib/commandCard";
   import { sendableNow } from "$lib/slashCommands";
   import CommandCard from "./CommandCard.svelte";
+  import ApprovalCard from "./ApprovalCard.svelte";
   import { createTurnTracker, nextRequestId } from "$lib/turns";
 
   let lang = $state<Lang>(detectLanguage(navigator.language));
@@ -381,6 +382,9 @@
     // A chat not on screen is read from the history when opened; a finished followed turn
     // stays as its final snapshot shows it until the next send.
     if (e.conv_id !== chat.convId || finalizing === e.conv_id || closed === e.conv_id) return;
+    // A permission card about to go (answered, the turn ended): a focused button hands the focus
+    // to the editor first (WebKitGTK aborts when a focused element is removed).
+    if ((e.type === "approval_done" || e.type === "turn_end" || e.type === "error") && document.activeElement?.closest(".ap-card")) editor()?.focus({ preventScroll: true });
     enqueue({ e, view });
   }
   function showToast(msg: string, ms = 6000) { toast = msg; setTimeout(() => (toast = null), ms); }
@@ -1145,6 +1149,13 @@
     else if (cmd === "resume") { if (!historyOpen) toggleHistory(); }
     else newChat();
   }
+  /** Permission requests answered and on their way to the CLI (their cards wait to go). */
+  let approvalBusy = $state<Set<string>>(new Set());
+  function answerApproval(id: string, a: "once" | "always" | "deny") {
+    approvalBusy = new Set([...approvalBusy, id]);
+    // A request no longer waiting (Stop came first) is not an error: its card goes with the event.
+    api.answerApproval(chat.convId, id, a).catch(() => {});
+  }
   /** Which of `/usage`, `/status`, `/context` is shown, for which agent: local, never sent, stored
    *  or checkpointed. The card itself follows the data as it arrives (a quota read, the context). */
   let cardFor = $state<{ cmd: Card["cmd"]; agent: api.AgentKind } | null>(null);
@@ -1424,6 +1435,9 @@
     {/if}
     {#each collapseSwitchNotices(chat.messages) as { m, i, from } (chat.convId + ":" + i)}
       <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} tools={m.tools} startedAt={m.startedAt} elapsedMs={m.elapsedMs} thinking={m.thinking ?? false} tasks={m.tasks ?? []} plan={m.plan} agentStatus={m.agentStatus} now={nowMs} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} {from} {folder} />
+    {/each}
+    {#each chat.approvals ?? [] as ap (ap.id)}
+      <ApprovalCard {lang} {agentName} kind={ap.kind} title={ap.title} always={ap.always} busy={approvalBusy.has(ap.id)} {folder} onanswer={(a) => answerApproval(ap.id, a)} />
     {/each}
     {#if card}<CommandCard {card} {lang} onclose={closeCard} />{/if}
     {#if chat.error}

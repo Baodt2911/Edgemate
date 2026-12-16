@@ -45,6 +45,7 @@ vi.mock("$lib/api", async () => {
     cancelLogin: () => Promise.resolve(),
     logout: () => Promise.resolve(),
     setPermission: () => Promise.resolve(config),
+    answerApproval: () => Promise.resolve(),
     openCliTerminal: () => Promise.resolve(),
     hotkeyError: () => Promise.resolve(null),
     dockVisible: () => Promise.resolve(true),
