@@ -4,7 +4,7 @@
   const keys = { toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" };
   const config = {
     language: "vi", default_agent: "codex", last_agent: "codex", default_cwd: "/mock",
-    dock_width: 420, choices: {}, show_quota: true, glass_opacity: 100, autostart: false,
+    dock_width: 420, choices: {}, show_quota: true, glass_opacity: 100, autostart: false, permissions: { claude: "full", codex: "full", agy: "full" },
     hotkey_toggle: keys.toggle, hotkey_new_chat: keys.new_chat, hotkey_model: keys.model,
   };
   const efforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
@@ -84,6 +84,7 @@
         case "switch_agent": switches.push(args.choice.agent); return;
         case "steer_prompt": return;
         case "open_cli_terminal": return;
+        case "set_permission": config.permissions = { ...config.permissions, [args.agent]: args.mode }; return config;
         case "send_prompt":
           window.__lastConv = args.convId;
           setTimeout(async () => {

@@ -6,7 +6,8 @@
   import * as api from "$lib/api";
   import { planLabel } from "$lib/quota";
   import { checkCliCmd } from "$lib/install";
-  import type { AgentKind, AppConfig, ProviderStatus } from "$lib/api";
+  import { MODE_LABEL, modesFor } from "$lib/permissions";
+  import type { AgentKind, AppConfig, PermissionMode, ProviderStatus } from "$lib/api";
 
   /** The settings panel (over the chat). Every change is saved at once; the page shows the config Rust returns. */
   let { initialTab = "general", lang, cfg, providers, bounds, glassAvailable, confirming = $bindable(null), resetTick = 0, onrecording, onglasspreview, onclose, onconfig, onprovider, onlogin, oncancel, ontoast }: {
@@ -91,6 +92,11 @@
   function openProvider() {
     tab = "provider";
     for (const a of AGENTS) refresh(a.kind);
+  }
+  /** An agent's permission mode: Rust keeps it (and refuses one the CLI lacks). */
+  function setMode(a: AgentKind, m: PermissionMode) {
+    if (cfg.permissions?.[a] === m) return;
+    api.setPermission(a, m).then(onconfig, () => ontoast(t("err_history", lang)));
   }
   async function signOut(a: AgentKind) {
     confirming = null;
@@ -183,6 +189,15 @@
             </button>
           </div>
           <div class={["pstatus", p?.auth_status === "signed_in" && "ok", p?.auth_status === "signed_out" && "off"]}>{statusText(p)}</div>
+          <div class="perm" role="radiogroup" aria-label={t("permLabel", lang) + " · " + a.name}>
+            <span class="permh">{t("permLabel", lang)} <em>{t("permNextSession", lang)}</em></span>
+            <div class="seg full">
+              {#each modesFor(a.kind) as m (m)}
+                {@const on = (cfg.permissions?.[a.kind] ?? "full") === m}
+                <button type="button" role="radio" class={[on && "on"]} aria-checked={on} data-value={m} onclick={() => setMode(a.kind, m)}>{t(MODE_LABEL[m], lang)}</button>
+              {/each}
+            </div>
+          </div>
           {#if p?.auth_status === "not_found"}
             {@const checkCmd = checkCliCmd(a.cli)}
             <button type="button" class="hintcmd" title={t("copy", lang)} onclick={() => copy(checkCmd)}><code>{checkCmd}</code></button>

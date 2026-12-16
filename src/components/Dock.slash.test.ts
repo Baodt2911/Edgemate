@@ -52,6 +52,7 @@ vi.mock("$lib/api", async () => {
     login: (a: string) => { fake.login(a); return Promise.resolve(); },
     cancelLogin: () => Promise.resolve(),
     logout: (a: string) => { fake.logout(a); return Promise.resolve(); },
+    setPermission: () => Promise.resolve(config),
     openCliTerminal: (...a: unknown[]) => { fake.openCliTerminal(...a); return fake.terminalFails ? Promise.reject(fake.terminalFails) : Promise.resolve(); },
     hotkeyError: () => Promise.resolve(null),
     dockVisible: () => Promise.resolve(true),

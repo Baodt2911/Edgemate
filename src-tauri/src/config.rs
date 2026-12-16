@@ -41,6 +41,60 @@ pub fn choice_is_sane(model: &str, effort: Option<&str>) -> bool {
     ok(model, 200) && effort.is_none_or(|e| ok(e, 64))
 }
 
+/// What an agent may do without asking (Settings → Provider, per agent). Full access is what
+/// Edgemate always did, and stays the default.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    /// Every action the CLI would ask about waits for the user.
+    Ask,
+    /// File edits go ahead; other actions wait for the user.
+    AcceptEdits,
+    /// The CLI's own automatic review decides; what it refers comes to the user.
+    ApproveForMe,
+    #[default]
+    Full,
+}
+
+/// The modes an agent's CLI supports (agy has no edit-only or automatic-review mode).
+pub fn modes_for(agent: AgentKind) -> &'static [PermissionMode] {
+    use PermissionMode::*;
+    match agent {
+        AgentKind::Agy => &[Ask, Full],
+        AgentKind::Claude | AgentKind::Codex => &[Ask, AcceptEdits, ApproveForMe, Full],
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct Permissions {
+    pub claude: PermissionMode,
+    pub codex: PermissionMode,
+    pub agy: PermissionMode,
+}
+
+impl Permissions {
+    pub fn of(&self, agent: AgentKind) -> PermissionMode {
+        match agent {
+            AgentKind::Claude => self.claude,
+            AgentKind::Codex => self.codex,
+            AgentKind::Agy => self.agy,
+        }
+    }
+    /// Set `agent`'s mode; false (nothing changed) when its CLI does not support it.
+    pub fn set(&mut self, agent: AgentKind, mode: PermissionMode) -> bool {
+        if !modes_for(agent).contains(&mode) {
+            return false;
+        }
+        match agent {
+            AgentKind::Claude => self.claude = mode,
+            AgentKind::Codex => self.codex = mode,
+            AgentKind::Agy => self.agy = mode,
+        }
+        true
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct AppConfig {
@@ -58,6 +112,8 @@ pub struct AppConfig {
     pub glass_opacity: u8,
     pub show_quota: bool,
     pub autostart: bool,
+    /// Each agent's permission mode; a config written before it existed loads as Full access.
+    pub permissions: Permissions,
 }
 
 /// Default keyboard shortcuts for an operating system.
@@ -101,6 +157,7 @@ impl Default for AppConfig {
             glass_opacity: 100,
             show_quota: true,
             autostart: false,
+            permissions: Permissions::default(),
         }
     }
 }
@@ -342,6 +399,28 @@ mod tests {
         // A drag or a saved width of 52 would squeeze the expanded dock for good.
         assert_eq!(clamp_width(RAIL_WIDTH, 1920), 320);
         assert_eq!(clamp_width(RAIL_WIDTH, 800), 320);
+    }
+
+    #[test]
+    fn permission_modes_default_to_full_and_old_configs_load() {
+        let c: AppConfig = serde_json::from_str(r#"{"dock_width": 420}"#).unwrap();
+        assert_eq!(c.permissions, Permissions { claude: PermissionMode::Full, codex: PermissionMode::Full, agy: PermissionMode::Full });
+        assert_eq!(c.permissions.of(AgentKind::Codex), PermissionMode::Full);
+        let j = serde_json::to_value(PermissionMode::ApproveForMe).unwrap();
+        assert_eq!(j, serde_json::json!("approve_for_me"));
+    }
+
+    #[test]
+    fn each_agent_offers_only_what_its_cli_supports() {
+        use PermissionMode::*;
+        assert_eq!(modes_for(AgentKind::Claude), &[Ask, AcceptEdits, ApproveForMe, Full]);
+        assert_eq!(modes_for(AgentKind::Codex), &[Ask, AcceptEdits, ApproveForMe, Full]);
+        assert_eq!(modes_for(AgentKind::Agy), &[Ask, Full]);
+        let mut p = Permissions::default();
+        assert!(p.set(AgentKind::Claude, AcceptEdits));
+        assert_eq!(p.claude, AcceptEdits);
+        assert!(!p.set(AgentKind::Agy, AcceptEdits), "agy has no Accept edits");
+        assert_eq!(p.agy, Full);
     }
 
     #[test]

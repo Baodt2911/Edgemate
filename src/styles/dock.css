@@ -437,3 +437,10 @@ button{font:inherit;color:inherit}
 .cmdcard .ccm{grid-column:2;height:4px;border-radius:2px;background:rgba(255,255,255,.12);overflow:hidden}
 .cmdcard .ccm>i{display:block;height:100%;background:var(--acc)}
 .cmdcard .cce{color:var(--mut)}
+
+/* A provider card's permission mode: a label line, then the modes as one segmented row that may wrap. */
+.pcard .perm{margin-top:8px;display:flex;flex-direction:column;gap:5px}
+.pcard .permh{font-size:12px;color:var(--mut)}
+.pcard .permh em{font-style:normal;opacity:.75;margin-left:4px}
+.pcard .perm .seg{flex-wrap:wrap}
+.pcard .perm .seg button{white-space:nowrap}

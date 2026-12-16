@@ -11,13 +11,15 @@ const api = vi.hoisted(() => ({
   setDockWidth: vi.fn(),
   setHotkey: vi.fn(),
   defaultHotkeys: vi.fn(),
+  setPermission: vi.fn(),
 }));
 vi.mock("$lib/api", () => api);
 const { default: Settings } = await import("./Settings.svelte");
 
 const cfg = (o: Partial<AppConfig> = {}): AppConfig => ({
   hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "vi", default_agent: "agy", default_cwd: "/home/u", last_agent: "claude",
-  choices: {}, hotkey_new_chat: "Ctrl+N", hotkey_model: "Ctrl+Shift+M", glass_opacity: 100, show_quota: true, autostart: false, ...o,
+  choices: {}, hotkey_new_chat: "Ctrl+N", hotkey_model: "Ctrl+Shift+M", glass_opacity: 100, show_quota: true, autostart: false,
+  permissions: { claude: "full", codex: "full", agy: "full" }, ...o,
 });
 const prov = (agent: ProviderStatus["agent"], o: Partial<ProviderStatus> = {}): ProviderStatus => ({ agent, auth_status: "signed_in", version: "1.2.3", plan: null, login: "idle", ...o });
 
@@ -317,5 +319,28 @@ describe("Settings provider tab", () => {
     render({ providers: [prov("agy"), prov("codex", { plan: "plus", email: "me@example.com", org: "Acme" } as never), prov("claude")] });
     tab("Provider");
     expect(document.body.textContent).not.toMatch(/@|Acme/);
+  });
+});
+
+describe("Settings permission modes", () => {
+  it("each provider card offers its agent's modes, the current one chosen", async () => {
+    render({ cfg: cfg({ permissions: { claude: "accept_edits", codex: "full", agy: "full" } }) });
+    tab("Provider");
+    await flush();
+    const modes = (a: string) => [...document.querySelectorAll(`.pcard[data-agent="${a}"] .perm button`)].map((b) => b.getAttribute("data-value"));
+    expect(modes("claude")).toEqual(["ask", "accept_edits", "approve_for_me", "full"]);
+    expect(modes("codex")).toEqual(["ask", "accept_edits", "approve_for_me", "full"]);
+    expect(modes("agy")).toEqual(["ask", "full"]);
+    expect(q('.pcard[data-agent="claude"] .perm button[data-value="accept_edits"]').getAttribute("aria-checked")).toBe("true");
+  });
+  it("picking a mode saves only that agent's mode", async () => {
+    api.setPermission.mockImplementation(async (a: string, m: string) => ({ ...(props.cfg as AppConfig), permissions: { ...(props.cfg as AppConfig).permissions, [a]: m } }));
+    render();
+    tab("Provider");
+    await flush();
+    q<HTMLButtonElement>('.pcard[data-agent="codex"] .perm button[data-value="ask"]').click();
+    await flush();
+    expect(api.setPermission).toHaveBeenCalledWith("codex", "ask");
+    expect((props.onconfig as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0].permissions.codex).toBe("ask");
   });
 });

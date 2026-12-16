@@ -15,7 +15,10 @@ export interface AppConfig {
   glass_opacity: number;
   show_quota: boolean;
   autostart: boolean;
+  /** Each agent's permission mode (Full access unless the user chose otherwise). */
+  permissions: Record<AgentKind, PermissionMode>;
 }
+export type PermissionMode = "ask" | "accept_edits" | "approve_for_me" | "full";
 /** The part of the settings the page may write; everything else has its own command. */
 export interface ConfigPatch {
   language?: AppConfig["language"];
@@ -189,6 +192,8 @@ export const login = (agent: AgentKind) => invoke<void>("login", { agent });
 export const cancelLogin = (agent: AgentKind) => invoke<void>("cancel_login", { agent });
 /** Errors: busy, not_found, failed. */
 export const logout = (agent: AgentKind) => invoke<void>("logout", { agent });
+/** An agent's permission mode; Rust refuses a mode its CLI does not support. */
+export const setPermission = (agent: AgentKind, mode: PermissionMode) => invoke<AppConfig>("set_permission", { agent, mode });
 /** Open the agent's own CLI in a terminal in the chat's folder (Rust reads a saved chat's own folder; `folder` counts only for a new chat), for `/` commands only its TUI has. */
 export const openCliTerminal = (agent: AgentKind, conv: string | null, folder: string | null) => invoke<void>("open_cli_terminal", { agent, conv, folder });
 
