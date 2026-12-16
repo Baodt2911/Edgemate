@@ -498,7 +498,7 @@ async fn logout_stops_chats_clears_quota_and_catalog() {
     // The chat of Claude is gone, agy's stays; quota and catalog of Claude only are gone.
     assert_eq!(w.mgr.live().await, 1);
     assert_eq!(w.quotas.get(AgentKind::Claude, 0).plan, None);
-    assert_eq!(w.quotas.get(AgentKind::Agy, 0).plan, None, "agy has no quota store entry by design");
+    assert_eq!(w.quotas.get(AgentKind::Agy, 0).plan, some_quota(AgentKind::Agy).plan, "signing Claude out keeps agy's quota");
     assert_eq!(w.catalogs.get(AgentKind::Claude, "").0.status, CatalogStatus::Loading);
     assert_eq!(w.catalogs.get(AgentKind::Agy, "").0.status, CatalogStatus::Ready);
     assert_eq!(*w.cleared.lock().unwrap(), [AgentKind::Claude], "the dock hears of the empty quota");
