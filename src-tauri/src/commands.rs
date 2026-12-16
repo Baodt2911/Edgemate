@@ -363,13 +363,17 @@ fn refresh(app: &AppHandle, agent: AgentKind, cwd: PathBuf) {
     });
 }
 
+/// At start-up: each CLI's catalog and its status (installed, signed in). Without the status read
+/// a missing CLI would stay "loading" until Settings opens, and the dock could not say it is missing.
 pub fn refresh_all_catalogs(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let _ = crate::agent::login_path::wait(std::time::Duration::from_secs(3)).await;
         let cwd = allowed_dir(&app, None);
+        let providers = app.state::<Providers>().0.clone();
         for a in [AgentKind::Agy, AgentKind::Codex, AgentKind::Claude] {
             refresh(&app, a, cwd.clone());
+            providers.refresh(a);
         }
     });
 }
@@ -804,6 +808,8 @@ pub fn provider_status(providers: State<Providers>) -> Vec<crate::provider::Prov
 /// Read one CLI's status again (opening the Provider tab, the refresh button, after a sign-in).
 #[tauri::command]
 pub async fn refresh_provider(providers: State<'_, Providers>, agent: AgentKind) -> Result<crate::provider::ProviderStatus, String> {
+    // macOS: a CLI installed since start-up may be in a folder only the shell profile adds.
+    crate::agent::login_path::reload().await;
     Ok(providers.0.refresh_now(agent).await)
 }
 

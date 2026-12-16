@@ -31,7 +31,7 @@ it("first launch with no CLI: a welcome with how to install each agent, click to
 
 it("only the chosen agent missing: names it, no list of names", () => {
   render({ agents: ["codex"] });
-  expect(document.querySelector("h2")!.textContent).toBe("Codex is not installed on this computer");
+  expect(document.querySelector("h2")!.textContent).toBe("Codex was not found on this computer");
   expect(document.querySelector(".wl-name")).toBeNull();
   expect(document.querySelector("code")!.textContent).toBe("npm install -g @openai/codex");
 });

@@ -231,7 +231,12 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     return;
   }
   if (target === "welcome") {
-    // First launch with no agent CLI: the empty chat shows how to install each, inside the dock.
+    // First launch with no agent CLI: nothing shows while the statuses load, then the start-up
+    // reads say "not found" and the empty chat shows how to install each, inside the dock.
+    await wait(300);
+    if (q(".welcome")) throw Error("the welcome showed before the CLIs were read");
+    if (q(".toast")) throw Error("a stray notice at start-up: " + q(".toast").textContent);
+    for (const agent of ["agy", "codex", "claude"]) emit("provider-updated", { agent, auth_status: "not_found", version: null, plan: null, login: "idle" });
     await until("welcome", () => q(".welcome") && all(".welcome .wl-agent").length === 3 && all(".welcome .hintcmd").length === 3);
     const w = q(".welcome").getBoundingClientRect();
     if (w.right > innerWidth + 1 || w.left < 0) throw Error("the welcome overflows the dock");
@@ -239,10 +244,12 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     if (q(".welcome .wl-check").getBoundingClientRect().height > 30) throw Error("Check again wraps");
     // Keyboard "Check again": Codex is found, the welcome goes, the focus is back on the editor.
     const check = q(".welcome .wl-check");
+    const before = calls("refresh_provider"), catalogsBefore = calls("refresh_catalog");
     check.focus();
     key("Return");
-    await until("rechecked", () => calls("refresh_provider") >= 3);
+    await until("rechecked", () => calls("refresh_provider") === before + 3);
     await until("welcome gone", () => !q(".welcome"));
+    await until("catalogs read again", () => calls("refresh_catalog") === catalogsBefore + 3);
     if (document.activeElement !== box) throw Error("focus was lost when the welcome went away");
     const anchor = getSelection().anchorNode;
     if (anchor && !anchor.isConnected) throw Error("a caret was left in the removed welcome");

@@ -190,6 +190,36 @@ pub fn sort_node_versions(names: &[String]) -> Vec<String> {
 }
 
 /// Extra directories searched after `PATH` for `name` on `os`.
+/// Where Node version managers put globally installed CLIs (`npm install -g`): nvm (the default
+/// alias first, then newest), fnm, Volta, Bun and pnpm.
+fn node_manager_dirs(h: &Path, list: &dyn Fn(&Path) -> Vec<String>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let nvm_root = h.join(".nvm/versions/node");
+    let mut versions = sort_node_versions(&list(&nvm_root));
+    if let Ok(raw) = std::fs::read_to_string(h.join(".nvm/alias/default")) {
+        let alias = raw.trim();
+        if !alias.is_empty() {
+            let with_v = if alias.starts_with('v') { alias.to_string() } else { format!("v{alias}") };
+            let prefix = format!("{with_v}.");
+            if let Some(pos) = versions.iter().position(|v| v == alias || v == &with_v || v.starts_with(&prefix)) {
+                let def = versions.remove(pos);
+                versions.insert(0, def);
+            }
+        }
+    }
+    for v in versions {
+        dirs.push(nvm_root.join(v).join("bin"));
+    }
+    dirs.extend([
+        h.join(".local/share/fnm/aliases/default/bin"),
+        h.join(".fnm/aliases/default/bin"),
+        h.join(".volta/bin"),
+        h.join(".bun/bin"),
+        h.join(".local/share/pnpm"),
+    ]);
+    dirs
+}
+
 pub fn extra_dirs(
     os: Os,
     env: &dyn Fn(&str) -> Option<String>,
@@ -202,6 +232,8 @@ pub fn extra_dirs(
         Os::Linux => {
             if let Some(h) = home {
                 dirs.extend([h.join(".local/bin"), h.join(".cargo/bin"), h.join(".npm-global/bin"), h.join("bin")]);
+                // A desktop launch often has a PATH without the version manager's Node (nvm, fnm, ...).
+                dirs.extend(node_manager_dirs(&h, list));
             }
             dirs.extend([PathBuf::from("/usr/local/bin"), PathBuf::from("/opt/homebrew/bin")]);
         }
@@ -228,31 +260,8 @@ pub fn extra_dirs(
         Os::MacOs => {
             if let Some(h) = home {
                 dirs.extend([h.join(".local/bin"), h.join(".cargo/bin"), h.join(".npm-global/bin"), h.join("bin")]);
-                let nvm_root = h.join(".nvm/versions/node");
-                let mut versions = sort_node_versions(&list(&nvm_root));
-                if let Ok(raw) = std::fs::read_to_string(h.join(".nvm/alias/default")) {
-                    let alias = raw.trim();
-                    if !alias.is_empty() {
-                        let with_v = if alias.starts_with('v') { alias.to_string() } else { format!("v{alias}") };
-                        let prefix = format!("{with_v}.");
-                        if let Some(pos) = versions.iter().position(|v| v == alias || v == &with_v || v.starts_with(&prefix)) {
-                            let def = versions.remove(pos);
-                            versions.insert(0, def);
-                        }
-                    }
-                }
-                for v in versions {
-                    dirs.push(nvm_root.join(v).join("bin"));
-                }
-                dirs.extend([
-                    h.join(".local/share/fnm/aliases/default/bin"),
-                    h.join(".fnm/aliases/default/bin"),
-                    h.join("Library/Application Support/fnm/aliases/default/bin"),
-                    h.join(".volta/bin"),
-                    h.join(".bun/bin"),
-                    h.join(".local/share/pnpm"),
-                    h.join("Library/pnpm"),
-                ]);
+                dirs.extend(node_manager_dirs(&h, list));
+                dirs.extend([h.join("Library/Application Support/fnm/aliases/default/bin"), h.join("Library/pnpm")]);
             }
             dirs.extend([PathBuf::from("/usr/local/bin"), PathBuf::from("/opt/homebrew/bin")]);
         }
@@ -571,6 +580,17 @@ mod tests {
     }
 
     #[test]
+    fn linux_finds_a_cli_installed_with_an_nvm_node_the_desktop_path_lacks() {
+        use crate::platform::Os;
+        let h = PathBuf::from("/home/tester");
+        let list = |p: &Path| if p.ends_with(".nvm/versions/node") { vec!["v20.1.0".to_string(), "v22.3.0".to_string()] } else { vec![] };
+        let dirs = extra_dirs(Os::Linux, &|_| None, Some(h.clone()), "claude", &list);
+        let nvm: Vec<_> = dirs.iter().filter(|d| d.starts_with(h.join(".nvm"))).collect();
+        assert_eq!(nvm, vec![&h.join(".nvm/versions/node/v22.3.0/bin"), &h.join(".nvm/versions/node/v20.1.0/bin")]);
+        assert!(dirs.contains(&h.join(".volta/bin")) && dirs.contains(&h.join(".local/share/fnm/aliases/default/bin")));
+    }
+
+    #[test]
     fn linux_extra_dirs_are_the_current_list() {
         use crate::platform::Os;
         let h = PathBuf::from("/home/tester");
@@ -582,6 +602,11 @@ mod tests {
                 h.join(".cargo/bin"),
                 h.join(".npm-global/bin"),
                 h.join("bin"),
+                h.join(".local/share/fnm/aliases/default/bin"),
+                h.join(".fnm/aliases/default/bin"),
+                h.join(".volta/bin"),
+                h.join(".bun/bin"),
+                h.join(".local/share/pnpm"),
                 PathBuf::from("/usr/local/bin"),
                 PathBuf::from("/opt/homebrew/bin"),
             ]

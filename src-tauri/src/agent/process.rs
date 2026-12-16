@@ -236,10 +236,27 @@ pub fn child_path(envs: &[(String, String)]) -> std::ffi::OsString {
             let cached = super::login_path::cached();
             #[cfg(not(target_os = "macos"))]
             let cached: Option<std::ffi::OsString> = None;
-            cached.or_else(|| std::env::var_os("PATH")).unwrap_or_default()
+            let inherited = cached.or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+            let os = crate::platform::Os::current();
+            let list = |d: &std::path::Path| std::fs::read_dir(d).map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
+            let extra = super::launch::extra_dirs(os, &|k| std::env::var(k).ok(), dirs::home_dir(), "", &list);
+            with_dirs(&inherited, extra.into_iter().filter(|d| d.is_dir()))
         }
     };
     super::launch::absolute_path_list(&raw)
+}
+
+/// `path` followed by the `extra` folders it lacks. A CLI found in a folder the inherited PATH does
+/// not have (an nvm Node's `bin`, `%APPDATA%\npm`) runs with that folder too, so its `node`
+/// resolves; the user's own PATH keeps precedence.
+pub fn with_dirs(path: &std::ffi::OsStr, extra: impl IntoIterator<Item = std::path::PathBuf>) -> std::ffi::OsString {
+    let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(path).collect();
+    for d in extra {
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    std::env::join_paths(&dirs).unwrap_or_else(|_| path.to_os_string())
 }
 
 /// Start `spec`. The child dies with its handle (`kill_on_drop`).
@@ -324,6 +341,15 @@ pub(crate) fn ps_stat_running(out: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folders_a_cli_was_found_in_join_the_end_of_the_child_path_once() {
+        let a = std::env::temp_dir().join("edgemate-a");
+        let b = std::env::temp_dir().join("edgemate-b");
+        let path = std::env::join_paths([&a]).unwrap();
+        let joined = with_dirs(&path, [b.clone(), a.clone(), b.clone()]);
+        assert_eq!(std::env::split_paths(&joined).collect::<Vec<_>>(), vec![a, b]);
+    }
 
     #[test]
     fn a_child_path_override_loses_its_relative_and_empty_entries() {

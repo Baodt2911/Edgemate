@@ -407,7 +407,7 @@ button{font:inherit;color:inherit}
 .rail .railagent.run::after{content:"";position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:#7bd88f;animation:pulse 1.2s ease-in-out infinite}
 @media (prefers-reduced-motion: reduce){.rail .railagent.run::after{animation:none}}
 
-.dock>.rail:focus,.dock>.settings:focus{outline:none}
+.dock>.rail:focus,.dock>.settings:focus,.picker:focus{outline:none}
 
 /* An agent switch is a thin rule with its text, not a boxed notice. */
 .switchline{display:flex;align-items:center;gap:10px;margin:2px 0 16px;font-size:11.5px;color:var(--mut)}

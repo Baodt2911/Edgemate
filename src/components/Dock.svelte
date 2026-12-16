@@ -333,19 +333,27 @@
   let installHints = $state<Partial<Record<api.AgentKind, api.InstallHint | null>>>({});
   let checking = $state(false);
   let welcomeEl = $state<HTMLElement | null>(null);
-  // The card goes away once a CLI is found: move the focus out of it first (WebKitGTK).
+  // A row or the whole card goes away once a CLI is found: move the focus out of what goes first
+  // (WebKitGTK). Check again stays while the card does.
   $effect.pre(() => {
-    if (welcome.length === 0 && welcomeEl?.contains(document.activeElement)) editor()?.focus();
+    const next = welcome; // read first: the effect must re-run on every change of the list
+    const active = document.activeElement;
+    if (!welcomeEl?.contains(active)) return;
+    const row = active?.closest<HTMLElement>(".wl-agent");
+    if (next.length === 0 || (row && !next.includes(row.dataset.agent as api.AgentKind))) editor()?.focus();
   });
   /** "Check again" after installing: each CLI's status, then the catalogs (the picker enables a found agent). */
+  let disposed = false;
   async function recheck() {
     if (checking) return;
     checking = true;
+    // The folder of the chat where it was pressed (another chat may open while the CLIs are read).
+    const cwd = workDir();
+    for (const a of AGENTS) api.refreshCatalog(a.kind, cwd).catch(() => {});
     try {
-      await Promise.all(AGENTS.map((a) => api.refreshProvider(a.kind).then((p) => (providers = putBy(providers, p))).catch(() => {})));
-      for (const a of AGENTS) api.refreshCatalog(a.kind, folder ?? cfg?.default_cwd ?? null).catch(() => {});
+      await Promise.all(AGENTS.map((a) => api.refreshProvider(a.kind).then((p) => { if (!disposed) providers = putBy(providers, p); }).catch(() => {})));
     } finally {
-      checking = false;
+      if (!disposed) checking = false;
     }
   }
   const signedOut = $derived(isSignedOut(providers.find((p) => p.agent === agent), catalog?.status));
@@ -498,9 +506,11 @@
     }));
     un.push(api.onContextUpdated((c) => { if (c.conv_id === chat.convId && c.agent === agent) ctxState = c; }));
     un.push(api.onQuotaUpdated((q) => (quotas = putBy(quotas, q))));
-    un.push(api.onProviderUpdated((p) => (providers = putBy(providers, p))));
+    // A status event is newer than the snapshot read below, which may answer after it.
+    const announced = new Set<api.AgentKind>();
+    un.push(api.onProviderUpdated((p) => { announced.add(p.agent); providers = putBy(providers, p); }));
     api.quotaStates().then((l) => (quotas = l)).catch(() => {});
-    api.providerStatus().then((l) => (providers = l)).catch(() => {});
+    api.providerStatus().then((l) => { providers = l.reduce((acc, p) => (announced.has(p.agent) ? acc : putBy(acc, p)), providers); }).catch(() => {});
     for (const a of AGENTS) api.installHint?.(a.kind)?.then((h) => (installHints = { ...installHints, [a.kind]: h })).catch(() => {});
     un.push(api.onConversationDeleted((id) => {
       convs = removeSummary(convs, id);
@@ -568,7 +578,7 @@
     const removePolicy = installFocusPolicy(dockEl);
     // After `hot`: a hotkey bound to F5 or Ctrl+R still runs before the webview's own action is blocked.
     const removeGuards = installBrowserGuards(window, { dev: import.meta.env.DEV, mac: isMac() });
-    return () => { leaseGeneration++; writer?.dispose(); removePolicy(); removeGuards(); turnTicker.setActive(false); ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("focus", backFromTerminal); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); window.removeEventListener("edgemate:close-menus", otherMenuOpened); un.forEach((p) => p.then((f) => f())); };
+    return () => { disposed = true; leaseGeneration++; writer?.dispose(); removePolicy(); removeGuards(); turnTicker.setActive(false); ticker.setActive(false); clearInterval(followTimer); clearTimeout(finalTimer); followGen++; openSeq++; window.removeEventListener("pointerdown", grabFocus, true); window.removeEventListener("focus", backFromTerminal); window.removeEventListener("keydown", esc); window.removeEventListener("keydown", hot); window.removeEventListener("edgemate:close-menus", otherMenuOpened); un.forEach((p) => p.then((f) => f())); };
   });
 
   let layerGeneration = 0;

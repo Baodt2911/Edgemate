@@ -52,9 +52,10 @@
         case "default_hotkeys": return keys;
         case "dock_visible": return true;
         case "dock_bounds": return { min_width: 320, max_width: 960 };
-        // `welcome`: a first launch with no agent CLI; "Check again" then finds Codex (the chosen agent).
+        // `welcome`: a first launch with no agent CLI. Like Rust, the snapshot is "loading" and the
+        // start-up reads arrive as events (sent by the case); "Check again" then finds Codex.
         case "provider_status": return window.focusCase === "welcome"
-          ? ["claude", "codex", "agy"].map(agent => ({ agent, auth_status: "not_found", version: null, plan: null, login: "idle" })) : [];
+          ? ["agy", "codex", "claude"].map(agent => ({ agent, auth_status: "loading", version: null, plan: null, login: "idle" })) : [];
         case "list_conversations": return strict && !deleted && !args.offset && "A".includes(args.query)
           ? [{id:"a",title:"A",agent:"codex",updated_at:Date.now()}] : [];
         case "delete_conversation": deleted = true; emit("conversation-deleted",args.id); return;
@@ -63,9 +64,9 @@
         case "pick_folder": return calls(cmd) === 1 ? "/mock/picked" : calls(cmd) === 2 ? null : new Promise(r => finishFolder = r);
         case "import_drop": return args.id === 99 ? {files:[{path:null,url:null,error:null,reference:{path:"/mock/my dir",dir:true}}],overflow:0} : {files:[{path:"/mock/file.png",url:window.previewImage}],overflow:0};
         case "save_attachment": return "/mock/file.png";
-        case "open_conversation": case "hotkey_error": case "glass_mode": case "glass_background":
         case "install_hint": return args.agent === "agy" ? { command: null, url: "https://antigravity.google/product/antigravity-cli" }
           : { command: args.agent === "codex" ? "npm install -g @openai/codex" : "npm install -g @anthropic-ai/claude-code", url: null };
+        case "open_conversation": case "hotkey_error": case "glass_mode": case "glass_background":
         case "set_choice": case "focus_dock": case "plugin:event|unlisten": return null;
         case "set_dock_collapsed": {
           // Like the native command: it answers once the window really has its new width.
@@ -79,10 +80,17 @@
         case "dock_collapsed": return false;
         case "quota_states": return quotas;
         case "refresh_quota": return quotas.find(q => q.agent === args.agent);
-        case "refresh_provider": return { agent: args.agent, auth_status: window.focusCase === "welcome" && args.agent !== "codex" ? "not_found" : "signed_in", login: "idle" };
-        case "refresh_catalog": return;
+        case "refresh_provider": return window.focusCase === "welcome"
+          ? { agent: args.agent, auth_status: args.agent === "codex" ? "signed_in" : "not_found", version: args.agent === "codex" ? "0.50.0" : null, plan: null, login: "idle" }
+          : { agent: args.agent, auth_status: "signed_in", login: "idle" };
+        case "refresh_catalog":
+          if (window.focusCase === "welcome" && args.agent === "codex")
+            setTimeout(() => emit("catalog-updated", { agent: "codex", status: "ready", models, skills: [], commands: [], cwd: args.cwd, fetched_at: 2 }), 0);
+          return;
         case "context_of": return { used: 142000, window: 272000, compacted: false, at: Date.now(), agent: args.agent };
-        case "agent_catalog": return {
+        case "agent_catalog": return window.focusCase === "welcome" ? {
+          agent: args.agent, status: "not_found", models: [], skills: [], commands: [], cwd: config.default_cwd, fetched_at: 1,
+        } : {
           agent: args.agent, status: "ready", models,
           skills: [], commands: [], cwd: config.default_cwd, fetched_at: 1,
         };

@@ -63,6 +63,23 @@
   const clampGlass = (v: number) => (Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v))) : 100);
 
   const statusOf = (a: AgentKind) => providers.find((p) => p.agent === a);
+  let panelEl = $state<HTMLElement | null>(null);
+  /** Which branch of a provider card's lower part shows (install, sign-in, sign-out...). */
+  const branchOf = (a: AgentKind) => {
+    const p = statusOf(a);
+    return p?.auth_status === "not_found" ? "missing" : p?.login === "waiting" || p?.login === "manual_required" ? p.login : confirming === a ? "confirm" : p?.auth_status ?? "none";
+  };
+  let shownBranch: Partial<Record<AgentKind, string>> = {};
+  // A focused button in a card's lower part goes when that part changes: the focus moves to the
+  // panel first (WebKitGTK).
+  $effect.pre(() => {
+    const next = Object.fromEntries(AGENTS.map((a) => [a.kind, branchOf(a.kind)])) as Record<AgentKind, string>;
+    const active = document.activeElement;
+    const part = active instanceof HTMLElement ? active.closest<HTMLElement>(".pcard .pstate") : null;
+    const k = part?.closest<HTMLElement>(".pcard")?.dataset.agent as AgentKind | undefined;
+    if (panelEl && k && shownBranch[k] !== undefined && shownBranch[k] !== next[k]) panelEl.focus();
+    shownBranch = next;
+  });
   function statusText(p: ProviderStatus | undefined): string {
     switch (p?.auth_status) {
       case "signed_in": return t("provSignedIn", lang) + (p.plan ? " · " + planLabel(p.plan) : "");
@@ -106,7 +123,7 @@
   }
 </script>
 
-<div class="settings" role="dialog" tabindex="-1" aria-label={t("settingsTitle", lang)}>
+<div class="settings" role="dialog" tabindex="-1" bind:this={panelEl} aria-label={t("settingsTitle", lang)}>
   <div class="shead">
     <button class="ib sback" type="button" title={t("settingsBack", lang)} aria-label={t("settingsBack", lang)} onclick={onclose}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>
@@ -200,6 +217,7 @@
               {/each}
             </div>
           </div>
+          <div class="pstate">
           {#if p?.auth_status === "not_found"}
             {@const checkCmd = checkCliCmd(a.cli)}
             <button type="button" class="hintcmd" title={t("copy", lang)} onclick={() => copy(checkCmd)}><code>{checkCmd}</code></button>
@@ -225,6 +243,7 @@
               <button type="button" class="qa pri plogin" onclick={() => onlogin(a.kind)}>{t("signIn", lang)}</button>
             </div>
           {/if}
+          </div>
         </div>
       {/each}
       <div class="pfoot">{t("provFoot", lang)}</div>

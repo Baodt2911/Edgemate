@@ -84,7 +84,17 @@ pub fn resolve_or_fallback(login: Option<&str>, current: &str, extra: &[PathBuf]
 }
 
 static STARTED: AtomicBool = AtomicBool::new(false);
-static CACHE: OnceLock<Option<OsString>> = OnceLock::new();
+/// `None` until the first read ends; then that read's result (replaced by `reload`).
+static CACHE: std::sync::Mutex<Option<Option<OsString>>> = std::sync::Mutex::new(None);
+
+fn get() -> Option<Option<OsString>> {
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn set(v: Option<OsString>) {
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+}
 static DONE: OnceLock<Notify> = OnceLock::new();
 
 fn notify() -> &'static Notify {
@@ -93,7 +103,7 @@ fn notify() -> &'static Notify {
 
 /// Return the already-resolved merged PATH without blocking.
 pub fn cached() -> Option<OsString> {
-    CACHE.get().cloned().flatten()
+    get().flatten()
 }
 
 /// Start reading the login shell's PATH once in the background (macOS only).
@@ -105,7 +115,7 @@ pub fn start() {
         }
         tauri::async_runtime::spawn(async {
             let resolved = read_login_path().await;
-            let _ = CACHE.set(resolved);
+            set(resolved);
             notify().notify_waiters();
         });
     }
@@ -166,20 +176,39 @@ async fn read_login_path() -> Option<OsString> {
     resolve_or_fallback(login.as_deref(), &current, &extras)
 }
 
+/// Read the login shell's PATH again (macOS; elsewhere nothing to do): a CLI installed after
+/// start-up in a folder only the user's shell profile adds ("Check again" in the dock). Reads that
+/// overlap share one shell run.
+pub async fn reload() {
+    #[cfg(target_os = "macos")]
+    {
+        static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let before = get();
+        let _one = RUNNING.lock().await;
+        // Another reload finished while this one waited: its result is as fresh.
+        if get() != before {
+            return;
+        }
+        STARTED.store(true, Ordering::SeqCst);
+        set(read_login_path().await);
+        notify().notify_waiters();
+    }
+}
+
 /// Wait up to `timeout` for the background login-shell PATH read (returns immediately if never started).
 pub async fn wait(timeout: Duration) -> Option<OsString> {
     if !STARTED.load(Ordering::SeqCst) {
         return None;
     }
-    if let Some(v) = CACHE.get() {
-        return v.clone();
+    if let Some(v) = get() {
+        return v;
     }
     let notified = notify().notified();
-    if let Some(v) = CACHE.get() {
-        return v.clone();
+    if let Some(v) = get() {
+        return v;
     }
     let _ = tokio::time::timeout(timeout, notified).await;
-    CACHE.get().cloned().flatten()
+    get().flatten()
 }
 
 #[cfg(test)]

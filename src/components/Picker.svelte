@@ -18,12 +18,20 @@
   } = $props();
 
   const cat = $derived(catalogs[agent]);
+  let pickerEl = $state<HTMLElement | null>(null);
+  // The note (install command, Sign in) is replaced when the agent or its catalog state changes:
+  // a focused button in it moves to the picker first (WebKitGTK).
+  $effect.pre(() => {
+    void agent; void cat?.status;
+    const active = document.activeElement;
+    if (pickerEl && active instanceof HTMLElement && active.closest(".pnote") && pickerEl.contains(active)) pickerEl.focus();
+  });
   const meta = $derived(agentMeta(agent));
   const efforts = $derived(choice ? effortsFor(cat, choice.model) : []);
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="picker open" onclick={(e) => e.stopPropagation()}>
+<div class="picker open" tabindex="-1" bind:this={pickerEl} onclick={(e) => e.stopPropagation()}>
   <div class="agents" role="tablist">
     {#each AGENTS as a (a.kind)}
       <button type="button" role="tab" class={"ag" + (a.kind === agent ? " on" : "")} aria-selected={a.kind === agent}

@@ -78,7 +78,7 @@ if [[ $mode != ui ]]; then
   step rust-build cargo build "${cargo_args[@]}"
 fi
 step dock npm run test -- --maxWorkers=50% src/components/Dock.history.test.ts
-step ui npm run test -- --maxWorkers=50% src/components/{ContextRing,Dock.picker,Dock.quota,Dock.settings,HotkeyField,QuotaBanner,QuotaRing,ResizeHandle,Settings,SignIn,SwitchAgent}.test.ts src/lib/{dockWidth,escChain,focus,focusReturn,glass,hotkeys,i18n,install,path,picker,quota,recovery,ticker}.test.ts
+step ui npm run test -- --maxWorkers=50% src/components/{ContextRing,Dock.picker,Dock.quota,Dock.settings,HotkeyField,QuotaBanner,QuotaRing,ResizeHandle,Settings,SignIn,SwitchAgent,Welcome}.test.ts src/components/{Picker.install,Settings.focus}.svelte.test.ts src/lib/{browserChrome,dockWidth,escChain,focus,focusReturn,glass,hotkeys,i18n,install,path,picker,quota,recovery,ticker,welcome}.test.ts
 step types npm run check
 step frontend-build npm run build
 step webkit npm run test:webkit

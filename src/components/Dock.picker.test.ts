@@ -21,6 +21,9 @@ const fake = {
   /** Provider statuses at start-up and what each "Check again" read returns. */
   providers: [] as { agent: string; auth_status: string }[],
   reread: {} as Record<string, string>,
+  /** When set, provider reads (snapshot and refresh) wait for the test. */
+  snapshot: null as ReturnType<typeof deferred<unknown>> | null,
+  holdReads: null as ReturnType<typeof deferred<void>> | null,
   refreshCatalog: vi.fn(),
 };
 vi.mock("$lib/api", async () => {
@@ -42,8 +45,14 @@ vi.mock("$lib/api", async () => {
     quotaStates: () => Promise.resolve([]),
     refreshQuota: (agent: string) => Promise.resolve({ agent, windows: [], exhausted: false, warning: false, plan: null, fetched_at: 0, source: "none" }),
     onQuotaUpdated: listen("quota"),
-    providerStatus: () => Promise.resolve(fake.providers.map((p) => ({ version: null, plan: null, login: "idle", ...p }))),
-    refreshProvider: (agent: string) => Promise.resolve({ agent, auth_status: fake.reread[agent] ?? "unknown", version: null, plan: null, login: "idle" }),
+    providerStatus: () => {
+      const list = fake.providers.map((p) => ({ version: null, plan: null, login: "idle", ...p }));
+      return fake.snapshot ? fake.snapshot.promise.then(() => list) : Promise.resolve(list);
+    },
+    refreshProvider: async (agent: string) => {
+      if (fake.holdReads) await fake.holdReads.promise;
+      return { agent, auth_status: fake.reread[agent] ?? "unknown", version: null, plan: null, login: "idle" };
+    },
     refreshCatalog: (...a: unknown[]) => { fake.refreshCatalog(...a); return Promise.resolve(); },
     onProviderUpdated: listen("provider"),
     login: () => Promise.resolve(),
@@ -132,6 +141,8 @@ beforeEach(() => {
   fake.closeConversation.mockClear();
   fake.providers = [];
   fake.reread = {};
+  fake.snapshot = null;
+  fake.holdReads = null;
   fake.refreshCatalog.mockClear();
 });
 
@@ -357,11 +368,11 @@ describe("first launch without any agent CLI", () => {
     expect(fake.refreshCatalog.mock.calls.every((c) => c[1] === "/w")).toBe(true);
   });
 
-  it("a read in progress keeps the welcome (no blink), and nothing shows before every agent was read", async () => {
+  it("a read in progress keeps the welcome (no blink); until every agent was read only the chosen agent's own card can show", async () => {
     fake.providers = [{ agent: "claude", auth_status: "not_found" }, { agent: "codex", auth_status: "loading" }, { agent: "agy", auth_status: "not_found" }];
     await firstLaunch("claude");
     // Codex not read yet: Claude alone is missing, so only its card.
-    expect(document.querySelector(".welcome h2")!.textContent).toBe("Claude is not installed on this computer");
+    expect(document.querySelector(".welcome h2")!.textContent).toBe("Claude was not found on this computer");
     handlers.provider({ agent: "codex", auth_status: "not_found", version: null, plan: null, login: "idle" });
     await settle();
     expect(document.querySelector(".welcome h2")!.textContent).toBe("Welcome to Edgemate");
@@ -373,13 +384,77 @@ describe("first launch without any agent CLI", () => {
   it("another agent installed: the chosen agent's missing CLI gets its own card; a found one gets none", async () => {
     fake.providers = [{ agent: "claude", auth_status: "signed_in" }, { agent: "codex", auth_status: "not_found" }, { agent: "agy", auth_status: "not_found" }];
     await firstLaunch("codex");
-    expect(document.querySelector(".welcome h2")!.textContent).toBe("Codex is not installed on this computer");
+    expect(document.querySelector(".welcome h2")!.textContent).toBe("Codex was not found on this computer");
     expect(document.querySelector(".empty .agico.big")).not.toBeNull();
     expect(document.querySelector(".welcome code")!.textContent).toBe("npm install -g codex-cli");
     unmount(dock!);
     dock = null;
     document.body.innerHTML = "";
     await firstLaunch("claude");
+    expect(document.querySelector(".welcome")).toBeNull();
+  });
+
+  const ev = (agent: string, auth_status: string) => handlers.provider({ agent, auth_status, version: null, plan: null, login: "idle" });
+
+  it("a fresh start: every status loading, then the start-up reads say not found, and the welcome comes", async () => {
+    fake.providers = ["claude", "codex", "agy"].map((agent) => ({ agent, auth_status: "loading" }));
+    await firstLaunch("claude");
+    expect(document.querySelector(".welcome")).toBeNull();
+    for (const a of ["agy", "codex", "claude"]) ev(a, "not_found");
+    await settle();
+    expect(document.querySelector(".welcome h2")!.textContent).toBe("Welcome to Edgemate");
+  });
+
+  it("a start-up snapshot that answers after the status events never puts back the older state", async () => {
+    // The snapshot was taken while nothing was found; Claude's newer event says it is there.
+    fake.providers = none();
+    fake.snapshot = deferred<unknown>();
+    await firstLaunch("claude");
+    ev("claude", "signed_in");
+    for (const a of ["agy", "codex"]) ev(a, "not_found");
+    await settle();
+    fake.snapshot.resolve(undefined);
+    await settle();
+    expect(document.querySelector(".welcome")).toBeNull();
+  });
+
+  it("a focused install row that goes (its CLI found) hands the focus to the composer; the card stays for the chosen agent", async () => {
+    fake.providers = none();
+    await firstLaunch("codex");
+    const claudeCopy = document.querySelector<HTMLButtonElement>('.wl-agent[data-agent="claude"] button.hintcmd')!;
+    claudeCopy.focus();
+    fake.reread = { claude: "signed_in", codex: "not_found", agy: "not_found" };
+    document.querySelector<HTMLButtonElement>("button.wl-check")!.click();
+    await settle();
+    expect(document.querySelector(".welcome h2")!.textContent).toBe("Codex was not found on this computer");
+    expect(document.activeElement).toBe(document.querySelector(".dock textarea"));
+  });
+
+  it("a focused Check again keeps the focus while the card stays", async () => {
+    fake.providers = none();
+    await firstLaunch("codex");
+    const check = document.querySelector<HTMLButtonElement>("button.wl-check")!;
+    check.focus();
+    fake.reread = { claude: "signed_in", codex: "not_found", agy: "not_found" };
+    check.click();
+    await settle();
+    expect(document.activeElement).toBe(document.querySelector("button.wl-check"));
+    expect(document.activeElement!.isConnected).toBe(true);
+  });
+
+  it("Check again reads the catalogs in the folder of the chat it was pressed in, and an unmount while it reads is harmless", async () => {
+    fake.providers = none();
+    await firstLaunch("claude");
+    fake.holdReads = deferred<void>();
+    document.querySelector<HTMLButtonElement>("button.wl-check")!.click();
+    await settle();
+    expect(document.querySelector("button.wl-check")!.textContent).toBe("Checking…");
+    expect(fake.refreshCatalog.mock.calls.map((c) => c[1])).toEqual(["/w", "/w", "/w"]);
+    unmount(dock!);
+    dock = null;
+    fake.reread = { claude: "signed_in" };
+    fake.holdReads.resolve();
+    await settle();
     expect(document.querySelector(".welcome")).toBeNull();
   });
 });
