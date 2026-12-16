@@ -238,6 +238,8 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     emit("agent-event", { conv_id: window.__lastConv, type: "approval", id: "a1", kind: "command", title: "rm -rf build", always: true });
     await until("approval card", () => q(".ap-card"));
     if (document.activeElement !== box) throw Error("the card took the focus");
+    await new Promise(r => setTimeout(r, 100));
+    { const log = q(".chat"); if (log.scrollHeight - log.scrollTop - log.clientHeight > 4) throw Error("the card is not in view"); }
     const r = q(".ap-card").getBoundingClientRect();
     if (r.right > innerWidth + 1 || r.left < 0) throw Error("the card overflows the dock");
     for (const b of all(".ap-card .qa")) if (b.getBoundingClientRect().height > 30) throw Error("a card button wraps: " + b.textContent);

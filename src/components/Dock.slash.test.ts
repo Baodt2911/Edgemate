@@ -383,6 +383,21 @@ describe("dock / permission requests", () => {
     await settle();
     expect(document.querySelector(".ap-card")).toBeNull();
   });
+  it("a permission card scrolls into view, wherever the reader was", async () => {
+    await firstLaunch("claude");
+    await command("hi");
+    const conv = fake.sendPrompt.mock.calls[0][0] as string;
+    const log = document.querySelector(".chat") as HTMLElement;
+    let top = 0;
+    Object.defineProperty(log, "scrollHeight", { configurable: true, get: () => 3000 });
+    Object.defineProperty(log, "clientHeight", { configurable: true, get: () => 300 });
+    Object.defineProperty(log, "scrollTop", { configurable: true, get: () => top, set: (v: number) => { top = v; } });
+    top = 0; // far up the transcript
+    handlers.agent({ type: "approval", conv_id: conv, id: "a9", kind: "command", title: "ls", always: false, once: true });
+    await new Promise((r) => setTimeout(r, 50));
+    await settle();
+    expect(top).toBe(3000);
+  });
   it("a refused answer gives the buttons back", async () => {
     const conv = await asking();
     fake.answerApproval.mockImplementationOnce(() => Promise.reject("bad_request"));

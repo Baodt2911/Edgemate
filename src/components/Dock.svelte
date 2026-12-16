@@ -377,6 +377,8 @@
       if (e.type === "approval_done" && document.activeElement?.closest(".ap-card")) editor()?.focus({ preventScroll: true });
       chat = applyEvent(chat, e);
       if (e.type === "approval_done") { const b = new Set(approvalBusy); b.delete(e.id); approvalBusy = b; }
+      // The agent waits on this card: it is brought into view, wherever the reader was.
+      if (e.type === "approval") scrollToEnd();
       return;
     }
     if (following === e.conv_id) {
@@ -696,7 +698,7 @@
   }
   /** The chat's permission requests still waiting in Rust (a reopened, followed or reloaded chat). */
   function loadApprovals(id: string) {
-    api.pendingApprovals(id).then((list) => { if (chat.convId === id && list.length) chat = { ...chat, approvals: list }; }).catch(() => {});
+    api.pendingApprovals(id).then((list) => { if (chat.convId === id && list.length) { chat = { ...chat, approvals: list }; scrollToEnd(); } }).catch(() => {});
   }
   /** Read the first `limit` rows again (in pages Rust accepts); entries that arrived meanwhile win. */
   async function refreshList(limit = 50) {
@@ -1196,6 +1198,10 @@
   }
   /** Settings opens on this tab (`/login`, `/logout` go to Provider). */
   let settingsTab = $state<"general" | "provider">("general");
+  /** The end of the transcript into view once it is drawn (a card waiting for the user). */
+  function scrollToEnd() {
+    tick().then(() => { if (chatEl) chatEl.scrollTop = chatEl.scrollHeight; });
+  }
   /** Show a card: whoever asked wants to see it, wherever they were reading. */
   function showCard(cmd: Card["cmd"]) {
     cardFor = { cmd, agent };
