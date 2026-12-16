@@ -1340,3 +1340,36 @@ async fn a_mode_change_sets_agys_mode_and_full_answers_by_itself() {
     b.set_permission(edgemate_lib::config::PermissionMode::Ask);
     b.shutdown().await;
 }
+
+/// agy 1.5.31, verified live: a message sent into a thinking turn takes it over; its permission is
+/// refused; agy then never answers that prompt. A Deny there must still end the turn.
+#[tokio::test]
+async fn a_deny_after_a_message_sent_into_the_turn_still_ends_it() {
+    use edgemate_lib::agent::approval::{ApprovalAnswer, BROKER};
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let mut sp = cmd(&[("FAKE_STEER_THEN_PERM", "1".into()), ("FAKE_LOG", log.path().display().to_string())]);
+    sp.permission = edgemate_lib::config::PermissionMode::Ask;
+    let (_c, crx) = tokio::sync::oneshot::channel();
+    std::mem::forget(_c);
+    let b = Arc::new(AcpBackend::spawn(sp, "c-merge".into(), std::env::temp_dir(), SpawnOpts::default(), crx).await.expect("spawn"));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let b2 = b.clone();
+    let turn = tokio::spawn(async move { b2.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))).await });
+    wait_for(log.path(), "prompt").await;
+    b.steer(Prompt::text("more")).await.expect("steer taken");
+    let id = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(AgentEvent::Approval { id, .. }) = rx.recv().await {
+                break id;
+            }
+        }
+    })
+    .await
+    .expect("an approval event");
+    assert!(BROKER.answer("c-merge", &id, ApprovalAnswer::Deny));
+    tokio::time::timeout(Duration::from_secs(5), turn).await.expect("the turn hung after the deny").unwrap();
+    let l = std::fs::read_to_string(log.path()).unwrap();
+    assert!(l.contains("merged-permission:deny"), "{l}");
+    assert!(l.contains("cancel"), "Edgemate ended the prompt agy left open: {l}");
+    b.shutdown().await;
+}

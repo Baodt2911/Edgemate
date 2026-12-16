@@ -48,6 +48,9 @@ enum Cmd {
     Cancel(Arc<AtomicBool>),
     /// A message for the running turn: sent as another prompt, which the agent takes as steering.
     Steer(Prompt, oneshot::Sender<Result<(), super::manager::SteerError>>),
+    /// The user denied a permission: if a message sent into the turn is still open, agy (1.5.31,
+    /// verified live) never answers that prompt after the refusal, so the turn is ended for it.
+    Denied,
     Shutdown,
 }
 
@@ -61,6 +64,8 @@ struct Shared {
     turn_mode: Mutex<crate::config::PermissionMode>,
     /// The chat this session belongs to (for the approval broker).
     conv: Mutex<String>,
+    /// The connection task's commands, for an answered permission to reach the running turn.
+    cmd: Mutex<Option<mpsc::UnboundedSender<Cmd>>>,
     sink: Mutex<Option<EventTx>>,
     /// Set by Stop: pending/late permission requests are answered Cancelled.
     cancelling: AtomicBool,
@@ -343,6 +348,7 @@ impl AcpBackend {
         let shared = Arc::new(Shared::default());
         *shared.mode.lock().unwrap() = cmd.permission;
         *shared.turn_mode.lock().unwrap() = cmd.permission;
+        *shared.cmd.lock().unwrap() = Some(tx.clone());
         *shared.conv.lock().unwrap() = conv_id.clone();
         let cid = conv_id.clone();
         let grace = opts.cancel_grace;
@@ -431,18 +437,24 @@ impl AcpBackend {
                                 let reject = pick(&[PermissionOptionKind::RejectOnce, PermissionOptionKind::RejectAlways]);
                                 let events = s_perm.sink.lock().unwrap().clone();
                                 let conv = s_perm.conv.lock().unwrap().clone();
+                                let s_deny = s_perm.clone();
                                 let (aid, rx) = super::approval::BROKER.ask(&conv, events.as_ref(), kind, title, always.is_some(), once.is_some());
                                 tokio::spawn(async move {
-                                    let chosen = match super::approval::wait(&conv, &aid, rx, events).await {
+                                    let answer = super::approval::wait(&conv, &aid, rx, events).await;
+                                    let chosen = match answer {
                                         super::approval::ApprovalAnswer::Once => once,
                                         super::approval::ApprovalAnswer::Always => always,
                                         super::approval::ApprovalAnswer::Deny => reject,
                                         super::approval::ApprovalAnswer::Stop => None,
                                     };
+                                    let cmd = if answer == super::approval::ApprovalAnswer::Deny { s_deny.cmd.lock().unwrap().clone() } else { None };
                                     let _ = responder.respond(RequestPermissionResponse::new(match chosen {
                                         Some(id) => RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id)),
                                         None => RequestPermissionOutcome::Cancelled,
                                     }));
+                                    if let Some(c) = cmd {
+                                        let _ = c.send(Cmd::Denied);
+                                    }
                                 });
                                 return Ok(());
                             }
@@ -523,7 +535,7 @@ impl AcpBackend {
                             while let Some(cmd) = rx.recv().await {
                                 let (prompt, events, done, turn_cancelled) = match cmd {
                                     Cmd::Prompt(t, e, d, c) => (t, e, d, c),
-                                    Cmd::Cancel(_) => continue,
+                                    Cmd::Cancel(_) | Cmd::Denied => continue,
                                     Cmd::Steer(_, reply) => {
                                         let _ = reply.send(Err(super::manager::SteerError::NoTurn));
                                         continue;
@@ -659,6 +671,13 @@ impl AcpBackend {
                                             // A late Stop for an earlier turn.
                                             Some(Cmd::Cancel(_)) => {}
                                             Some(Cmd::Shutdown) | None => break None,
+                                            // A refusal while a message sent into the turn is open:
+                                            // that prompt would never end (agy), so it is cancelled.
+                                            Some(Cmd::Denied) if open_steers > 0 => {
+                                                let _ = conn.send_notification(CancelNotification::new(sid.clone()));
+                                                deadline.get_or_insert(tokio::time::Instant::now() + grace);
+                                            }
+                                            Some(Cmd::Denied) => {}
                                             Some(Cmd::Prompt(_, ev2, d2, _)) => {
                                                 let _ = ev2.send(AgentEvent::Error { conv_id: cid.clone(), code: ErrorCode::Busy, hint: None });
                                                 let _ = d2.send(());

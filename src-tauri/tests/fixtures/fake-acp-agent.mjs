@@ -12,6 +12,8 @@ let sid = "s1";
 const update = (u) => send({ method: "session/update", params: { sessionId: sid, update: u } });
 const usage = (used) => update({ sessionUpdate: "usage_update", used, size: 1048576 });
 let pendingPrompt = null;
+let mergeFirst = null;
+let mergeSecond = null;
 let steerFirst = null;
 let asyncTurns = 0;
 log("pid:" + process.pid);
@@ -66,6 +68,7 @@ rl.on("line", (line) => {
   }
   if (m.method === "session/cancel") {
     log("cancel");
+    if (mergeSecond !== null) { send({ id: mergeSecond, result: { stopReason: "cancelled" } }); mergeSecond = null; }
     if (env.FAKE_PERM_AFTER_CANCEL === "1") {
       send({ id: 901, method: "session/request_permission", params: { sessionId: "s1", toolCall: { toolCallId: "t2" },
         options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] } });
@@ -97,6 +100,28 @@ rl.on("line", (line) => {
     update({ sessionUpdate: "tool_call", toolCallId: "ta", title: "sleep 12", kind: "execute", status: "in_progress" });
     send({ id: m.id, result: { stopReason: "end_turn" } });
     return setTimeout(() => update({ sessionUpdate: "tool_call_update", toolCallId: "ta", status: "completed", content: [{ type: "content", content: { type: "text", text: "FG_DONE" } }] }), 150);
+  }
+  // FAKE_STEER_THEN_PERM, as agy 1.5.31 (verified live): a second prompt during a turn ends the
+  // first at once and carries on; its tool then asks a permission, and after a reject this prompt
+  // is never answered — until session/cancel, which ends it as cancelled.
+  if (m.method === "session/prompt" && env.FAKE_STEER_THEN_PERM === "1" && mergeFirst !== null) {
+    log("steer:" + (m.params.prompt.find((b) => b.type === "text")?.text ?? ""));
+    send({ id: mergeFirst, result: { stopReason: "end_turn" } });
+    mergeFirst = null;
+    mergeSecond = m.id;
+    update({ sessionUpdate: "tool_call", toolCallId: "tm", title: "rm -rf build", kind: "execute", status: "pending" });
+    return send({ id: 904, method: "session/request_permission", params: { sessionId: sid, toolCall: { toolCallId: "tm", title: "rm -rf build", kind: "execute" },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] } });
+  }
+  if (m.method === "session/prompt" && env.FAKE_STEER_THEN_PERM === "1") {
+    mergeFirst = m.id;
+    log("prompt");
+    return update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "thinking " } });
+  }
+  if (m.id === 904 && m.result) {
+    log("merged-permission:" + (m.result.outcome?.optionId ?? m.result.outcome?.outcome));
+    if (m.result.outcome?.optionId === "allow") send({ id: mergeSecond, result: { stopReason: "end_turn" } });
+    return; // after a reject: nothing more (the agy hang)
   }
   if (m.method === "session/prompt" && env.FAKE_STEER_WAIT === "1" && steerFirst !== null) {
     // A second prompt while one runs is steering (as agy): the first ends, this one continues.
