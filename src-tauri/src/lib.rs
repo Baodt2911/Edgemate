@@ -107,6 +107,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         // Rust-only: no webview permission is granted for it.
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        // Rust-only as well: the page reaches updates through `updater::*` commands.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let cfg = config::load(&config_dir(app.handle()));
             let _ = std::fs::create_dir_all(&cfg.default_cwd);
@@ -191,6 +193,8 @@ pub fn run() {
             app.manage(commands::Agents(mgr));
             app.manage(commands::Catalogs(catalogs.clone()));
             app.manage(commands::Quotas(quotas));
+            app.manage(updater::Updates::default());
+            updater::start(app.handle().clone());
             app.manage(commands::Probes(hub));
             {
                 let (emit_app, plan_catalogs, probe_app, changed_app) = (app.handle().clone(), catalogs.clone(), app.handle().clone(), app.handle().clone());
@@ -259,7 +263,7 @@ pub fn run() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![recovery::recovery_ready, recovery::begin_recovery, recovery::save_recovery, get_config, default_hotkeys, set_config, set_last_agent, set_agent_choice, set_permission, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, glass::glass_mode, commands::send_prompt, commands::steer_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quota_state, commands::quota_states, commands::refresh_quota, commands::provider_status, commands::refresh_provider, commands::login, commands::cancel_login, commands::logout, commands::open_cli_terminal, commands::answer_approval, commands::pending_approvals, commands::set_hotkey, commands::set_autostart, commands::choose_default_folder, commands::quit_app, commands::install_hint, dock::dock_bounds, dock::set_dock_width, dock::set_dock_collapsed, dock::dock_collapsed])
+        .invoke_handler(tauri::generate_handler![recovery::recovery_ready, recovery::begin_recovery, recovery::save_recovery, get_config, default_hotkeys, set_config, set_last_agent, set_agent_choice, set_permission, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, glass::glass_mode, commands::send_prompt, commands::steer_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quota_state, commands::quota_states, commands::refresh_quota, commands::provider_status, commands::refresh_provider, commands::login, commands::cancel_login, commands::logout, commands::open_cli_terminal, commands::answer_approval, commands::pending_approvals, commands::set_hotkey, commands::set_autostart, commands::choose_default_folder, commands::quit_app, commands::install_hint, dock::dock_bounds, dock::set_dock_width, dock::set_dock_collapsed, dock::dock_collapsed, updater::update_state, updater::check_update, updater::install_update])
         .build(shell::release_context(tauri::generate_context!()))
         .expect("error while building tauri application")
         .run(|app, ev| {
