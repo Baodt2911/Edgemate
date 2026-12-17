@@ -19,6 +19,12 @@ PUB = (FIX / "test-key.pub").read_text().strip()
 SIG = (FIX / "pkg.bin.sig").read_text().strip()
 OTHER = (FIX / "other-key.sig").read_text().strip()
 
+API = "https://api.github.com/repos/o/r/releases/assets/"
+WEB = "https://github.com/o/r/releases/download/v1/"
+NAMES = ["E_1.0.0_amd64.AppImage", "E_1.0.0_amd64.deb", "E_1.0.0_x64_en-US.msi", "E_1.0.0_x64-setup.exe", "E_aarch64.app.tar.gz", "E_x64.app.tar.gz"]
+FOR = {"linux-x86_64": 0, "linux-x86_64-appimage": 0, "linux-x86_64-deb": 1, "windows-x86_64": 2, "windows-x86_64-msi": 2,
+       "windows-x86_64-nsis": 3, "darwin-aarch64": 4, "darwin-aarch64-app": 4, "darwin-x86_64": 5, "darwin-x86_64-app": 5}
+
 
 class Signature(unittest.TestCase):
     def test_rfc8032_vector_1(self):
@@ -45,15 +51,17 @@ class Manifest(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp())
         self.assets = self.dir / "assets"
         self.assets.mkdir()
-        shutil.copy(FIX / "pkg.bin", self.assets / "pkg.bin")
-        self.list = [{"id": 7, "name": "pkg.bin", "url": "https://api.github.com/repos/o/r/releases/assets/7",
-                      "browser_download_url": "https://github.com/o/r/releases/download/v1/pkg.bin"}]
+        # The names a release has (tauri-action names the macOS archives by processor only).
+        self.list = []
+        for i, name in enumerate(NAMES):
+            shutil.copy(FIX / "pkg.bin", self.assets / name)
+            self.list.append({"id": i, "name": name, "url": API + str(i), "browser_download_url": WEB + name})
 
     def tearDown(self):
         shutil.rmtree(self.dir)
 
-    def manifest(self, keys, sig=SIG, url="https://api.github.com/repos/o/r/releases/assets/7"):
-        return {"version": "1.0.0", "platforms": {k: {"signature": sig, "url": url} for k in keys}}
+    def manifest(self, keys, sig=SIG, url=None):
+        return {"version": "1.0.0", "platforms": {k: {"signature": sig, "url": url or API + str(FOR[k])} for k in keys}}
 
     def test_every_required_platform_signed_by_the_key_passes(self):
         m = self.manifest(verify.REQUIRED)
@@ -74,8 +82,22 @@ class Manifest(unittest.TestCase):
         self.assertIn("another key", probs[0])
 
     def test_the_browser_download_url_also_names_the_asset(self):
-        m = self.manifest(verify.REQUIRED, url="https://github.com/o/r/releases/download/v1/pkg.bin")
+        m = self.manifest(verify.REQUIRED)
+        for k, e in m["platforms"].items():
+            e["url"] = WEB + NAMES[FOR[k]]
         self.assertEqual(verify.problems(m, self.list, self.assets, PUB), [])
+
+    def test_a_signed_package_of_another_kind_or_processor_is_named(self):
+        m = self.manifest(verify.REQUIRED)
+        m["platforms"]["darwin-aarch64"]["url"] = API + str(FOR["darwin-x86_64"])
+        m["platforms"]["linux-x86_64-deb"]["url"] = API + str(FOR["linux-x86_64"])
+        probs = verify.problems(m, self.list, self.assets, PUB)
+        self.assertEqual(sorted(p.split(":")[0] for p in probs), ["darwin-aarch64", "linux-x86_64-deb"])
+
+    def test_another_version_is_named(self):
+        m = self.manifest(verify.REQUIRED)
+        self.assertEqual(verify.problems(m, self.list, self.assets, PUB, "1.0.0"), [])
+        self.assertIn("1.0.0 instead of 2.0.0", verify.problems(m, self.list, self.assets, PUB, "2.0.0")[0])
 
     def test_the_public_key_is_read_from_tauri_conf(self):
         conf = self.dir / "tauri.conf.json"

@@ -1590,9 +1590,12 @@ pub fn quit_on_signal(app: &AppHandle) {
 /// Quit; `force`: also when some history writes could not be saved (the user chose to).
 /// `again`: an answer (Retry, Quit anyway) of the unsaved-answers question.
 #[tauri::command]
-pub fn quit_app(app: AppHandle, force: Option<bool>, again: Option<bool>) {
-    crate::updater::quit_requested(&app, again.unwrap_or(false));
+pub fn quit_app(app: AppHandle, force: Option<bool>, again: Option<bool>) -> Result<(), String> {
+    if !crate::updater::quit_requested(&app, again.unwrap_or(false)) {
+        return Err("busy".into()); // an update never cuts off a running answer
+    }
     quit(&app, force.unwrap_or(false));
+    Ok(())
 }
 
 /// Background reaper: agents idle for 10 minutes after their last turn are stopped.

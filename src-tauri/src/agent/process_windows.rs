@@ -12,7 +12,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, OpenProcess, TerminateProcess,
@@ -40,21 +40,32 @@ static APP_JOB: OnceLock<JobHandle> = OnceLock::new();
 
 fn create_job(flags: JOB_OBJECT_LIMIT) -> Option<JobHandle> {
     unsafe {
-        let job = CreateJobObjectW(None, PCWSTR::null()).ok()?;
-        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        info.BasicLimitInformation.LimitFlags = flags;
-        if SetInformationJobObject(
-            job,
+        let job = JobHandle(CreateJobObjectW(None, PCWSTR::null()).ok()?);
+        set_limits(&job, flags).then_some(job)
+    }
+}
+
+fn set_limits(job: &JobHandle, flags: JOB_OBJECT_LIMIT) -> bool {
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    info.BasicLimitInformation.LimitFlags = flags;
+    unsafe {
+        SetInformationJobObject(
+            job.0,
             JobObjectExtendedLimitInformation,
             &info as *const _ as *const _,
             std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
         )
-        .is_err()
-        {
-            let _ = CloseHandle(job);
-            return None;
-        }
-        Some(JobHandle(job))
+    }
+    .is_ok()
+}
+
+/// Processes started from now on are not in the app's job, so they live on when Edgemate exits
+/// (the update installer, the restarted app). What is already in the job still dies with it.
+pub fn let_children_outlive_app() {
+    if let Some(job) = APP_JOB.get()
+        && !set_limits(job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)
+    {
+        eprintln!("edgemate: the installer may be stopped with the app (job limits not changed)");
     }
 }
 
@@ -152,5 +163,16 @@ pub fn process_running(pid: u32) -> bool {
         let ok = GetExitCodeProcess(h, &mut code).is_ok();
         let _ = CloseHandle(h);
         ok && code == STILL_ACTIVE.0 as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_app_job_accepts_the_limits_an_update_needs() {
+        let job = create_job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK).unwrap();
+        assert!(set_limits(&job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK));
     }
 }

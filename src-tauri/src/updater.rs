@@ -35,12 +35,23 @@ pub enum InstallKind {
 
 /// How this copy was installed decides who replaces it: the updater for the bundles it knows,
 /// the user (from the release page) for the rest and for builds that are no bundle at all.
-pub fn install_kind(bundle: Option<BundleType>, deb_in_app: bool) -> InstallKind {
+/// `in_app_dir`: the running file sits inside a macOS `.app` (see there).
+pub fn install_kind(bundle: Option<BundleType>, deb_in_app: bool, in_app_dir: bool) -> InstallKind {
     match bundle {
-        Some(BundleType::AppImage | BundleType::Msi | BundleType::Nsis | BundleType::App) => InstallKind::InApp,
+        Some(BundleType::AppImage | BundleType::Msi | BundleType::Nsis) => InstallKind::InApp,
+        Some(BundleType::App) if in_app_dir => InstallKind::InApp,
         Some(BundleType::Deb) if deb_in_app => InstallKind::InApp,
         _ => InstallKind::Manual,
     }
+}
+
+/// Whether `exe` is `<name>.app/Contents/MacOS/<file>`. On macOS every build calls itself an app
+/// bundle, and for a bare binary the updater would replace the whole folder it lies in.
+pub fn in_app_dir(exe: &std::path::Path) -> bool {
+    let mut up = exe.ancestors().skip(1);
+    up.next().is_some_and(|d| d.ends_with("MacOS"))
+        && up.next().is_some_and(|d| d.ends_with("Contents"))
+        && up.next().is_some_and(|d| d.extension().is_some_and(|e| e == "app"))
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq, Default)]
@@ -71,8 +82,8 @@ pub(crate) trait Source: Send + Sync {
 
 pub struct Updates {
     state: Mutex<UpdateState>,
-    /// A check or a download is running.
-    busy: AtomicBool,
+    /// Held by a running check or download.
+    work: tokio::sync::Mutex<()>,
     pending: Mutex<Option<tauri_plugin_updater::Update>>,
     bytes: Mutex<Option<Vec<u8>>>,
     /// The user clicked Update: this quit installs the downloaded package and restarts.
@@ -87,7 +98,7 @@ impl Default for Updates {
     fn default() -> Self {
         Self {
             state: Mutex::default(),
-            busy: AtomicBool::new(false),
+            work: tokio::sync::Mutex::new(()),
             pending: Mutex::new(None),
             bytes: Mutex::new(None),
             install_on_quit: AtomicBool::new(false),
@@ -117,11 +128,19 @@ impl Updates {
         let was = self.install_on_quit.swap(false, Ordering::SeqCst);
         self.interrupted.store(was, Ordering::SeqCst);
     }
-    /// A quit asked from the page: `again` = an answer of the unsaved-answers question.
-    pub(crate) fn on_quit_request(&self, again: bool) {
-        if self.interrupted.swap(false, Ordering::SeqCst) && again {
-            self.arm();
+    /// A quit asked from the page: `again` = an answer of the unsaved-answers question. The chat
+    /// was open while the question showed, so an update asks again whether it is idle (`close`
+    /// also keeps new turns out). False: a turn runs, do not quit (the question stays open).
+    pub(crate) fn on_quit_request(&self, again: bool, close: impl FnOnce() -> bool) -> bool {
+        if !self.interrupted.swap(false, Ordering::SeqCst) || !again {
+            return true;
         }
+        if !close() {
+            self.interrupted.store(true, Ordering::SeqCst);
+            return false;
+        }
+        self.arm();
+        true
     }
 }
 
@@ -160,15 +179,18 @@ pub(crate) fn percent(done: u64, total: Option<u64>) -> Option<u8> {
     Some((done.saturating_mul(100) / total).min(100) as u8)
 }
 
-/// One check. A check or download already running answers with the stored state; a downloaded
-/// update is never replaced by a check; a failed check keeps an offer already shown.
+/// One check, after a check already running. A download answers with the stored state; a
+/// downloaded update is never replaced by a check; a failed check keeps an offer already shown;
+/// the notice of a failed install stays until there is another version to offer.
 pub(crate) async fn check_with(u: &Updates, src: &dyn Source, current: &semver::Version, kind: InstallKind) -> UpdateState {
-    if u.busy.swap(true, Ordering::SeqCst) {
-        return u.state();
+    let has_package = |s: &UpdateState| matches!(s, UpdateState::Downloading { .. } | UpdateState::Ready { .. });
+    let now = u.state();
+    if has_package(&now) {
+        return now; // not after the download: that can take minutes
     }
+    let _work = u.work.lock().await;
     let before = u.state();
-    if matches!(before, UpdateState::Downloading { .. } | UpdateState::Ready { .. }) {
-        u.busy.store(false, Ordering::SeqCst);
+    if has_package(&before) {
         return before;
     }
     let failed = UpdateState::Failed { reason: "check_failed".into() };
@@ -185,9 +207,12 @@ pub(crate) async fn check_with(u: &Updates, src: &dyn Source, current: &semver::
         Ok(None) => UpdateState::UpToDate,
         Err(_) => failed,
     };
-    let keep_offer = matches!(next, UpdateState::Failed { .. }) && matches!(before, UpdateState::Available { .. });
-    u.set(if keep_offer { before } else { next.clone() });
-    u.busy.store(false, Ordering::SeqCst);
+    let keep = match (&before, &next) {
+        (UpdateState::Available { .. } | UpdateState::InstallFailed { .. }, UpdateState::Failed { .. }) => true,
+        (UpdateState::InstallFailed { version: old }, UpdateState::Available { version, .. }) => old == version,
+        _ => false,
+    };
+    u.set(if keep { before } else { next.clone() });
     next
 }
 
@@ -213,7 +238,8 @@ fn emit(app: &AppHandle) {
 
 async fn run_check(app: &AppHandle) -> UpdateState {
     let u = app.state::<Updates>();
-    let kind = install_kind(tauri::utils::platform::bundle_type(), DEB_IN_APP);
+    let bundled = tauri::process::current_binary(&app.env()).is_ok_and(|p| in_app_dir(&p));
+    let kind = install_kind(tauri::utils::platform::bundle_type(), DEB_IN_APP, bundled);
     let current = app.package_info().version.clone();
     let s = check_with(&u, &GitHub { app, updates: &u }, &current, kind).await;
     emit(app);
@@ -222,7 +248,9 @@ async fn run_check(app: &AppHandle) -> UpdateState {
 
 /// The automatic check: once shortly after start, then once a day, while the setting is on.
 pub fn start(app: AppHandle) {
-    if let Some(version) = app.path().app_data_dir().ok().and_then(|d| take_failure_note(&d)) {
+    let note = app.path().app_data_dir().ok().and_then(|d| take_failure_note(&d));
+    // Installed by hand since: nothing to report.
+    if let Some(version) = note.filter(|v| semver::Version::parse(v).is_ok_and(|v| v > app.package_info().version)) {
         app.state::<Updates>().set(UpdateState::InstallFailed { version });
     }
     tauri::async_runtime::spawn(async move {
@@ -267,12 +295,10 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     if app.state::<crate::commands::Agents>().0.any_running() {
         return Err("busy".into());
     }
-    if u.busy.swap(true, Ordering::SeqCst) {
-        return Err("busy".into());
+    {
+        let Ok(_work) = u.work.try_lock() else { return Err("busy".into()) };
+        download(&app, &u, &version).await?;
     }
-    let got = download(&app, &u, &version).await;
-    u.busy.store(false, Ordering::SeqCst);
-    got?;
     // A turn may have started during the download: close admission only if none runs, under
     // the manager's lock, so none can start between this check and the shutdown.
     if !app.state::<crate::commands::Agents>().0.close_if_idle() {
@@ -336,8 +362,8 @@ pub fn quit_blocked(app: &AppHandle) {
 }
 
 /// A quit asked from the page (see `Updates::on_quit_request`).
-pub fn quit_requested(app: &AppHandle, again: bool) {
-    app.state::<Updates>().on_quit_request(again);
+pub fn quit_requested(app: &AppHandle, again: bool) -> bool {
+    app.state::<Updates>().on_quit_request(again, || app.state::<crate::commands::Agents>().0.close_if_idle())
 }
 
 /// Called by Quit after everything is shut down: install the downloaded update if the user asked
@@ -348,6 +374,10 @@ pub fn install_on_quit(app: &AppHandle) -> bool {
     if !u.armed() {
         return false;
     }
+    // The installer (and the restarted app) must outlive this process: on Windows its job would
+    // kill them with it. Every agent is stopped by now.
+    #[cfg(windows)]
+    crate::agent::process_windows::let_children_outlive_app();
     let update = u.pending.lock().unwrap().clone();
     let bytes = u.bytes.lock().unwrap().take();
     if let (Some(update), Some(bytes)) = (update, bytes)
@@ -395,14 +425,25 @@ mod tests {
     #[test]
     fn install_kind_follows_the_bundle() {
         use tauri::utils::config::BundleType::*;
-        assert_eq!(install_kind(Some(AppImage), false), InstallKind::InApp);
-        assert_eq!(install_kind(Some(Msi), false), InstallKind::InApp);
-        assert_eq!(install_kind(Some(Nsis), false), InstallKind::InApp);
-        assert_eq!(install_kind(Some(App), false), InstallKind::InApp);
-        assert_eq!(install_kind(Some(Deb), false), InstallKind::Manual);
-        assert_eq!(install_kind(Some(Deb), true), InstallKind::InApp);
-        assert_eq!(install_kind(Some(Rpm), true), InstallKind::Manual);
-        assert_eq!(install_kind(None, true), InstallKind::Manual);
+        assert_eq!(install_kind(Some(AppImage), false, true), InstallKind::InApp);
+        assert_eq!(install_kind(Some(Msi), false, true), InstallKind::InApp);
+        assert_eq!(install_kind(Some(Nsis), false, true), InstallKind::InApp);
+        assert_eq!(install_kind(Some(App), false, true), InstallKind::InApp);
+        assert_eq!(install_kind(Some(Deb), false, true), InstallKind::Manual);
+        assert_eq!(install_kind(Some(Deb), true, true), InstallKind::InApp);
+        assert_eq!(install_kind(Some(Rpm), true, true), InstallKind::Manual);
+        assert_eq!(install_kind(Some(App), true, false), InstallKind::Manual, "a bare macOS binary");
+        assert_eq!(install_kind(None, true, true), InstallKind::Manual);
+    }
+
+    #[test]
+    fn only_a_file_inside_an_app_folder_counts_as_bundled() {
+        let yes = |p: &str| in_app_dir(std::path::Path::new(p));
+        assert!(yes("/Applications/Edgemate.app/Contents/MacOS/edgemate"));
+        assert!(!yes("/Users/me/bin/edgemate"));
+        assert!(!yes("/Users/me/x/Contents/MacOS/edgemate"));
+        assert!(!yes("/Users/me/Edgemate.app/Contents/MacOS/sub/edgemate"));
+        assert!(!yes("/Users/me/Edgemate.app/edgemate"));
     }
 
     #[tokio::test]
@@ -475,6 +516,39 @@ mod tests {
         assert_eq!(stall_guarded(work, &last, std::time::Duration::from_millis(80)).await, Some(7));
     }
 
+    #[tokio::test]
+    async fn a_check_during_another_waits_and_gives_its_own_answer() {
+        let u = Updates::default();
+        let slow = async {
+            let _w = u.work.lock().await;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+        let f = fake(Ok(Some("0.2.0")));
+        let cur = v("0.1.0");
+        let second = async {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            check_with(&u, &f, &cur, InstallKind::InApp).await
+        };
+        let (_, s) = tokio::join!(slow, second);
+        assert_eq!(s, UpdateState::Available { version: "0.2.0".into(), kind: InstallKind::InApp });
+    }
+
+    #[tokio::test]
+    async fn the_failed_install_notice_outlives_the_next_check() {
+        let failed = UpdateState::InstallFailed { version: "0.2.0".into() };
+        for (answer, after) in [
+            (Ok(Some("0.2.0")), failed.clone()),
+            (Err("offline"), failed.clone()),
+            (Ok(Some("0.3.0")), UpdateState::Available { version: "0.3.0".into(), kind: InstallKind::InApp }),
+            (Ok(Some("0.1.0")), UpdateState::UpToDate),
+        ] {
+            let u = Updates::default();
+            u.set(failed.clone());
+            check_with(&u, &fake(answer), &v("0.1.0"), InstallKind::InApp).await;
+            assert_eq!(u.state(), after, "{answer:?}");
+        }
+    }
+
     #[test]
     fn staying_after_a_blocked_update_quit_disarms_it() {
         let u = Updates::default();
@@ -482,10 +556,10 @@ mod tests {
         u.on_quit_blocked();
         assert!(!u.armed(), "a blocked quit must not leave the install armed");
         // "Stay": nothing is called. A later ordinary Quit (menu, tray) does not install.
-        u.on_quit_request(false);
+        assert!(u.on_quit_request(false, || unreachable!()));
         assert!(!u.armed());
         // Even if a later dialog answer comes for some other blocked quit.
-        u.on_quit_request(true);
+        assert!(u.on_quit_request(true, || unreachable!()));
         assert!(!u.armed());
     }
 
@@ -494,7 +568,18 @@ mod tests {
         let u = Updates::default();
         u.arm();
         u.on_quit_blocked();
-        u.on_quit_request(true);
+        assert!(u.on_quit_request(true, || true));
+        assert!(u.armed());
+    }
+
+    #[test]
+    fn retry_waits_for_an_answer_started_while_the_question_was_open() {
+        let u = Updates::default();
+        u.arm();
+        u.on_quit_blocked();
+        assert!(!u.on_quit_request(true, || false), "a running answer must not be cut off");
+        assert!(!u.armed());
+        assert!(u.on_quit_request(true, || true), "the same question can be answered again");
         assert!(u.armed());
     }
 

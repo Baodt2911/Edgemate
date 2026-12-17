@@ -3,10 +3,12 @@
   import { t, type Lang } from "$lib/i18n";
   import { installUpdate, type UpdateState } from "$lib/api";
 
-  let { lang, update, dismissed, ondismiss }: {
+  let { lang, update, dismissed, ondismiss, before }: {
     lang: Lang; update: UpdateState;
     /** The version the user closed (kept by the dock, so it outlives this component). */
     dismissed: string | null; ondismiss: (version: string) => void;
+    /** What must be saved before the app may quit for the update. */
+    before?: () => Promise<void>;
   } = $props();
 
   /** The error of the last click, for the version it was about. */
@@ -20,7 +22,7 @@
     if (!offer) return;
     const version = offer.version;
     error = null;
-    installUpdate().catch((e) => { error = { version, key: e === "busy" ? "updateBusy" : "updateFailed" }; });
+    (before ? before().then(() => installUpdate()) : installUpdate()).catch((e) => { error = { version, key: e === "busy" ? "updateBusy" : "updateFailed" }; });
   }
 </script>
 

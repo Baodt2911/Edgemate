@@ -639,7 +639,7 @@
     { open: () => pickerOpen, close: closePicker },
     { open: () => historyOpen, close: closeHistory },
     { open: () => menuOpen, close: () => { restore(".menu"); menuOpen = false; } },
-    { open: () => renaming !== null, close: () => endRename(false) },
+    { open: () => renaming !== null, close: () => void endRename(false) },
     { open: () => settingsOpen, close: closeSettings },
     { open: () => card !== null, close: closeCard },
   ];
@@ -831,6 +831,18 @@
     if (keep !== "history") closeHistory();
     if (tell) window.dispatchEvent(new Event("edgemate:close-menus"));
   }
+  /** An answer of the unsaved-answers question. For an update Rust refuses while an answer runs:
+   *  the question stays. */
+  async function quitAgain(force: boolean) {
+    const n = quitBlocked;
+    quitBlocked = null;
+    await endRename(true);
+    await api.quitApp(force, true)?.catch((e) => {
+      if (e !== "busy") return;
+      quitBlocked = n;
+      showToast(t("updateBusy", lang), 4000);
+    });
+  }
   /** Edit the title in place (a chat not saved yet has none to change). */
   async function startRename() {
     if (renaming || !saved.has(chat.convId)) return;
@@ -850,7 +862,7 @@
     renaming.text = el.value;
   }
   /** Enter, or the keyboard going elsewhere, saves; Esc does not. */
-  function endRename(save: boolean) {
+  async function endRename(save: boolean): Promise<void> {
     const r = renaming;
     if (!r) return;
     renaming = null;
@@ -861,7 +873,7 @@
     if (title === r.from) return;
     const before = named;
     if (title) named = { id: r.id, title }; // Rust's answer follows (an empty name gets the automatic one)
-    api.renameConversation(r.id, title).catch(() => {
+    await api.renameConversation(r.id, title).catch(() => {
       if (named?.id === r.id && named.title === title) named = before;
       showToast(t("saveFailed", lang), 3000);
     });
@@ -1574,9 +1586,9 @@
   {#if quitBlocked !== null}
     <div class="toast persist quitask" role="alertdialog">
       <span>{t("quit_blocked", lang, { n: String(quitBlocked) })}</span>
-      <button type="button" class="qa" aria-label={t("quit_retry", lang)} onclick={() => { quitBlocked = null; api.quitApp(false, true); }}>{t("quit_retry", lang)}</button>
+      <button type="button" class="qa" aria-label={t("quit_retry", lang)} onclick={() => quitAgain(false)}>{t("quit_retry", lang)}</button>
       <button type="button" class="qa" aria-label={t("quit_stay", lang)} onclick={() => (quitBlocked = null)}>{t("quit_stay", lang)}</button>
-      <button type="button" class="qa" aria-label={t("quit_anyway", lang)} onclick={() => { quitBlocked = null; api.quitApp(true, true); }}>{t("quit_anyway", lang)}</button>
+      <button type="button" class="qa" aria-label={t("quit_anyway", lang)} onclick={() => quitAgain(true)}>{t("quit_anyway", lang)}</button>
     </div>
   {/if}
   </div>
@@ -1622,7 +1634,7 @@
     {/if}
   </div>
   <div class="dock-bottom">
-    <UpdateBar {lang} {update} dismissed={dismissedUpdate} ondismiss={(v) => { if (document.activeElement?.closest(".uband")) editor()?.focus({ preventScroll: true }); dismissedUpdate = v; }} />
+    <UpdateBar before={() => endRename(true)} {lang} {update} dismissed={dismissedUpdate} ondismiss={(v) => { if (document.activeElement?.closest(".uband")) editor()?.focus({ preventScroll: true }); dismissedUpdate = v; }} />
     <QuotaBanner {lang} {agent} {quotas} now={nowSec} show={cfg?.show_quota ?? true} running={chat.running} dismissed={dismissedBand} ondismiss={(k) => (dismissedBand = k)} onopen={openPicker} />
     {#snippet rings()}
       <ContextRing {lang} {agentName} model={catalog?.models.find((m) => m.id === choice?.model)?.name ?? choice?.model} state={ctxState} open={ringOpen === "ctx"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "ctx" : null; }} onnew={newChat} />

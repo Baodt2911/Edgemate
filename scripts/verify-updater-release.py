@@ -124,13 +124,25 @@ def pubkey_from(conf_path):
     return json.loads(Path(conf_path).read_text())["plugins"]["updater"]["pubkey"]
 
 
-def problems(manifest, assets, assets_dir, pubkey):
+# What each entry must point to: a correctly signed package of another kind or processor is still wrong.
+def expected_ending(key):
+    system, arch, kind = (key.split("-") + [""])[:3]
+    if system == "darwin":
+        return (("aarch64" if arch == "aarch64" else "x64") + ".app.tar.gz",)
+    if system == "linux":
+        return (".deb",) if kind == "deb" else (".AppImage",)
+    return {"msi": (".msi",), "nsis": (".exe",)}.get(kind, (".msi", ".exe"))
+
+
+def problems(manifest, assets, assets_dir, pubkey, version=None):
     by_url = {}
     for a in assets:
         for k in ("url", "browser_download_url"):
             if a.get(k):
                 by_url[a[k]] = a["name"]
     out = []
+    if version is not None and manifest.get("version") != version:
+        out.append(f"version: {manifest.get('version')} instead of {version}")
     platforms = manifest.get("platforms") or {}
     for key in REQUIRED:
         entry = platforms.get(key)
@@ -140,6 +152,9 @@ def problems(manifest, assets, assets_dir, pubkey):
         name = by_url.get(entry.get("url", ""))
         if not name:
             out.append(f"{key}: {entry.get('url')} is not an asset of this release")
+            continue
+        if not name.endswith(expected_ending(key)):
+            out.append(f"{key}: {name} is not the package for it")
             continue
         path = Path(assets_dir) / name
         if not path.is_file():
@@ -157,7 +172,7 @@ def main(argv):
         return 2
     manifest = json.loads(Path(argv[1]).read_text())
     assets = json.loads(Path(argv[2]).read_text())
-    found = problems(manifest, assets, argv[3], pubkey_from(argv[4]))
+    found = problems(manifest, assets, argv[3], pubkey_from(argv[4]), json.loads(Path(argv[4]).read_text())["version"])
     for p in found:
         print("latest.json:", p)
     if not found:

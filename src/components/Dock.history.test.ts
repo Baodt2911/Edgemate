@@ -50,6 +50,9 @@ const fake = {
   imageReads: 0,
   unsaved: false,
   quitApp: vi.fn(),
+  quitBusy: false,
+  /** The order of a rename and an update. */
+  calls: [] as string[],
   imageArgs: [] as [string, number | undefined][],
   imageFail: null as string | null,
 };
@@ -87,7 +90,7 @@ vi.mock("$lib/api", async () => {
     onUpdateState: listen("update"),
     updateState: () => Promise.resolve({ state: "idle" }),
     checkUpdate: () => Promise.resolve({ state: "up_to_date" }),
-    installUpdate: () => Promise.resolve(),
+    installUpdate: () => { fake.calls.push("install"); return Promise.resolve(); },
     providerStatus: () => Promise.resolve([]),
     refreshProvider: (agent: string) => Promise.resolve({ agent, auth_status: "unknown", version: null, plan: null, login: "idle" }),
     onProviderUpdated: listen("provider"),
@@ -150,7 +153,7 @@ vi.mock("$lib/api", async () => {
     pasteImage: () => { const d = deferred<unknown>(); fake.pastes.push(d); return d.promise; },
     searchFiles: () => new Promise(() => {}),
     onQuitBlocked: listen("quitBlocked"),
-    quitApp: (...a: unknown[]) => { fake.quitApp(...a); return Promise.resolve(); },
+    quitApp: (...a: unknown[]) => { fake.quitApp(...a); return fake.quitBusy ? Promise.reject("busy") : Promise.resolve(); },
   };
 });
 
@@ -913,12 +916,26 @@ describe("fourth review", () => {
     await settle();
     expect(document.querySelector(".quitask")?.textContent).toContain("2");
     btn("Try again").click();
+    await settle();
     // `again`: an answer of this question (an update held by it installs only then).
     expect(fake.quitApp).toHaveBeenLastCalledWith(false, true);
     handlers.quitBlocked(1);
     await settle();
     btn("Quit anyway").click();
+    await settle();
     expect(fake.quitApp).toHaveBeenLastCalledWith(true, true);
+  });
+
+  it("an update held by the question waits for an answer started meanwhile", async () => {
+    await launch();
+    handlers.quitBlocked(1);
+    await settle();
+    fake.quitBusy = true;
+    btn("Try again").click();
+    await settle();
+    fake.quitBusy = false;
+    expect(document.querySelector(".quitask")?.textContent).toContain("1");
+    expect(document.querySelector(".toast")?.textContent).toContain("Finish or stop the running answer first");
   });
 
   it("Stop in a followed chat names the turn it saw running", async () => {
@@ -1345,6 +1362,19 @@ describe("renaming a chat from its title", () => {
     await settle()
     expect(fake.renameConversation.mock.calls).toEqual([["c-old", "hidden"]])
     expect(field()).toBeNull()
+  })
+  it("Update saves the name being typed before the app may quit", async () => {
+    await open()
+    handlers.update({ state: "available", version: "9.0.0", kind: "in_app" })
+    await settle()
+    await edit()
+    write("before update")
+    fake.calls = []
+    fake.renameConversation.mockImplementationOnce(async () => { await tick(); fake.calls.push("rename") })
+    document.querySelector<HTMLButtonElement>(".uband .ugo")!.click()
+    await settle()
+    await settle()
+    expect(fake.calls).toEqual(["rename", "install"])
   })
   it("a name takes 60 characters, whatever they are", async () => {
     await open()
