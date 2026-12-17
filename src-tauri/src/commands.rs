@@ -1543,6 +1543,10 @@ pub fn quit(app: &AppHandle, force: bool) {
         {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), rx).await;
         }
+        // Update clicked: install now that every agent is stopped, then start the new version.
+        if crate::updater::install_on_quit(&app) {
+            app.restart();
+        }
         app.exit(0);
     });
 }

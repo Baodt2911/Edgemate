@@ -626,6 +626,11 @@ impl SessionManager {
         self.lock().turns.contains_key(conv_id)
     }
 
+    /// Some chat has a turn reserved or running (an update must not restart under it).
+    pub fn any_running(&self) -> bool {
+        !self.lock().turns.is_empty()
+    }
+
     /// Give back a turn reserved as `turn` that will not run (the send failed before starting).
     pub fn release(&self, conv_id: &str, turn: u64) {
         let idle = {
@@ -1183,6 +1188,16 @@ mod tests {
         assert!(m.reserve("c1").is_ok());
         assert_eq!(m.reserve("c1"), Err(Busy));
         assert!(m.reserve("c2").is_ok());
+    }
+
+    #[test]
+    fn any_running_sees_a_reserved_turn_until_it_is_released() {
+        let m = SessionManager::new(missing);
+        assert!(!m.any_running());
+        let t = m.reserve("c1").unwrap();
+        assert!(m.any_running());
+        m.release("c1", t);
+        assert!(!m.any_running());
     }
 
     #[tokio::test]

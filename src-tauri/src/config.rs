@@ -114,6 +114,8 @@ pub struct AppConfig {
     pub autostart: bool,
     /// Each agent's permission mode; a config written before it existed loads as Full access.
     pub permissions: Permissions,
+    /// Look for a newer Edgemate release on GitHub at start and once a day.
+    pub auto_update_check: bool,
 }
 
 /// Default keyboard shortcuts for an operating system.
@@ -158,6 +160,7 @@ impl Default for AppConfig {
             show_quota: true,
             autostart: false,
             permissions: Permissions::default(),
+            auto_update_check: true,
         }
     }
 }
@@ -170,6 +173,7 @@ pub struct ConfigPatch {
     pub default_agent: Option<AgentKind>,
     pub glass_opacity: Option<u8>,
     pub show_quota: Option<bool>,
+    pub auto_update_check: Option<bool>,
 }
 
 /// `current` with the patch applied; everything the patch does not name is kept.
@@ -179,6 +183,7 @@ pub fn apply_patch(current: &AppConfig, p: ConfigPatch) -> AppConfig {
     if let Some(v) = p.default_agent { c.default_agent = v; }
     if let Some(v) = p.glass_opacity { c.glass_opacity = v.min(100); }
     if let Some(v) = p.show_quota { c.show_quota = v; }
+    if let Some(v) = p.auto_update_check { c.auto_update_check = v; }
     c
 }
 
@@ -326,7 +331,7 @@ mod tests {
         cur.autostart = true;
         cur.hotkey_new_chat = "Ctrl+K".into();
         cur.choices.insert(AgentKind::Codex, Choice { model: "m".into(), effort: None });
-        let p = ConfigPatch { language: Some(Language::En), default_agent: Some(AgentKind::Codex), glass_opacity: Some(40), show_quota: Some(false) };
+        let p = ConfigPatch { language: Some(Language::En), default_agent: Some(AgentKind::Codex), glass_opacity: Some(40), show_quota: Some(false), ..Default::default() };
         let n = apply_patch(&cur, p);
         assert_eq!(n.language, Language::En);
         assert_eq!(n.default_agent, AgentKind::Codex);
@@ -338,6 +343,21 @@ mod tests {
         assert_eq!(n.dock_width, 500);
         assert_eq!(n.last_agent, AgentKind::Claude);
         assert_eq!(n.choices, cur.choices);
+    }
+
+    #[test]
+    fn old_config_without_the_update_switch_loads_it_on() {
+        let c: AppConfig = serde_json::from_str(r#"{"show_quota":false}"#).unwrap();
+        assert!(c.auto_update_check);
+        assert!(!c.show_quota);
+    }
+
+    #[test]
+    fn patch_sets_the_update_switch() {
+        let cur = AppConfig::default();
+        let n = apply_patch(&cur, ConfigPatch { auto_update_check: Some(false), ..Default::default() });
+        assert!(!n.auto_update_check);
+        assert_eq!(AppConfig { auto_update_check: true, ..n }, cur);
     }
 
     #[test]

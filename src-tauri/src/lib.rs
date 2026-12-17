@@ -17,6 +17,7 @@ pub mod quota;
 pub mod recorder;
 pub mod shell;
 pub mod terminal;
+pub mod updater;
 
 use config::AppConfig;
 use std::sync::Mutex;
