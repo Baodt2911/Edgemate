@@ -64,6 +64,7 @@ vi.mock("$lib/api", async () => {
     onFilesDropping: listen("dropping"),
     onDragState: listen("drag"),
     onConversationUpdated: listen("updated"),
+    renameConversation: () => Promise.resolve(),
     onConversationDeleted: listen("deleted"),
     onContextUpdated: listen("context"),
     onQuotaUpdated: listen("quota"),

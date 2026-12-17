@@ -15,6 +15,9 @@ button{font:inherit;color:inherit}
 .dock.away>*{opacity:0}
 .head{display:flex;align-items:center;gap:4px;padding:10px 10px 10px 14px}
 .ctitle{flex:1;min-width:0;font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctname{display:block;border:0;background:transparent;padding:4px 6px;margin:0 -6px;border-radius:8px;text-align:left;cursor:default;-webkit-user-select:none;user-select:none}
+.ctname:hover{background:var(--g3)}
+.ctedit{font-family:inherit;line-height:inherit;color:var(--txt);background:var(--g3);border:0;padding:4px 6px;margin:0 -6px;border-radius:8px;outline:1px solid var(--acc)}
 .ib{border:0;background:transparent;color:var(--mut);width:34px;height:34px;border-radius:10px;cursor:pointer;display:grid;place-items:center;transition:background .15s,color .15s,transform .12s}
 .ib:hover{background:var(--g3);color:var(--txt);transform:translateY(-1px)}.ib:active{transform:scale(.94)}
 .ib svg{width:18px;height:18px}

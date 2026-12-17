@@ -123,6 +123,9 @@
   // Saved conversations (☰), and what was typed in each one.
   let convs = $state<api.ConvSummary[]>([]);
   let historyOpen = $state(false);
+  /** The title is being edited. */
+  let renaming = $state<{ id: string; from: string; text: string } | null>(null);
+  let titleInput = $state<HTMLInputElement>();
   let histQuery = $state("");
   let histTimer: ReturnType<typeof setTimeout> | undefined;
   // The list answers one query at a time: older answers and pages are dropped.
@@ -190,6 +193,9 @@
    *  default of the time, which may have changed since). */
   let savedFolder = $state<string | null>(null);
   let chat = $state<ChatState>(createChat(crypto.randomUUID()));
+  /** The saved title of a chat (kept by id: another chat on screen never shows it). */
+  let named = $state<{ id: string; title: string } | null>(null);
+  const chatTitle = $derived((named?.id === chat.convId && named.title) || chat.messages[0]?.text.slice(0, 42) || t("newChat", lang));
   let composer: Composer;
   // The running turn's id (from send); Stop quotes it so a late Stop never ends the next turn.
   const turns = createTurnTracker((id, conv) => { if (conv) api.cancelPrompt(conv, id).catch(() => {}); });
@@ -519,6 +525,7 @@
     un.push(api.onCatalogUpdated(keepCatalog));
     un.push(api.onConversationUpdated((s) => {
       saved.add(s.id);
+      if (s.id === chat.convId) named = { id: s.id, title: s.title };
       if (following === s.id && !s.running) stopFollowing(true);
       // A search shows Rust's matches: another chat finishing asks again rather than joining.
       if (histQuery) { clearTimeout(histTimer); histTimer = setTimeout(() => refreshList(Math.max(50, convs.length)), 300); }
@@ -630,6 +637,7 @@
     { open: () => pickerOpen, close: closePicker },
     { open: () => historyOpen, close: closeHistory },
     { open: () => menuOpen, close: () => { restore(".menu"); menuOpen = false; } },
+    { open: () => renaming !== null, close: () => endRename(false) },
     { open: () => settingsOpen, close: closeSettings },
     { open: () => card !== null, close: closeCard },
   ];
@@ -676,6 +684,7 @@
       });
       return;
     }
+    endRename(true);
     stopFollowing(false);
     finalizing = null;
     closed = null;
@@ -819,6 +828,32 @@
     if (keep !== "history") closeHistory();
     if (tell) window.dispatchEvent(new Event("edgemate:close-menus"));
   }
+  /** Edit the title in place (a chat not saved yet has none to change). */
+  async function startRename() {
+    if (renaming || !saved.has(chat.convId)) return;
+    closePopovers(null);
+    composer?.focus(); // the title may hold the keyboard, and it goes away now
+    renaming = { id: chat.convId, from: chatTitle, text: chatTitle };
+    await tick();
+    titleInput?.focus();
+    titleInput?.select();
+  }
+  /** Enter, or the keyboard going elsewhere, saves; Esc does not. */
+  function endRename(save: boolean) {
+    const r = renaming;
+    if (!r) return;
+    renaming = null;
+    // Before the field is removed (its blur comes back here and finds nothing to do).
+    if (document.activeElement === titleInput) composer?.focus();
+    const title = r.text.trim().replace(/\s+/g, " ");
+    if (!save || title === r.from) return;
+    const before = named;
+    if (title) named = { id: r.id, title }; // Rust's answer follows (an empty name gets the automatic one)
+    api.renameConversation(r.id, title).catch(() => {
+      if (named?.id === r.id && named.title === title) named = before;
+      showToast(t("saveFailed", lang), 3000);
+    });
+  }
   function toggleHistory() {
     if (historyOpen) return closeHistory();
     historyOpen = true;
@@ -851,7 +886,9 @@
     closed = null;
     view++;
     closeLightbox(true);
+    endRename(true);
     chat = { ...chatFromStored(c), running: c.running };
+    named = { id, title: c.title ?? "" };
     if (c.running) { follow(id); loadApprovals(id); }
     turns.reset();
     agent = c.choice.agent;
@@ -1487,7 +1524,15 @@
     <button class="ib collapse-toggle" type="button" title={t("collapseDock", lang)} aria-label={t("collapseDock", lang)} onclick={() => setCollapsed(true)}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l6 6-6 6M13 6l6 6-6 6"/></svg>
     </button>
-    <div class="ctitle">{chat.messages[0]?.text.slice(0, 42) ?? t("newChat", lang)}</div>
+    {#if renaming}
+      <input class="ctitle ctedit" type="text" maxlength="60" spellcheck="false" aria-label={t("chatName", lang)} bind:this={titleInput} value={renaming.from} oninput={(e) => { if (renaming) renaming.text = e.currentTarget.value; }} onblur={() => endRename(true)}
+        onkeydown={(e) => { if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); endRename(true); } }} />
+    {:else if chat.messages.length}
+      <!-- A button, so a press never moves the caret out of the editor; a keyboard press (detail 0) edits too. -->
+      <button class="ctitle ctname" type="button" title={chatTitle + "\n" + t("renameHint", lang)} ondblclick={startRename} onclick={(e) => { if (e.detail === 0) void startRename(); }}>{chatTitle}</button>
+    {:else}
+      <div class="ctitle">{chatTitle}</div>
+    {/if}
     <button class="ib" type="button" title={t("newChat", lang)} aria-label={t("newChat", lang)} onclick={newChat}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
     </button>

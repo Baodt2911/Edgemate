@@ -105,6 +105,83 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     document.title = "WEBKIT PASS history list";
     return;
   }
+  if (target === "rename") {
+    // One saved chat whose name Rust keeps; a rename answers with the list entry, like the command.
+    const ipc = window.__TAURI_INTERNALS__;
+    const invoke = ipc.invoke.bind(ipc);
+    const renames = [];
+    const row = { id: "c0", title: "Fix the history crash", agent: "codex", updated_at: Date.now() - 1000, running: false, unread: false };
+    ipc.invoke = async (cmd, args) => {
+      if (cmd === "list_conversations") return args.offset ? [] : [{ ...row }];
+      if (cmd === "load_conversation") return { ...(await invoke(cmd, args)), title: row.title };
+      if (cmd === "rename_conversation") {
+        renames.push(args.title);
+        row.title = args.title || "A";
+        emit("conversation-updated", { ...row });
+        return null;
+      }
+      return invoke(cmd, args);
+    };
+    await press("load", q(".history-toggle"), () => all(".hist .row").length === 1);
+    key("Escape");
+    await until("closed", () => !q(".hist") && document.activeElement === box);
+    await press("open", q(".recent .chip"), () => q(".ctname")?.textContent === row.title && document.activeElement === box);
+    type(box, "kept draft");
+    const dbl = async name => {
+      document.title = "AUDIT start " + name;
+      await wait(500); // not the third click of an earlier double-click
+      const r = q(".ctname").getBoundingClientRect();
+      dblclickAt(r.x + 30, r.y + r.height / 2);
+      await until(name, () => q(".ctedit") && document.activeElement === q(".ctedit"));
+      await wait(250);
+    };
+    const inHead = () => {
+      const head = q(".head");
+      if (head.scrollWidth > head.clientWidth) throw Error("the header overflows");
+      if (q(".head .ctitle").getBoundingClientRect().width < 60) throw Error("no room for the title");
+    };
+    inHead();
+    const height = q(".head").getBoundingClientRect().height;
+    await dbl("double-click title");
+    inHead();
+    if (q(".head").getBoundingClientRect().height !== height) throw Error("the header moved");
+    const field = q(".ctedit");
+    if (field.selectionStart !== 0 || field.selectionEnd !== row.title.length) throw Error("the old name is not selected");
+    document.title = "SNAP ov-rename";
+    await wait(300);
+    document.title = "TYPE plan " + (++serial);
+    await until("typed over", () => q(".ctedit").value === "plan");
+    key("Return");
+    await until("saved", () => !q(".ctedit") && q(".ctname").textContent === "plan" && document.activeElement === box);
+    await wait(140);
+    if (renames.join() !== "plan") throw Error("renames: " + renames);
+    if (!q(".recent .chip").textContent.includes("plan")) throw Error("the recent chats keep the old name");
+    await dbl("edit again");
+    document.title = "TYPE zzz " + (++serial);
+    await until("typed again", () => q(".ctedit").value === "zzz");
+    key("Escape");
+    await until("cancelled", () => !q(".ctedit") && q(".ctname").textContent === "plan" && document.activeElement === box);
+    await wait(140);
+    if (q(".dock.away") || calls("hide_dock")) throw Error("Esc hid the dock");
+    // A press elsewhere saves: on a button (the keyboard goes into History) and on the transcript.
+    await dbl("edit for blur");
+    document.title = "TYPE blur " + (++serial);
+    await until("typed for blur", () => q(".ctedit").value === "blur");
+    await press("history while editing", q(".history-toggle"), () => !q(".ctedit") && q(".hist input") === document.activeElement);
+    key("Escape");
+    await until("history closed", () => !q(".hist") && document.activeElement === box);
+    if (renames.join() !== "plan,blur") throw Error("renames: " + renames);
+    // Keyboard: the title holds the focus, goes away for the field, and typing still works after.
+    q(".ctname").focus();
+    key("Return");
+    await until("keyboard edit", () => q(".ctedit") && document.activeElement === q(".ctedit"));
+    await wait(140);
+    await press("new chat while editing", all(".head > button.ib")[1], () => !q(".ctedit") && !q(".ctname") && document.activeElement === box);
+    document.title = "TYPE ok " + (++serial);
+    await until("typing after", () => box.value.endsWith("ok"));
+    document.title = "WEBKIT PASS rename";
+    return;
+  }
   if (target === "rail") {
     const order = [...all(".head button")].map(b => b.getAttribute("aria-label"));
     if (order.length !== 4 || order[0] !== "Thu gọn dock") throw Error("header order: " + order);
@@ -373,7 +450,7 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     await press("model",q(".model-chip"),() => q(".mo"));
     await press("effort",q(".eff button"),() => q(".eff button.on")?.textContent === "low");
     await press("choose",all(".mo")[1],() => !q(".picker") && q(".model-chip").title.includes("Very long"));
-    await press("fresh",all(".head > button")[1],() => !q(".ai"));
+    await press("fresh",all(".head > button.ib")[1],() => !q(".ai"));
     await press("folder",q(".folder-chip"),() => q(".fname").textContent === "picked");
     await press("cancel",q(".folder-chip"),() => calls("pick_folder") === 2 && q(".fname").textContent === "picked");
     await press("pending",q(".folder-chip"),() => calls("pick_folder") === 3);
@@ -647,7 +724,7 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
   }
   if (!target || target === "new") {
     box.focus();
-    await press("new chat", all(".head > button")[1], () => !q(".ai"));
+    await press("new chat", all(".head > button.ib")[1], () => !q(".ai"));
     await reply();
     await press("context", q(".ring"), () => q(".rnew"));
     await press("context new chat", q(".rnew"), () => !q(".ai"));

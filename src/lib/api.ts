@@ -128,7 +128,7 @@ export interface StoredMessage {
   started_at?: number;
 }
 /** `turn`: the turn writing into it now (Stop quotes it). `unsaved`: some of it is not written to the history file yet (shown from memory). */
-export interface Conversation { id: string; folder: string; running: boolean; turn?: number | null; unsaved?: boolean; choice: ConvChoice; messages: StoredMessage[] }
+export interface Conversation { id: string; title?: string; folder: string; running: boolean; turn?: number | null; unsaved?: boolean; choice: ConvChoice; messages: StoredMessage[] }
 export const listConversations = (query: string, offset: number, limit: number) => invoke<ConvSummary[]>("list_conversations", { query, offset, limit });
 /** "Send now": the message joins the turn the chat runs. Errors: no_turn, unsupported, failed. */
 export const steerPrompt = (convId: string, text: string, raw: string, images: string[]) => invoke<void>("steer_prompt", { convId, text, raw, images });
@@ -138,6 +138,8 @@ export const openConversation = (id: string | null) => invoke<void>("open_conver
 /** Switch the conversation to another agent; refused with "busy" while it replies. */
 export const switchAgent = (id: string, choice: ConvChoice) => invoke<void>("switch_agent", { id, choice });
 export const setChoice = (id: string, choice: ConvChoice) => invoke<void>("set_choice", { id, choice });
+/** The user's name for a saved chat; an empty one brings back the automatic title. */
+export const renameConversation = (id: string, title: string) => invoke<void>("rename_conversation", { id, title });
 export const deleteConversation = (id: string) => invoke<void>("delete_conversation", { id });
 export const deleteAllConversations = () => invoke<void>("delete_all_conversations");
 /** A saved image of a conversation as a data URL; with `max`, a copy at most that many pixels

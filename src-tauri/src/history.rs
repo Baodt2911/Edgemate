@@ -100,6 +100,7 @@ pub struct StoredMessage {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Conversation {
     pub id: String,
+    pub title: String,
     pub folder: String,
     /// A reply is being written into it right now.
     pub running: bool,
@@ -233,6 +234,12 @@ fn title_of(text: &str) -> String {
     } else {
         joined.chars().take(TITLE_CHARS).collect::<String>() + "…"
     }
+}
+
+/// A name the user typed: one line, spaces collapsed, at most 60 chars.
+fn name_of(text: &str) -> String {
+    let line: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    line.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_CHARS).collect::<String>().trim_end().to_string()
 }
 
 /// The last `max` bytes of `s`, starting on a char boundary.
@@ -950,6 +957,26 @@ impl History {
             .optional()
     }
 
+    /// Give a conversation the user's name; an empty one brings back the automatic title. Its
+    /// place in the list stays. None: no such conversation.
+    pub fn rename(&self, conv: &str, name: &str) -> R<Option<ConvSummary>> {
+        {
+            let db = self.db.lock().unwrap();
+            let mut title = name_of(name);
+            if title.is_empty() {
+                let mut st = db.prepare("SELECT text FROM messages WHERE conv=?1 AND role='user' ORDER BY seq")?;
+                for text in st.query_map([conv], |r| r.get::<_, String>(0))? {
+                    title = title_of(&text?);
+                    if !title.is_empty() {
+                        break;
+                    }
+                }
+            }
+            db.execute("UPDATE conversations SET title=?2, title_fold=?3 WHERE id=?1", params![conv, title, fold(&title)])?;
+        }
+        self.summary(conv)
+    }
+
     pub fn exists(&self, conv: &str) -> R<bool> {
         Ok(self.summary(conv)?.is_some())
     }
@@ -957,11 +984,11 @@ impl History {
     pub fn load(&self, conv: &str) -> R<Option<Conversation>> {
         let db = self.db.lock().unwrap();
         let head = db
-            .query_row("SELECT folder, agent, model, effort, running FROM conversations WHERE id=?1", [conv], |r| {
-                Ok((r.get::<_, String>(0)?, ConvChoice { agent: agent_of(&r.get::<_, String>(1)?), model: r.get(2)?, effort: r.get(3)? }, r.get::<_, bool>(4)?))
+            .query_row("SELECT folder, agent, model, effort, running, title FROM conversations WHERE id=?1", [conv], |r| {
+                Ok((r.get::<_, String>(0)?, ConvChoice { agent: agent_of(&r.get::<_, String>(1)?), model: r.get(2)?, effort: r.get(3)? }, r.get::<_, bool>(4)?, r.get::<_, String>(5)?))
             })
             .optional()?;
-        let Some((folder, choice, running)) = head else { return Ok(None) };
+        let Some((folder, choice, running, title)) = head else { return Ok(None) };
         // A notice raised during a turn sits just before that turn's answer.
         let mut st = db.prepare("SELECT seq, role, text, agent, model, status, CASE WHEN ended_at IS NULL THEN NULL ELSE MAX(0, ended_at - created_at) END, created_at FROM messages WHERE conv=?1 ORDER BY COALESCE(turn, seq), CASE WHEN turn IS NULL THEN 1 ELSE 0 END, seq")?;
         let mut messages: Vec<StoredMessage> = st
@@ -997,7 +1024,7 @@ impl History {
                 messages[i].tools.push(ToolSummary { call_id, kind: kind_of(&kind), title: bound_title(&title), output, cut, exit_code, ok });
             }
         }
-        Ok(Some(Conversation { id: conv.to_string(), folder, running, choice, messages, turn: None, unsaved: false }))
+        Ok(Some(Conversation { id: conv.to_string(), title, folder, running, choice, messages, turn: None, unsaved: false }))
     }
 
     /// Everything a handoff may use, in order: each answer's tool calls come before its text.
@@ -1287,6 +1314,31 @@ mod tests {
         // The same agent again, or back to the one that answered last: no line.
         h.begin_send("c", "/w", &choice(AgentKind::Codex), "three", &[], 3).unwrap();
         assert_eq!(texts(&h).iter().filter(|t| t.starts_with("switched:")).count(), 1);
+    }
+
+    #[test]
+    fn rename_keeps_the_place_is_searchable_and_survives_a_new_question() {
+        let h = mem();
+        h.begin_send("a", "/w", &choice(AgentKind::Codex), "first question", &[], 1).unwrap();
+        h.begin_send("b", "/w", &choice(AgentKind::Codex), "other", &[], 2).unwrap();
+        let s = h.rename("a", "  Kế hoạch\n  mới\u{7}  ").unwrap().unwrap();
+        assert_eq!((s.title.as_str(), s.updated_at), ("Kế hoạch mới", 1));
+        assert_eq!(h.list("", 0, 9).unwrap().iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["b", "a"], "a rename does not move the chat up");
+        assert_eq!(h.list("ke hoach", 0, 9).unwrap().len(), 1);
+        h.add_user("a", "second question", &[], 3).unwrap();
+        assert_eq!(h.load("a").unwrap().unwrap().title, "Kế hoạch mới");
+        assert_eq!(h.rename("a", &"é".repeat(80)).unwrap().unwrap().title.chars().count(), 60);
+    }
+
+    #[test]
+    fn an_empty_name_brings_back_the_automatic_title() {
+        let h = mem();
+        h.ensure_conversation("a", "/w", &choice(AgentKind::Agy), 1).unwrap();
+        h.add_user("a", &tok(1), &[], 2).unwrap(); // an image only: no title from it
+        h.add_user("a", "the question", &[], 3).unwrap();
+        h.rename("a", "mine").unwrap();
+        assert_eq!(h.rename("a", " \n ").unwrap().unwrap().title, "the question");
+        assert_eq!(h.rename("gone", "x").unwrap(), None);
     }
 
     #[test]

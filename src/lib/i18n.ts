@@ -153,6 +153,8 @@ const MESSAGES = {
   notice_context_moved: { vi: "Agent không còn nhớ phiên cũ: đã mở phiên mới và chuyển lại phần chat trước.", en: "The agent no longer had the old session: a new session was started with the earlier chat." },
   collapseDock: { vi: "Thu gọn dock", en: "Collapse dock" },
   expandDock: { vi: "Mở rộng dock", en: "Expand dock" },
+  chatName: { vi: "Tên cuộc trò chuyện", en: "Chat name" },
+  renameHint: { vi: "Nhấn đúp để đổi tên", en: "Double-click to rename" },
   history: { vi: "Lịch sử hội thoại", en: "Chat history" },
   searchHistory: { vi: "Tìm trong hội thoại…", en: "Search chats…" },
   dayToday: { vi: "Hôm nay", en: "Today" },

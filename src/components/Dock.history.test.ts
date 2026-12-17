@@ -29,6 +29,8 @@ const fake = {
   openConversation: vi.fn(),
   switchAgent: vi.fn(),
   deleteConversation: vi.fn(),
+  renameConversation: vi.fn(async (_id: string, _title: string) => {}),
+  title: undefined as string | undefined,
   deleteAllConversations: vi.fn(),
   cancelPrompt: vi.fn(),
   agentCatalog: vi.fn(),
@@ -53,7 +55,7 @@ const fake = {
 };
 /** A saved chat as Rust returns it. */
 function stored(id: string, running: boolean, answer: string) {
-  return { id, folder: fake.convFolder, running, turn: running ? 41 : null, unsaved: fake.unsaved, choice: { agent: "codex", model: null, effort: null }, messages: [
+  return { id, title: fake.title, folder: fake.convFolder, running, turn: running ? 41 : null, unsaved: fake.unsaved, choice: { agent: "codex", model: null, effort: null }, messages: [
     { seq: 1, role: "user", text: "old question", agent: null, model: null, status: "done", images: fake.userImages, tools: [] },
     { seq: 2, role: "assistant", text: answer, agent: "codex", model: "gpt-6.2-sol", status: running ? "running" : "done", images: [], tools: [] },
   ] };
@@ -121,6 +123,7 @@ vi.mock("$lib/api", async () => {
     onFilesDropping: listen("dropping"),
     onDragState: listen("drag"),
     onConversationUpdated: listen("updated"),
+    renameConversation: (id: string, title: string) => fake.renameConversation(id, title),
     onConversationDeleted: listen("deleted"),
     sendPrompt: (...a: unknown[]) => { fake.sendPrompt(...a); const d = deferred<number>(); fake.sends.push(d); return d.promise; },
     steerPrompt: (...a: unknown[]) => { fake.steerPrompt(...a); return fake.steerResult ?? Promise.resolve(); },
@@ -195,7 +198,7 @@ beforeEach(() => {
   fake.imageFail = null;
   fake.quitApp.mockClear();
   fake.agentCatalog.mockClear();
-  for (const f of [fake.sendPrompt, fake.listConversations, fake.loadConversation, fake.openConversation, fake.switchAgent, fake.deleteConversation, fake.deleteAllConversations, fake.cancelPrompt]) f.mockClear();
+  for (const f of [fake.sendPrompt, fake.listConversations, fake.loadConversation, fake.openConversation, fake.switchAgent, fake.renameConversation, fake.deleteConversation, fake.deleteAllConversations, fake.cancelPrompt]) f.mockClear();
 });
 async function launch() {
   config = { hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "en", default_agent: "codex", default_cwd: "/w", last_agent: "codex", choices: {}, hotkey_new_chat: "Ctrl+N", hotkey_model: "Ctrl+Shift+M", glass_opacity: 100, show_quota: true, autostart: false };
@@ -1238,6 +1241,101 @@ it("/resume opens the history list and leaves no text behind", async () => {
   expect(document.activeElement).toBe(document.querySelector(".hist input"))
   expect(box().value).toBe("")
   expect(fake.sendPrompt).not.toHaveBeenCalled()
+})
+
+describe("renaming a chat from its title", () => {
+  const name = () => document.querySelector<HTMLElement>(".head .ctitle")!
+  const field = () => document.querySelector<HTMLInputElement>(".head input.ctedit")
+  const edit = async () => { name().dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 })); await settle() }
+  const write = (v: string) => { field()!.value = v; field()!.dispatchEvent(new Event("input", { bubbles: true })); flushSync() }
+  const press = (key: string, o = {}) => field()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...o }))
+  const open = async () => { fake.list = [OLD]; fake.title = "old name"; await launch(); await openRow() }
+  afterEach(() => { fake.title = undefined })
+
+  it("a double-click edits the name, Enter saves it and returns to the editor", async () => {
+    await open()
+    expect(name().textContent).toBe("old name")
+    await edit()
+    expect(document.activeElement).toBe(field())
+    expect(field()!.value).toBe("old name")
+    expect([field()!.selectionStart, field()!.selectionEnd]).toEqual([0, 8])
+    write("  my   plan ")
+    press("Enter")
+    await settle()
+    expect(fake.renameConversation.mock.calls).toEqual([["c-old", "my plan"]])
+    expect(field()).toBeNull()
+    expect(name().textContent).toBe("my plan")
+    expect(document.activeElement).toBe(box())
+  })
+  it("Esc drops the edit and leaves the dock open; an unchanged name is not written", async () => {
+    await open()
+    await edit()
+    write("other")
+    press("Escape")
+    await settle()
+    expect(field()).toBeNull()
+    expect(name().textContent).toBe("old name")
+    expect(document.activeElement).toBe(box())
+    await edit()
+    press("Enter")
+    await settle()
+    expect(fake.renameConversation).not.toHaveBeenCalled()
+  })
+  it("an Enter that ends an input method's word does not save", async () => {
+    await open()
+    await edit()
+    write("tie")
+    press("Enter", { isComposing: true })
+    await settle()
+    expect(field()).not.toBeNull()
+    expect(fake.renameConversation).not.toHaveBeenCalled()
+  })
+  it("leaving the field saves, without taking the keyboard back", async () => {
+    await open()
+    await edit()
+    write("by blur")
+    btn("Chat history").click()
+    await settle()
+    expect(fake.renameConversation.mock.calls).toEqual([["c-old", "by blur"]])
+    expect(document.activeElement).toBe(document.querySelector(".hist input"))
+  })
+  it("a new chat meanwhile saves the name to the chat it was typed for", async () => {
+    await open()
+    await edit()
+    write("kept")
+    btn("New chat").click()
+    await settle()
+    expect(fake.renameConversation.mock.calls).toEqual([["c-old", "kept"]])
+    expect(name().textContent).toBe("New chat")
+    expect(document.activeElement).toBe(box())
+    await edit() // nothing to rename in an unsent chat
+    expect(field()).toBeNull()
+  })
+  it("an empty name asks Rust for the automatic one, and a refused name goes back", async () => {
+    await open()
+    await edit()
+    write("  ")
+    press("Enter")
+    await settle()
+    expect(fake.renameConversation).toHaveBeenLastCalledWith("c-old", "")
+    handlers.updated({ ...OLD, title: "old question" })
+    await settle()
+    expect(name().textContent).toBe("old question")
+    fake.renameConversation.mockRejectedValueOnce("history_failed")
+    await edit()
+    write("refused")
+    press("Enter")
+    await settle()
+    expect(name().textContent).toBe("old question")
+    expect(document.querySelector(".toast")?.textContent).toContain("Could not save the change")
+  })
+  it("the keyboard can start it from the title", async () => {
+    await open()
+    name().focus()
+    name().click() // what Enter or Space does: a click with detail 0
+    await settle()
+    expect(document.activeElement).toBe(field())
+  })
 })
 
 describe("collapsing the dock to a rail", () => {

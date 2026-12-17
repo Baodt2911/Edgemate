@@ -1165,6 +1165,18 @@ pub fn set_choice(agents: State<Agents>, hist: State<Hist>, id: String, choice: 
     choice_now(&agents.0, &hist.history, &id, &choice)
 }
 
+/// The user's name for a saved chat (empty: the automatic title again); allowed while it replies.
+#[tauri::command]
+pub fn rename_conversation(app: AppHandle, hist: State<Hist>, id: String, title: String) -> Result<(), String> {
+    if !valid_id(&id) {
+        return Err("bad_request".into());
+    }
+    hist.durable()?;
+    let s = hist.history.rename(&id, &title).map_err(|_| "history_failed".to_string())?.ok_or("not_found")?;
+    let _ = app.emit("conversation-updated", s);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn delete_conversation(app: AppHandle, id: String) -> Result<(), String> {
     if !valid_id(&id) {
