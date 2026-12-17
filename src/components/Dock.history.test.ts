@@ -53,6 +53,7 @@ const fake = {
   quitBusy: false,
   /** The order of a rename and an update. */
   calls: [] as string[],
+  install: null as null | ReturnType<typeof deferred<void>>,
   imageArgs: [] as [string, number | undefined][],
   imageFail: null as string | null,
 };
@@ -90,7 +91,7 @@ vi.mock("$lib/api", async () => {
     onUpdateState: listen("update"),
     updateState: () => Promise.resolve({ state: "idle" }),
     checkUpdate: () => Promise.resolve({ state: "up_to_date" }),
-    installUpdate: () => { fake.calls.push("install"); return Promise.resolve(); },
+    installUpdate: () => { fake.calls.push("install"); return fake.install?.promise ?? Promise.resolve(); },
     providerStatus: () => Promise.resolve([]),
     refreshProvider: (agent: string) => Promise.resolve({ agent, auth_status: "unknown", version: null, plan: null, login: "idle" }),
     onProviderUpdated: listen("provider"),
@@ -1375,6 +1376,58 @@ describe("renaming a chat from its title", () => {
     await settle()
     await settle()
     expect(fake.calls).toEqual(["rename", "install"])
+  })
+  it("a name that cannot be saved stops the update and stays in the field", async () => {
+    await open()
+    handlers.update({ state: "available", version: "9.0.0", kind: "in_app" })
+    await settle()
+    await edit()
+    write("disk full")
+    fake.calls = []
+    fake.renameConversation.mockRejectedValueOnce("history_failed")
+    document.querySelector<HTMLButtonElement>(".uband .ugo")!.click()
+    await settle()
+    await settle()
+    expect(fake.calls).toEqual([])
+    expect(field()!.value).toBe("disk full")
+    expect(document.activeElement).toBe(field())
+    expect(document.querySelector(".uerr")).toBeNull() // the toast says it
+    press("Enter") // it can be saved again
+    await settle()
+    expect(fake.renameConversation).toHaveBeenLastCalledWith("c-old", "disk full")
+    expect(name().textContent).toBe("disk full")
+  })
+  it("a click while the name is still being saved waits for that save", async () => {
+    await open()
+    handlers.update({ state: "available", version: "9.0.0", kind: "in_app" })
+    await settle()
+    await edit()
+    write("slow disk")
+    fake.calls = []
+    const d = deferred<void>()
+    fake.renameConversation.mockImplementationOnce(() => d.promise)
+    press("Enter")
+    document.querySelector<HTMLButtonElement>(".uband .ugo")!.click()
+    await settle()
+    expect(fake.calls).toEqual([])
+    d.resolve()
+    await settle()
+    expect(fake.calls).toEqual(["install"])
+  })
+  it("no name can be typed while an update takes the app down; a refused update gives it back", async () => {
+    await open()
+    handlers.update({ state: "available", version: "9.0.0", kind: "in_app" })
+    await settle()
+    fake.install = deferred<void>()
+    document.querySelector<HTMLButtonElement>(".uband .ugo")!.click()
+    await settle()
+    await edit()
+    expect(field()).toBeNull()
+    fake.install.reject("busy")
+    fake.install = null
+    await settle()
+    await edit()
+    expect(field()).not.toBeNull()
   })
   it("a name takes 60 characters, whatever they are", async () => {
     await open()

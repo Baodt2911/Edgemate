@@ -124,24 +124,27 @@ def pubkey_from(conf_path):
     return json.loads(Path(conf_path).read_text())["plugins"]["updater"]["pubkey"]
 
 
-# What each entry must point to: a correctly signed package of another kind or processor is still wrong.
-def expected_ending(key):
-    system, arch, kind = (key.split("-") + [""])[:3]
-    if system == "darwin":
-        return (("aarch64" if arch == "aarch64" else "x64") + ".app.tar.gz",)
-    if system == "linux":
-        return (".deb",) if kind == "deb" else (".AppImage",)
-    return {"msi": (".msi",), "nsis": (".exe",)}.get(kind, (".msi", ".exe"))
+# The package each entry must point to, named as Tauri and the release action name it. A correctly
+# signed package of another kind, processor or version is still the wrong one.
+def expected_names(key, product, version):
+    msi, nsis = "x64_en-US.msi", "x64-setup.exe"
+    tails = {
+        "linux-x86_64": ["amd64.AppImage"], "linux-x86_64-appimage": ["amd64.AppImage"], "linux-x86_64-deb": ["amd64.deb"],
+        "windows-x86_64": [msi, nsis], "windows-x86_64-msi": [msi], "windows-x86_64-nsis": [nsis],
+        "darwin-aarch64": ["aarch64.app.tar.gz"], "darwin-aarch64-app": ["aarch64.app.tar.gz"],
+        "darwin-x86_64": ["x64.app.tar.gz"], "darwin-x86_64-app": ["x64.app.tar.gz"],
+    }[key]
+    return [f"{product}_{version}_{t}" for t in tails]
 
 
-def problems(manifest, assets, assets_dir, pubkey, version=None):
+def problems(manifest, assets, assets_dir, pubkey, product, version):
     by_url = {}
     for a in assets:
         for k in ("url", "browser_download_url"):
             if a.get(k):
                 by_url[a[k]] = a["name"]
     out = []
-    if version is not None and manifest.get("version") != version:
+    if manifest.get("version") != version:
         out.append(f"version: {manifest.get('version')} instead of {version}")
     platforms = manifest.get("platforms") or {}
     for key in REQUIRED:
@@ -153,8 +156,9 @@ def problems(manifest, assets, assets_dir, pubkey, version=None):
         if not name:
             out.append(f"{key}: {entry.get('url')} is not an asset of this release")
             continue
-        if not name.endswith(expected_ending(key)):
-            out.append(f"{key}: {name} is not the package for it")
+        want = expected_names(key, product, version)
+        if name not in want:
+            out.append(f"{key}: {name} instead of {' or '.join(want)}")
             continue
         path = Path(assets_dir) / name
         if not path.is_file():
@@ -172,7 +176,8 @@ def main(argv):
         return 2
     manifest = json.loads(Path(argv[1]).read_text())
     assets = json.loads(Path(argv[2]).read_text())
-    found = problems(manifest, assets, argv[3], pubkey_from(argv[4]), json.loads(Path(argv[4]).read_text())["version"])
+    conf = json.loads(Path(argv[4]).read_text())
+    found = problems(manifest, assets, argv[3], pubkey_from(argv[4]), conf["productName"], conf["version"])
     for p in found:
         print("latest.json:", p)
     if not found:

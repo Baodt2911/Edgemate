@@ -580,7 +580,7 @@
       collapsed = true;
     }).catch(() => {});
     un.push(api.onHotkeyError((m) => (hotkeyWarn = m)));
-    un.push(api.onQuitBlocked((n) => { quitBlocked = n; if (collapsed) void setCollapsed(false); })); // its buttons must be visible
+    un.push(api.onQuitBlocked((n) => { leaving = false; quitBlocked = n; if (collapsed) void setCollapsed(false); })); // its buttons must be visible
     Promise.all([configured, whenSubscribed(un, api.dockVisible, () => onShown())])
       .then(() => leaseGeneration === 0 && dockEl?.isConnected ? acquireLease(true) : undefined)
       .finally(() => (ready = true));
@@ -831,13 +831,34 @@
     if (keep !== "history") closeHistory();
     if (tell) window.dispatchEvent(new Event("edgemate:close-menus"));
   }
+  /** The app is on its way out (an update downloads, or Quit runs): a name typed now would be lost. */
+  let leaving = false;
+  /** Save the name being typed before the app goes. False: it could not be saved, the field is back. */
+  async function nameSaved(): Promise<boolean> {
+    const r = renaming;
+    if (await endRename(true)) return true;
+    if (r && !renaming && chat.convId === r.id) await editName(r);
+    return false;
+  }
+  async function installNow() {
+    if (!(await nameSaved())) throw "not_saved";
+    // These only open the release page.
+    const stays = update.state === "install_failed" || (update.state === "available" && update.kind === "manual");
+    leaving = !stays;
+    await api.installUpdate().catch((e) => { leaving = false; throw e; });
+  }
+  async function quitNow() {
+    if (await nameSaved()) await api.quitApp(false);
+  }
   /** An answer of the unsaved-answers question. For an update Rust refuses while an answer runs:
    *  the question stays. */
   async function quitAgain(force: boolean) {
     const n = quitBlocked;
+    if (!(await nameSaved())) return;
     quitBlocked = null;
-    await endRename(true);
+    leaving = true;
     await api.quitApp(force, true)?.catch((e) => {
+      leaving = false;
       if (e !== "busy") return;
       quitBlocked = n;
       showToast(t("updateBusy", lang), 4000);
@@ -845,10 +866,13 @@
   }
   /** Edit the title in place (a chat not saved yet has none to change). */
   async function startRename() {
-    if (renaming || !saved.has(chat.convId)) return;
+    if (renaming || leaving || !saved.has(chat.convId)) return;
     closePopovers(null);
+    await editName({ id: chat.convId, from: chatTitle, text: chatTitle });
+  }
+  async function editName(r: NonNullable<typeof renaming>) {
     composer?.focus(); // the title may hold the keyboard, and it goes away now
-    renaming = { id: chat.convId, from: chatTitle, text: chatTitle };
+    renaming = r;
     await tick();
     titleInput?.focus();
     titleInput?.select();
@@ -861,22 +885,28 @@
     if (cut !== el.value && !(e as unknown as InputEvent).isComposing) { el.value = cut; el.setSelectionRange(at, at); }
     renaming.text = el.value;
   }
-  /** Enter, or the keyboard going elsewhere, saves; Esc does not. */
-  async function endRename(save: boolean): Promise<void> {
+  /** The save under way (a second click must not overtake it). */
+  let saving: Promise<boolean> = Promise.resolve(true);
+  /** Enter, or the keyboard going elsewhere, saves; Esc does not. False: the name was not saved. */
+  function endRename(save: boolean): Promise<boolean> {
     const r = renaming;
-    if (!r) return;
+    if (!r) return saving;
     renaming = null;
     // Before the field is removed (its blur comes back here and finds nothing to do).
     if (document.activeElement === titleInput) composer?.focus();
-    if (!save || r.text === r.from) return;
+    if (!save || r.text === r.from) return saving;
     const title = cutName(r.text.trim().replace(/\s+/g, " ")).trim();
-    if (title === r.from) return;
+    if (title === r.from) return saving;
     const before = named;
     if (title) named = { id: r.id, title }; // Rust's answer follows (an empty name gets the automatic one)
-    await api.renameConversation(r.id, title).catch(() => {
+    const mine = api.renameConversation(r.id, title).then(() => true, () => {
       if (named?.id === r.id && named.title === title) named = before;
       showToast(t("saveFailed", lang), 3000);
+      return false;
     });
+    saving = mine;
+    void mine.then(() => { if (saving === mine) saving = Promise.resolve(true); }); // an old failure holds nothing up
+    return mine;
   }
   function toggleHistory() {
     if (historyOpen) return closeHistory();
@@ -1549,7 +1579,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l6 6-6 6M13 6l6 6-6 6"/></svg>
     </button>
     {#if renaming}
-      <input class="ctitle ctedit" type="text" spellcheck="false" aria-label={t("chatName", lang)} bind:this={titleInput} value={renaming.from} oninput={typeName} onblur={() => endRename(true)}
+      <input class="ctitle ctedit" type="text" spellcheck="false" aria-label={t("chatName", lang)} bind:this={titleInput} value={renaming?.text ?? ""} oninput={typeName} onblur={() => endRename(true)}
         onkeydown={(e) => { if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); endRename(true); } }} />
     {:else if chat.messages.length}
       <!-- A button, so a press never moves the caret out of the editor; a keyboard press (detail 0) edits too. -->
@@ -1571,7 +1601,7 @@
         <div class="menu" role="menu">
           <button type="button" role="menuitem" onclick={() => { menuOpen = false; api.hideDock(); }}>{t("hideDock", lang)} <small>{cfg?.hotkey_toggle ?? defHotkeys.toggle}</small></button>
           <button type="button" role="menuitem" onclick={openSettings}>{t("settings", lang)}</button>
-          <button type="button" role="menuitem" onclick={() => { menuOpen = false; api.quitApp(false); }}>{t("quit", lang)}</button>
+          <button type="button" role="menuitem" onclick={() => { menuOpen = false; void quitNow(); }}>{t("quit", lang)}</button>
         </div>
       {/if}
     </div>
@@ -1634,7 +1664,7 @@
     {/if}
   </div>
   <div class="dock-bottom">
-    <UpdateBar before={() => endRename(true)} {lang} {update} dismissed={dismissedUpdate} ondismiss={(v) => { if (document.activeElement?.closest(".uband")) editor()?.focus({ preventScroll: true }); dismissedUpdate = v; }} />
+    <UpdateBar install={installNow} {lang} {update} dismissed={dismissedUpdate} ondismiss={(v) => { if (document.activeElement?.closest(".uband")) editor()?.focus({ preventScroll: true }); dismissedUpdate = v; }} />
     <QuotaBanner {lang} {agent} {quotas} now={nowSec} show={cfg?.show_quota ?? true} running={chat.running} dismissed={dismissedBand} ondismiss={(k) => (dismissedBand = k)} onopen={openPicker} />
     {#snippet rings()}
       <ContextRing {lang} {agentName} model={catalog?.models.find((m) => m.id === choice?.model)?.name ?? choice?.model} state={ctxState} open={ringOpen === "ctx"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "ctx" : null; }} onnew={newChat} />

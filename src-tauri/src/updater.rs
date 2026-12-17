@@ -181,7 +181,7 @@ pub(crate) fn percent(done: u64, total: Option<u64>) -> Option<u8> {
 
 /// One check, after a check already running. A download answers with the stored state; a
 /// downloaded update is never replaced by a check; a failed check keeps an offer already shown;
-/// the notice of a failed install stays until there is another version to offer.
+/// the notice of a failed install stays until there is a newer version to offer.
 pub(crate) async fn check_with(u: &Updates, src: &dyn Source, current: &semver::Version, kind: InstallKind) -> UpdateState {
     let has_package = |s: &UpdateState| matches!(s, UpdateState::Downloading { .. } | UpdateState::Ready { .. });
     let now = u.state();
@@ -208,8 +208,9 @@ pub(crate) async fn check_with(u: &Updates, src: &dyn Source, current: &semver::
         Err(_) => failed,
     };
     let keep = match (&before, &next) {
-        (UpdateState::Available { .. } | UpdateState::InstallFailed { .. }, UpdateState::Failed { .. }) => true,
+        (UpdateState::Available { .. }, UpdateState::Failed { .. }) => true,
         (UpdateState::InstallFailed { version: old }, UpdateState::Available { version, .. }) => old == version,
+        (UpdateState::InstallFailed { .. }, _) => true,
         _ => false,
     };
     u.set(if keep { before } else { next.clone() });
@@ -540,7 +541,7 @@ mod tests {
             (Ok(Some("0.2.0")), failed.clone()),
             (Err("offline"), failed.clone()),
             (Ok(Some("0.3.0")), UpdateState::Available { version: "0.3.0".into(), kind: InstallKind::InApp }),
-            (Ok(Some("0.1.0")), UpdateState::UpToDate),
+            (Ok(Some("0.1.0")), failed.clone()), // the release was withdrawn
         ] {
             let u = Updates::default();
             u.set(failed.clone());
