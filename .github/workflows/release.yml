@@ -127,15 +127,20 @@ jobs:
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           retryAttempts: 3
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }} --config src-tauri/tauri.release.conf.json
 
       - name: Dry-run build (workflow_dispatch)
         if: github.event_name == 'workflow_dispatch'
         shell: bash
-        run: npx tauri build ${{ matrix.args }}
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri build ${{ matrix.args }} --config src-tauri/tauri.release.conf.json
 
       - name: Upload dry-run packages
         if: github.event_name == 'workflow_dispatch'
@@ -177,6 +182,16 @@ jobs:
           (cd assets && sha256sum * > ../SHA256SUMS.txt)
           cat SHA256SUMS.txt
           gh release upload "$TAG" SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+
+      - name: Check that latest.json lists every platform
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # Four builds write latest.json in parallel; a lost write would leave a platform without updates.
+          gh release download "$TAG" --repo "${{ github.repository }}" --pattern latest.json --dir manifest --clobber
+          jq -e '.platforms | has("linux-x86_64") and has("windows-x86_64") and has("darwin-aarch64") and has("darwin-x86_64")' manifest/latest.json
 
       - name: Publish the release
         env:

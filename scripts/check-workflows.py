@@ -24,10 +24,10 @@ def load_yaml(path: pathlib.Path) -> tuple[dict, str]:
     return data, text
 
 
-def check_uses_and_secrets(data: dict, text: str, name: str) -> None:
+def check_uses_and_secrets(data: dict, text: str, name: str, allowed: tuple = ("GITHUB_TOKEN",)) -> None:
     for m in SECRET_RE.finditer(text):
         sec = m.group(1)
-        assert sec == "GITHUB_TOKEN", f"{name}: forbidden secret secrets.{sec}"
+        assert sec in allowed, f"{name}: forbidden secret secrets.{sec}"
 
     jobs = data.get("jobs", {})
     for jname, job in jobs.items():
@@ -78,7 +78,8 @@ def check_ci() -> None:
 
 def check_release() -> None:
     rel, text = load_yaml(REL_PATH)
-    check_uses_and_secrets(rel, text, "release.yml")
+    # The release also signs the updater packages (the key never reaches ci.yml).
+    check_uses_and_secrets(rel, text, "release.yml", ("GITHUB_TOKEN", "TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"))
 
     # YAML 1.1 parses bare `on` as boolean True
     triggers = rel.get("on", rel.get(True))
@@ -118,6 +119,17 @@ def check_release() -> None:
     assert "release_id" in str(ts.get("with", {}).get("releaseId", "")), "tauri-action must pass releaseId"
     assert "push" in str(ts.get("if", "")), "tauri-action step must only run on push, not workflow_dispatch"
 
+    # Updater: both builds turn on the signed updater artifacts and get the signing key from secrets.
+    dry = [s for s in steps if "npx tauri build" in str(s.get("run", ""))]
+    assert dry, "workflow_dispatch must have an npx tauri build step"
+    release_conf = "--config src-tauri/tauri.release.conf.json"
+    assert release_conf in str(ts.get("with", {}).get("args", "")), "tauri-action args must pass " + release_conf
+    assert release_conf in str(dry[0].get("run", "")), "the dry-run build must pass " + release_conf
+    for step in (ts, dry[0]):
+        env = step.get("env", {}) or {}
+        for k in ("TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"):
+            assert env.get(k) == "${{ secrets.%s }}" % k, f"{step.get('name')} must take {k} from secrets"
+
     upload_steps = [s for s in steps if "actions/upload-artifact@" in str(s.get("uses", ""))]
     assert upload_steps, "build must upload artifacts on workflow_dispatch"
     assert any("workflow_dispatch" in str(s.get("if", "")) for s in upload_steps), "upload-artifact must be gated to workflow_dispatch"
@@ -132,6 +144,12 @@ def check_release() -> None:
     for line in cs_runs.splitlines():
         if line.strip().startswith("gh release"):
             assert "--repo" in line, f"gh release without --repo in the checksums job: {line.strip()}"
+    # latest.json is written by four parallel builds: publish only when it lists every platform.
+    after_upload = cs_runs.split("gh release upload", 1)[-1]
+    jq_at = after_upload.find("latest.json")
+    assert 0 <= jq_at < after_upload.find("--draft=false"), "checksums job must check latest.json before publishing"
+    for plat in ("linux-x86_64", "windows-x86_64", "darwin-aarch64", "darwin-x86_64"):
+        assert plat in after_upload, f"latest.json check must require {plat}"
     # The release is published only after every package and SHA256SUMS.txt are on it.
     assert "--draft=false" in cs_runs.split("gh release upload", 1)[-1], "checksums job must publish the release after uploading SHA256SUMS.txt"
 
