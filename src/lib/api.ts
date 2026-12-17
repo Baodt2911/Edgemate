@@ -111,7 +111,8 @@ export const onHotkeyError = (f: (message: string | null) => void): Promise<Unli
 
 // ---- conversation history (plan 3)
 export interface ConvChoice { agent: AgentKind; model: string | null; effort: string | null }
-export interface ConvSummary { id: string; title: string; updated_at: number; agent: AgentKind; running: boolean; unread: boolean }
+/** `title_rev`: grows with every rename (a lower one was read before it). */
+export interface ConvSummary { id: string; title: string; title_rev?: number; updated_at: number; agent: AgentKind; running: boolean; unread: boolean }
 export type MsgStatus = "done" | "running" | "interrupted" | "error";
 export interface StoredMessage {
   seq: number;
@@ -128,7 +129,7 @@ export interface StoredMessage {
   started_at?: number;
 }
 /** `turn`: the turn writing into it now (Stop quotes it). `unsaved`: some of it is not written to the history file yet (shown from memory). */
-export interface Conversation { id: string; title?: string; folder: string; running: boolean; turn?: number | null; unsaved?: boolean; choice: ConvChoice; messages: StoredMessage[] }
+export interface Conversation { id: string; title?: string; title_rev?: number; folder: string; running: boolean; turn?: number | null; unsaved?: boolean; choice: ConvChoice; messages: StoredMessage[] }
 export const listConversations = (query: string, offset: number, limit: number) => invoke<ConvSummary[]>("list_conversations", { query, offset, limit });
 /** "Send now": the message joins the turn the chat runs. Errors: no_turn, unsupported, failed. */
 export const steerPrompt = (convId: string, text: string, raw: string, images: string[]) => invoke<void>("steer_prompt", { convId, text, raw, images });

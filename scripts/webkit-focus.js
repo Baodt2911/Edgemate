@@ -115,7 +115,7 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
       if (cmd === "list_conversations") return args.offset ? [] : [{ ...row }];
       if (cmd === "load_conversation") return { ...(await invoke(cmd, args)), title: row.title };
       if (cmd === "rename_conversation") {
-        renames.push(args.title);
+        renames.push(args.id + ":" + args.title);
         row.title = args.title || "A";
         emit("conversation-updated", { ...row });
         return null;
@@ -154,7 +154,7 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     key("Return");
     await until("saved", () => !q(".ctedit") && q(".ctname").textContent === "plan" && document.activeElement === box);
     await wait(140);
-    if (renames.join() !== "plan") throw Error("renames: " + renames);
+    if (renames.join() !== "c0:plan") throw Error("renames: " + renames);
     if (!q(".recent .chip").textContent.includes("plan")) throw Error("the recent chats keep the old name");
     await dbl("edit again");
     document.title = "TYPE zzz " + (++serial);
@@ -170,15 +170,29 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     await press("history while editing", q(".history-toggle"), () => !q(".ctedit") && q(".hist input") === document.activeElement);
     key("Escape");
     await until("history closed", () => !q(".hist") && document.activeElement === box);
-    if (renames.join() !== "plan,blur") throw Error("renames: " + renames);
+    if (renames.join() !== "c0:plan,c0:blur") throw Error("renames: " + renames);
     // Keyboard: the title holds the focus, goes away for the field, and typing still works after.
-    q(".ctname").focus();
+    q(".collapse-toggle").focus();
+    key("Tab");
+    await until("tab to the title", () => document.activeElement === q(".ctname"));
     key("Return");
     await until("keyboard edit", () => q(".ctedit") && document.activeElement === q(".ctedit"));
     await wait(140);
+    document.title = "TYPE last " + (++serial);
+    await until("typed for new chat", () => q(".ctedit").value === "last");
     await press("new chat while editing", all(".head > button.ib")[1], () => !q(".ctedit") && !q(".ctname") && document.activeElement === box);
+    if (renames.at(-1) !== "c0:last") throw Error("renames: " + renames);
     document.title = "TYPE ok " + (++serial);
     await until("typing after", () => box.value.endsWith("ok"));
+    // Hidden while editing: saved at once, not at the next show.
+    await press("open again", q(".recent .chip"), () => q(".ctname")?.textContent === "last" && document.activeElement === box);
+    await dbl("edit for hide");
+    document.title = "TYPE gone " + (++serial);
+    await until("typed for hide", () => q(".ctedit").value === "gone");
+    emit("dock-hidden");
+    await until("saved while hidden", () => q(".dock.away") && !q(".ctedit") && renames.at(-1) === "c0:gone");
+    emit("dock-shown");
+    await until("shown again", () => !q(".dock.away") && document.activeElement === box);
     document.title = "WEBKIT PASS rename";
     return;
   }

@@ -61,6 +61,8 @@ pub struct ConvSummary {
     pub agent: AgentKind,
     pub running: bool,
     pub unread: bool,
+    /// Grows with every rename: an entry with a lower one was read before it, and its title may be old.
+    pub title_rev: u64,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -101,6 +103,8 @@ pub struct StoredMessage {
 pub struct Conversation {
     pub id: String,
     pub title: String,
+    /// See `ConvSummary::title_rev`.
+    pub title_rev: u64,
     pub folder: String,
     /// A reply is being written into it right now.
     pub running: bool,
@@ -238,7 +242,7 @@ fn title_of(text: &str) -> String {
 
 /// A name the user typed: one line, spaces collapsed, at most 60 chars.
 fn name_of(text: &str) -> String {
-    let line: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let line: String = text.chars().take(1000).map(|c| if c.is_control() { ' ' } else { c }).collect();
     line.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(TITLE_CHARS).collect::<String>().trim_end().to_string()
 }
 
@@ -300,6 +304,8 @@ INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '0');
 
 pub struct History {
     db: Mutex<Connection>,
+    /// How many renames there were since the app started (changed and read under the `db` lock).
+    renames: std::sync::atomic::AtomicU64,
     /// Tests: make the recorder's writes fail, as a full disk would (all of them, or one kind).
     #[cfg(test)]
     fail: std::sync::atomic::AtomicBool,
@@ -432,6 +438,7 @@ impl History {
         migrate(&db)?;
         let h = History {
             db: Mutex::new(db),
+            renames: Default::default(),
             #[cfg(test)]
             fail: Default::default(),
             #[cfg(test)]
@@ -920,7 +927,7 @@ impl History {
             .optional()
     }
 
-    fn summary_row(r: &rusqlite::Row) -> R<ConvSummary> {
+    fn summary_row(&self, r: &rusqlite::Row) -> R<ConvSummary> {
         Ok(ConvSummary {
             id: r.get(0)?,
             title: r.get(1)?,
@@ -928,6 +935,7 @@ impl History {
             agent: agent_of(&r.get::<_, String>(3)?),
             running: r.get(4)?,
             unread: r.get(5)?,
+            title_rev: self.title_rev(),
         })
     }
 
@@ -938,13 +946,13 @@ impl History {
         let order = "ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2";
         if query.trim().is_empty() {
             let mut st = db.prepare(&format!("{cols} {order}"))?;
-            let rows = st.query_map(params![limit, offset], Self::summary_row)?;
+            let rows = st.query_map(params![limit, offset], |r| self.summary_row(r))?;
             return rows.collect();
         }
         let mut st = db.prepare(&format!(
             "{cols} WHERE c.title_fold LIKE ?3 ESCAPE '\\' OR EXISTS(SELECT 1 FROM messages m WHERE m.conv=c.id AND m.role!='notice' AND m.text_fold LIKE ?3 ESCAPE '\\') {order}"
         ))?;
-        let rows = st.query_map(params![limit, offset, like_pattern(query)], Self::summary_row)?;
+        let rows = st.query_map(params![limit, offset, like_pattern(query)], |r| self.summary_row(r))?;
         rows.collect()
     }
 
@@ -953,18 +961,19 @@ impl History {
         self.db
             .lock()
             .unwrap()
-            .query_row("SELECT id, title, updated_at, COALESCE((SELECT m.agent FROM messages m WHERE m.conv=c.id AND m.role='assistant' ORDER BY m.seq DESC LIMIT 1), agent), running, unread FROM conversations c WHERE id=?1", [conv], Self::summary_row)
+            .query_row("SELECT id, title, updated_at, COALESCE((SELECT m.agent FROM messages m WHERE m.conv=c.id AND m.role='assistant' ORDER BY m.seq DESC LIMIT 1), agent), running, unread FROM conversations c WHERE id=?1", [conv], |r| self.summary_row(r))
             .optional()
     }
 
     /// Give a conversation the user's name; an empty one brings back the automatic title. Its
     /// place in the list stays. None: no such conversation.
     pub fn rename(&self, conv: &str, name: &str) -> R<Option<ConvSummary>> {
+        let mut title = name_of(name);
         {
             let db = self.db.lock().unwrap();
-            let mut title = name_of(name);
             if title.is_empty() {
-                let mut st = db.prepare("SELECT text FROM messages WHERE conv=?1 AND role='user' ORDER BY seq")?;
+                // Only questions name a chat, never a message sent into a running answer (`turn`).
+                let mut st = db.prepare("SELECT text FROM messages WHERE conv=?1 AND role='user' AND turn IS NULL ORDER BY seq")?;
                 for text in st.query_map([conv], |r| r.get::<_, String>(0))? {
                     title = title_of(&text?);
                     if !title.is_empty() {
@@ -973,8 +982,14 @@ impl History {
                 }
             }
             db.execute("UPDATE conversations SET title=?2, title_fold=?3 WHERE id=?1", params![conv, title, fold(&title)])?;
+            self.renames.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         self.summary(conv)
+    }
+
+    /// Read while the `db` lock is held, so it belongs to the titles read with it.
+    fn title_rev(&self) -> u64 {
+        self.renames.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn exists(&self, conv: &str) -> R<bool> {
@@ -1024,7 +1039,7 @@ impl History {
                 messages[i].tools.push(ToolSummary { call_id, kind: kind_of(&kind), title: bound_title(&title), output, cut, exit_code, ok });
             }
         }
-        Ok(Some(Conversation { id: conv.to_string(), title, folder, running, choice, messages, turn: None, unsaved: false }))
+        Ok(Some(Conversation { id: conv.to_string(), title, title_rev: self.title_rev(), folder, running, choice, messages, turn: None, unsaved: false }))
     }
 
     /// Everything a handoff may use, in order: each answer's tool calls come before its text.
@@ -1331,6 +1346,17 @@ mod tests {
     }
 
     #[test]
+    fn titles_read_before_a_rename_have_a_lower_revision() {
+        let h = mem();
+        h.begin_send("a", "/w", &choice(AgentKind::Codex), "old", &[], 1).unwrap();
+        let before = h.summary("a").unwrap().unwrap();
+        let after = h.rename("a", "new").unwrap().unwrap();
+        assert!(after.title_rev > before.title_rev);
+        assert_eq!(h.load("a").unwrap().unwrap().title_rev, after.title_rev);
+        assert_eq!(h.list("", 0, 9).unwrap()[0].title_rev, after.title_rev);
+    }
+
+    #[test]
     fn an_empty_name_brings_back_the_automatic_title() {
         let h = mem();
         h.ensure_conversation("a", "/w", &choice(AgentKind::Agy), 1).unwrap();
@@ -1339,6 +1365,13 @@ mod tests {
         h.rename("a", "mine").unwrap();
         assert_eq!(h.rename("a", " \n ").unwrap().unwrap().title, "the question");
         assert_eq!(h.rename("gone", "x").unwrap(), None);
+        // Sent into the running answer of an image-only question: it never named the chat.
+        let (_, a) = h.begin_send("s", "/w", &choice(AgentKind::Codex), &tok(1), &[], 1).unwrap();
+        h.add_user_in_turn("s", "steered", &[], a, 2).unwrap();
+        h.begin_send("s", "/w", &choice(AgentKind::Codex), "asked", &[], 3).unwrap();
+        assert_eq!(h.summary("s").unwrap().unwrap().title, "asked");
+        h.rename("s", "mine").unwrap();
+        assert_eq!(h.rename("s", "").unwrap().unwrap().title, "asked");
     }
 
     #[test]

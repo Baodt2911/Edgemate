@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { upsertSummary, removeSummary, createDrafts, relativeTime } from "./conversations";
+import { createTitles, cutName, upsertSummary, removeSummary, createDrafts, relativeTime } from "./conversations";
 import type { ConvSummary } from "./api";
 
 const s = (id: string, updated_at: number, extra: Partial<ConvSummary> = {}): ConvSummary => ({ id, title: id, updated_at, agent: "codex", running: false, unread: false, ...extra });
@@ -14,6 +14,21 @@ describe("conversation list", () => {
     expect(l.map((x) => x.id)).toEqual(["a", "b", "c"]);
     expect(l[0].running).toBe(true);
     expect(l.length).toBe(3);
+  });
+  it("entries of the same time keep the order Rust lists them in", () => {
+    const l = [s("b", 1), s("a", 1)];
+    expect(upsertSummary(l, s("a", 1, { title: "new" })).map((x) => x.id)).toEqual(["b", "a"]);
+  });
+  it("an entry read before a rename never brings the old name back", () => {
+    const fresh = createTitles();
+    expect(fresh(s("a", 1, { title: "", title_rev: 0 })).title).toBe("");
+    expect(fresh(s("a", 1, { title: "auto", title_rev: 0 })).title).toBe("auto");
+    expect(fresh(s("a", 1, { title: "mine", title_rev: 1 })).title).toBe("mine");
+    expect(fresh(s("a", 2, { title: "auto", title_rev: 0, running: true }))).toMatchObject({ title: "mine", title_rev: 1, running: true, updated_at: 2 });
+    expect(fresh(s("b", 1, { title: "other", title_rev: 0 })).title).toBe("other");
+  });
+  it("a name is cut by characters, not by UTF-16 units", () => {
+    expect([...cutName("😀".repeat(70))].length).toBe(60);
   });
   it("remove takes one entry, or all with *", () => {
     const l = [s("a", 2), s("b", 1)];

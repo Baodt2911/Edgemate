@@ -40,7 +40,7 @@
   import { createTicker } from "$lib/ticker";
   import Recent from "./Recent.svelte";
   import History from "./History.svelte";
-  import { createDrafts, placeInDrafts, removeSummary, upsertSummary } from "$lib/conversations";
+  import { createDrafts, placeInDrafts, removeSummary, upsertSummary, createTitles, cutName } from "$lib/conversations";
   import { AGENTS, agentMeta } from "$lib/agents";
   import { canSwitchAgent, chipLabel, imagesAllowed, resolveChoice, effortForModel, acceptCatalog, type Choice } from "$lib/picker";
   import { skillRefs } from "$lib/autocomplete";
@@ -194,6 +194,7 @@
   let savedFolder = $state<string | null>(null);
   let chat = $state<ChatState>(createChat(crypto.randomUUID()));
   /** The saved title of a chat (kept by id: another chat on screen never shows it). */
+  const freshTitle = createTitles();
   let named = $state<{ id: string; title: string } | null>(null);
   const chatTitle = $derived((named?.id === chat.convId && named.title) || chat.messages[0]?.text.slice(0, 42) || t("newChat", lang));
   let composer: Composer;
@@ -519,11 +520,12 @@
       // Whatever was changed in the CLI's terminal (sign-in, MCP, its defaults) shows here now.
       refreshAfterTerminal();
     }));
-    un.push(api.onDockHidden(() => { checkpoint(); void writer?.flush(); closeLightbox(true); away = true; hideTick++; recording = false; changesWidth = collapsed || railShown; collapsed = false; railShown = false; railReady = false; }));
+    un.push(api.onDockHidden(() => { endRename(true); checkpoint(); void writer?.flush(); closeLightbox(true); away = true; hideTick++; recording = false; changesWidth = collapsed || railShown; collapsed = false; railShown = false; railReady = false; }));
     un.push(api.onWallpaperChanged(() => glass.wallpaperChanged()));
     un.push(api.onAgentEvent(arrive));
     un.push(api.onCatalogUpdated(keepCatalog));
-    un.push(api.onConversationUpdated((s) => {
+    un.push(api.onConversationUpdated((raw) => {
+      const s = freshTitle(raw);
       saved.add(s.id);
       if (s.id === chat.convId) named = { id: s.id, title: s.title };
       if (following === s.id && !s.running) stopFollowing(true);
@@ -784,7 +786,7 @@
       while (rows.length < limit) {
         const page = await api.listConversations(histQuery, rows.length, Math.min(200, limit - rows.length));
         if (gen !== histGen) return;
-        rows = rows.concat(page);
+        rows = rows.concat(page.map(freshTitle));
         if (page.length === 0 || page.length < Math.min(200, limit - (rows.length - page.length))) break;
       }
     } catch {
@@ -802,8 +804,9 @@
     if (histPaging || !histReady) return;
     histPaging = true;
     const gen = histGen;
-    api.listConversations(histQuery, histOffset, 50).then((l) => {
+    api.listConversations(histQuery, histOffset, 50).then((page) => {
       if (gen !== histGen) return;
+      const l = page.map(freshTitle);
       histOffset += l.length;
       if (l.length < 50) histEnd = true;
       for (const s of l) saved.add(s.id);
@@ -838,6 +841,14 @@
     titleInput?.focus();
     titleInput?.select();
   }
+  function typeName(e: Event & { currentTarget: HTMLInputElement }) {
+    if (!renaming) return;
+    const el = e.currentTarget, at = el.selectionStart;
+    const cut = cutName(el.value);
+    // Never under an input method's hands: what it composes is cut when the name is saved.
+    if (cut !== el.value && !(e as unknown as InputEvent).isComposing) { el.value = cut; el.setSelectionRange(at, at); }
+    renaming.text = el.value;
+  }
   /** Enter, or the keyboard going elsewhere, saves; Esc does not. */
   function endRename(save: boolean) {
     const r = renaming;
@@ -845,8 +856,9 @@
     renaming = null;
     // Before the field is removed (its blur comes back here and finds nothing to do).
     if (document.activeElement === titleInput) composer?.focus();
-    const title = r.text.trim().replace(/\s+/g, " ");
-    if (!save || title === r.from) return;
+    if (!save || r.text === r.from) return;
+    const title = cutName(r.text.trim().replace(/\s+/g, " ")).trim();
+    if (title === r.from) return;
     const before = named;
     if (title) named = { id: r.id, title }; // Rust's answer follows (an empty name gets the automatic one)
     api.renameConversation(r.id, title).catch(() => {
@@ -888,7 +900,7 @@
     closeLightbox(true);
     endRename(true);
     chat = { ...chatFromStored(c), running: c.running };
-    named = { id, title: c.title ?? "" };
+    named = { id, title: freshTitle(c).title ?? "" };
     if (c.running) { follow(id); loadApprovals(id); }
     turns.reset();
     agent = c.choice.agent;
@@ -1525,7 +1537,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l6 6-6 6M13 6l6 6-6 6"/></svg>
     </button>
     {#if renaming}
-      <input class="ctitle ctedit" type="text" maxlength="60" spellcheck="false" aria-label={t("chatName", lang)} bind:this={titleInput} value={renaming.from} oninput={(e) => { if (renaming) renaming.text = e.currentTarget.value; }} onblur={() => endRename(true)}
+      <input class="ctitle ctedit" type="text" spellcheck="false" aria-label={t("chatName", lang)} bind:this={titleInput} value={renaming.from} oninput={typeName} onblur={() => endRename(true)}
         onkeydown={(e) => { if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); endRename(true); } }} />
     {:else if chat.messages.length}
       <!-- A button, so a press never moves the caret out of the editor; a keyboard press (detail 0) edits too. -->

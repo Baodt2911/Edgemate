@@ -4,7 +4,23 @@ import type { Lang } from "./i18n";
 
 /** Insert or replace an entry; newest first. */
 export function upsertSummary(list: ConvSummary[], s: ConvSummary): ConvSummary[] {
-  return [s, ...list.filter((x) => x.id !== s.id)].sort((a, b) => b.updated_at - a.updated_at);
+  return [s, ...list.filter((x) => x.id !== s.id)].sort((a, b) => b.updated_at - a.updated_at || (a.id < b.id ? 1 : -1)); // like Rust: id descending
+}
+
+/** A typed name: one line, at most 60 characters (as Rust counts and cuts them). */
+export const NAME_MAX = 60;
+export const cutName = (text: string): string => [...text].slice(0, NAME_MAX).join("");
+
+/** The newest title seen of each chat. An entry read before a rename may arrive after it (its
+ *  time is the same, a rename does not move the chat): it must not bring the old name back. */
+export function createTitles() {
+  const seen = new Map<string, { title: string; title_rev?: number }>();
+  return <T extends { id: string; title?: string; title_rev?: number }>(s: T): T => {
+    const k = seen.get(s.id);
+    if (k && (s.title_rev ?? 0) < (k.title_rev ?? 0)) return { ...s, title: k.title, title_rev: k.title_rev };
+    seen.set(s.id, { title: s.title ?? "", title_rev: s.title_rev });
+    return s;
+  };
 }
 
 /** Drop one entry, or all of them with "*". */
