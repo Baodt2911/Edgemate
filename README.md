@@ -61,15 +61,22 @@ Download the installer for your OS from the [**Latest Release**](https://github.
 
 ### Linux
 
-- **Debian / Ubuntu / Linux Mint (`.deb`):**
-  ```bash
-  sudo apt install ./Edgemate_*.deb
-  ```
-- **Portable binary (`.AppImage`):**
-  ```bash
-  chmod +x Edgemate_*.AppImage
-  ./Edgemate_*.AppImage
-  ```
+**Debian / Ubuntu / Linux Mint (`.deb`)**
+
+Double-click the downloaded `.deb` file to install it with your software manager, or run this from the folder where you saved it:
+
+```bash
+sudo apt install ./Edgemate_<version>_amd64.deb
+```
+
+**Portable binary (`.AppImage`)**
+
+Allow executing the file (right-click → **Properties → Permissions → Allow executing file as program**), or run this from the folder where you saved it:
+
+```bash
+chmod +x ./Edgemate_<version>_amd64.AppImage
+./Edgemate_<version>_amd64.AppImage
+```
 
 ### Windows *(experimental)*
 
