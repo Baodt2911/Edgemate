@@ -51,7 +51,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM5Nzk1NEQxRDE3MkJGRDEKUldUUnYzTFIwVlI1T1R3cE1qOXhLTXNEQ21RWlBmdEp4cG84QkEzNk9xM21IOS9uaE9hSEJNUUsK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZGNTMxRTVDNzY2Q0NBOUQKUldTZHlteDJYQjVUL3pMcG04OXZQOUlLZVhPUndPYTFlQ2diK3dOMDArUUJJVzR0OGF1K1JFMUUK",
       "endpoints": [
         "https://github.com/Baodt2911/Edgemate/releases/latest/download/latest.json"
       ],
