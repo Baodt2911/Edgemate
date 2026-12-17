@@ -1,63 +1,146 @@
-# Edgemate
+<p align="center">
+  <img src="src-tauri/icons/128x128.png" width="88" height="88" alt="Edgemate logo">
+</p>
 
+<h1 align="center">Edgemate</h1>
+
+<p align="center">
+  <b>Instant AI chat on the edge of your screen.</b><br>
+  One shortcut to ask <b>Claude</b>, <b>Codex</b>, or <b>Antigravity</b> right away — no terminal to open, no heavy desktop app to wait for.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Baodt2911/Edgemate/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Baodt2911/Edgemate?display_name=tag&label=release&color=4f8ff7" alt="Latest release">
+  </a>
+  <a href="https://github.com/Baodt2911/Edgemate/releases">
+    <img src="https://img.shields.io/github/downloads/Baodt2911/Edgemate/total?label=downloads&color=2ea043" alt="Total downloads">
+  </a>
+  <a href="https://github.com/Baodt2911/Edgemate/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/Baodt2911/Edgemate/ci.yml?label=CI" alt="CI status">
+  </a>
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows*%20%7C%20macOS*-555" alt="Platforms">
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Baodt2911/Edgemate/releases/latest"><b>Download Latest</b></a> ·
+  <a href="https://github.com/Baodt2911/Edgemate/releases">All Releases</a> ·
+  <a href="#install">Install Guide</a> ·
+  <a href="#using-edgemate">Shortcuts & Usage</a> ·
+  <a href="#build-from-source">Build from Source</a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshot.png" alt="Edgemate docked on the right edge of the screen alongside your work" width="100%">
+</p>
+
+---
 
 ## What it is
 
-Edgemate is an open-source right-edge chat dock for quickly asking multiple AI coding agents without leaving your workspace. It talks only to the official CLIs installed on your machine (`claude`, `codex`, and `agy`), keeps your chat history local, and runs as a slim edge panel rather than a full app window.
+Sometimes you just want to ask AI a quick question — without opening a terminal, starting a CLI, or launching a full desktop app and waiting for it to load.
 
-![Edgemate dock](docs/screenshot.png)
+Edgemate is **not** a coding IDE or a replacement for your workspace. It is a lightweight chat bar that stays quietly tucked on the right edge of your screen: press one shortcut (`Ctrl+Alt+A`), ask right away, and hide it when you are done.
 
-## Requirements
+- **Always one shortcut away.** Open, ask, and dismiss from anywhere on your desktop without leaving what you are reading or working on.
+- **One dock, three agents.** Talk to `claude`, `codex`, or `agy` from the same slim panel and pick the model per chat.
+- **Switch agents mid-chat.** If one agent hits its quota or gets stuck, hand the thread to another — earlier turns go with it.
+- **Your own CLIs, your own accounts.** Edgemate drives the official CLIs already installed and signed in on your machine. No proxy server, no API key to paste, and no telemetry.
+- **See your limits at a glance.** Live rings show context usage and remaining quota for each agent.
+- **Local history & bilingual UI.** Chats stay on your machine, grouped by day, with full English and Vietnamese interface support.
+- **Screenshots & slash commands.** Paste or drop images straight into a message; type `/` for dock commands and each agent's own commands.
 
-Install and sign in to at least one of the official agent CLIs before using Edgemate:
-
-- **Claude Code (`claude`):** `npm install -g @anthropic-ai/claude-code` (needs Node.js), then `claude auth login`
-- **Codex (`codex`):** `npm install -g @openai/codex` (needs Node.js), then `codex login`
-- **Antigravity (`agy`):** download from the [official Antigravity CLI page](https://antigravity.google/product/antigravity-cli), then `agy login`
+---
 
 ## Install
 
-Each release provides six unsigned packages and a `SHA256SUMS.txt` checksum file.
+Download the installer for your OS from the [**Latest Release**](https://github.com/Baodt2911/Edgemate/releases/latest), or browse previous versions and release notes on the [**All Releases**](https://github.com/Baodt2911/Edgemate/releases) page.
 
-> **Experimental platforms:** Windows and macOS support is verified in CI and currently marked **experimental** until tested on real hardware. See [docs/testing/hardware-checklist.md](docs/testing/hardware-checklist.md) to help test.
+| Platform | Status | Packages | Download |
+|---|---|---|---|
+| **Linux** | Verified (X11) | `.deb`, `.AppImage` | [Latest Release](https://github.com/Baodt2911/Edgemate/releases/latest) |
+| **Windows** | *Experimental* | `.msi`, `.exe` | [Latest Release](https://github.com/Baodt2911/Edgemate/releases/latest) |
+| **macOS** | *Experimental* | `.dmg` (Apple Silicon), `.dmg` (Intel) | [Latest Release](https://github.com/Baodt2911/Edgemate/releases/latest) |
 
-### Verify checksums
-
-Download `SHA256SUMS.txt` alongside your installer and verify it:
-
-```bash
-sha256sum -c SHA256SUMS.txt --ignore-missing
-```
+> [!NOTE]
+> Each release includes all six unsigned packages plus a `SHA256SUMS.txt` checksum file. Windows and macOS packages are built in CI and marked **experimental** until verified on real hardware — see the [hardware checklist](docs/testing/hardware-checklist.md) if you want to help test.
 
 ### Linux
 
-- `.deb` (Debian/Ubuntu/Mint)
-- `.AppImage` (portable Linux binary)
+- **Debian / Ubuntu / Linux Mint (`.deb`):**
+  ```bash
+  sudo apt install ./Edgemate_*.deb
+  ```
+- **Portable binary (`.AppImage`):**
+  ```bash
+  chmod +x Edgemate_*.AppImage
+  ./Edgemate_*.AppImage
+  ```
 
 ### Windows *(experimental)*
 
-- `.msi` (Windows Installer)
-- `.exe` (NSIS installer)
+Download either the `.msi` (Windows Installer) or `.exe` (NSIS installer) and run it.
 
-Because the packages are unsigned, Windows SmartScreen will show a warning. Click **More info → Run anyway** to install.
+> [!NOTE]
+> Because packages are currently unsigned, Windows SmartScreen will show a warning. Click **More info → Run anyway** to install.
 
 ### macOS *(experimental)*
 
-- `.dmg` for **Apple Silicon** (`aarch64-apple-darwin`)
-- `.dmg` for **Intel** (`x86_64-apple-darwin`)
+Download the matching `.dmg` for your Mac:
+- **Apple Silicon** (`aarch64-apple-darwin`)
+- **Intel** (`x86_64-apple-darwin`)
 
-Because the `.app` is ad-hoc signed and not notarized:
+Drag **Edgemate.app** into **Applications**. Because the app is ad-hoc signed and not notarized:
 
 - **macOS 15 (Sequoia) and newer:** right-click → Open is no longer available. Open Edgemate once, click **Done**, then go to **System Settings → Privacy & Security → Open Anyway**.
-- **macOS 14 and older:** right-click the app in Applications and choose **Open**.
+- **macOS 14 and older:** right-click Edgemate in Applications and choose **Open**.
 - **Or remove only the quarantine attribute:**
   ```bash
   xattr -dr com.apple.quarantine /Applications/Edgemate.app
   ```
 
-## Shortcuts
+<details>
+<summary><b>Verify download checksums (<code>SHA256SUMS.txt</code>)</b></summary>
 
-All shortcuts can be changed in **Settings → Shortcuts**.
+Download `SHA256SUMS.txt` alongside your installer from the [release page](https://github.com/Baodt2911/Edgemate/releases/latest) and run:
+
+```bash
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
+</details>
+
+---
+
+## Requirements
+
+Edgemate connects to the official AI CLIs installed on your machine. Install and sign in to **at least one**:
+
+| Agent | CLI | Install | Sign in |
+|---|---|---|---|
+| **Claude Code** | `claude` | `npm install -g @anthropic-ai/claude-code` *(needs Node.js)* | `claude auth login` |
+| **Codex** | `codex` | `npm install -g @openai/codex` *(needs Node.js)* | `codex login` |
+| **Antigravity** | `agy` | Download from the [Antigravity CLI page](https://antigravity.google/product/antigravity-cli) | `agy login` |
+
+Edgemate detects installed CLIs automatically — even when launched from your desktop app menu.
+
+### First steps
+
+1. Launch **Edgemate** — the dock opens on the right edge of your primary monitor.
+2. Press `Ctrl+Alt+A` (`Ctrl+Option+A` on macOS) anytime to show or hide it.
+3. Pick an agent and model, optionally choose a working folder, and ask.
+4. Open **Settings → Provider** to check detected CLIs and set each agent's permission mode.
+
+---
+
+## Using Edgemate
+
+### Shortcuts
+
+All shortcuts can be customized in **Settings → Shortcuts**.
 
 | Action | Linux | Windows | macOS |
 |---|---|---|---|
@@ -65,63 +148,110 @@ All shortcuts can be changed in **Settings → Shortcuts**.
 | New chat (in dock) | `Ctrl+N` | `Ctrl+N` | `Cmd+N` |
 | Switch model (in dock) | `Ctrl+Shift+M` | `Ctrl+Shift+M` | `Cmd+Shift+M` |
 
-*Note for European Windows keyboards:* `Ctrl+Alt` acts as `AltGr` on some layouts; rebind the global shortcut in Settings if it conflicts.
+> [!TIP]
+> **European Windows keyboards:** `Ctrl+Alt` acts as `AltGr` on some layouts. Rebind the global toggle shortcut in **Settings → Shortcuts** if it conflicts.
 
-## Slash commands
+### Slash commands
 
-Typing `/` lists the selected agent's commands in three groups:
+Typing `/` shows the selected agent's commands in three groups:
 
-- **Edgemate** (`/new`, `/clear`, `/model`, `/resume`, `/usage`, `/status`, `/context`, `/login`, `/logout`): answered in the dock. `/usage` (for Antigravity read with `agy usage`, agy 1.5.22 or newer), `/status` and `/context` show a small card that is never sent to the agent or saved.
-- **The agent's own** commands it supports without its terminal UI (for example Claude's custom commands and skills): sent to the agent as today.
-- **↗ Terminal** (for example `/config`, `/permissions`, `/mcp`, `/doctor`): these exist only in the CLI's own terminal UI, so Edgemate opens that CLI in a new terminal window in the chat's folder and tells you which command to type. It is a fresh session; nothing of the chat is passed to it.
+| Group | Examples | How Edgemate handles it |
+|---|---|---|
+| **Edgemate** | `/new`, `/clear`, `/model`, `/resume`, `/usage`, `/status`, `/context`, `/login`, `/logout` | Handled directly in the dock. `/usage` *(Antigravity uses `agy usage`, `agy` ≥ 1.5.22)*, `/status`, and `/context` display a local card that is never sent or saved. |
+| **Agent commands** | Claude custom commands & skills | Sent directly to the agent as normal. |
+| **↗ Terminal** | `/config`, `/permissions`, `/mcp`, `/doctor` | Terminal-UI-only commands open the CLI in a fresh terminal window in the chat's folder and tell you what to type *(chat history is not passed)*. |
 
-A `/word` that is none of these is not sent on its own: Edgemate asks whether to send it as a message or open the terminal.
+Any unrecognized `/word` is never sent automatically — Edgemate asks whether to send it as plain text or open a terminal.
 
-## Wayland and `--toggle`
+### Wayland and `--toggle`
 
-Running `edgemate --toggle` shows or hides the dock (and starts Edgemate and shows the dock immediately if it is not running yet).
+Running `edgemate --toggle` shows or hides the dock (and launches Edgemate immediately if it is not running yet).
 
-- **Linux Wayland:** bind `edgemate --toggle` to a desktop shortcut in your compositor settings (Wayland does not allow global hotkeys or edge reservation, so the dock floats over the right edge).
+- **Linux Wayland:** bind `edgemate --toggle` to a keyboard shortcut in your compositor settings (Wayland does not allow global hotkeys or edge reservation, so the dock floats along the right edge).
 - **macOS:** call the binary inside the app bundle directly (`open -a` does not forward arguments):
   ```bash
   /Applications/Edgemate.app/Contents/MacOS/edgemate --toggle
   ```
 
-## Limits
-
-- **Primary monitor only:** the dock always opens on the primary monitor's right edge.
-- **Windows UIPI:** Windows User Interface Privilege Isolation prevents an unprivileged app from taking focus from an Administrator window.
-- **macOS window activation:** the current macOS dock uses a floating `Accessory` window that activates Edgemate when shown; this keeps `Cmd+C`/`Cmd+V` working reliably, but showing the dock may switch you out of a full-screen Space.
-- **Child-process cleanup fallbacks:** Linux uses `setpriv --pdeathsig KILL` (falling back to the guard process if `setpriv` is missing); Windows assigns Edgemate to a kill-on-close Job Object (falling back to per-child Job Objects and process-tree snapshots if assignment fails); macOS uses an internal `--guard` helper process (if the guard fails to start, normal Quit still stops every agent).
-
-## Privacy
-
-- **No proxy or backend server:** Edgemate invokes your locally installed CLIs directly.
-- **No token reading:** Edgemate never reads your API keys, OAuth tokens, or credential files.
-- **Local history:** conversation history and pasted/dropped images stay on your machine.
-- **Switching agents mid-chat:** when you switch a conversation to a different agent, Edgemate sends the earlier conversation turns — including **previous command lines verbatim and the last 2,000 characters of command output** — to the new agent's provider so it can continue the thread. Earlier chat text is sent only to the agent you switched to.
+---
 
 ## Agent permissions
 
-Each agent has a permission mode in **Settings → Provider**:
+Configure what each agent is allowed to do in **Settings → Provider**:
 
-- **Full access** (default): the agent reads and edits files and runs shell commands without asking, as Edgemate always did. Only use it in folders where you trust the agent to act automatically.
-- **Approve for me**: the CLI's own automatic review decides (Claude `auto` mode, Codex automatic review); what it refers comes to you.
-- **Accept edits**: file edits go ahead; other actions ask you.
-- **Ask for approval**: every action the CLI would ask about waits for you.
+| Mode | What it allows |
+|---|---|
+| **Full access** *(default)* | Reads/edits files and runs shell commands without asking. Use only in folders you trust. |
+| **Approve for me** | The CLI's built-in automatic reviewer decides (Claude `auto` mode, Codex automatic review); escalated actions prompt you. |
+| **Accept edits** | File edits proceed automatically; other actions ask for approval. |
+| **Ask for approval** | Every action the CLI would ask about waits for your approval in the chat. |
 
-Antigravity offers only Ask for approval and Full access. When the agent asks, a card in the chat shows what it wants to do with **Allow once**, **Always allow** (where the CLI supports it) and **Deny**; Stop denies whatever is still waiting. A change applies from the next message, also in chats already open (the answer running keeps its mode). **Always allow** lasts for that agent's session (Claude: the rule it suggests, such as accepting edits; Codex: the same kind of action).
+Antigravity supports **Ask for approval** and **Full access**. When an agent asks, an inline card offers **Allow once**, **Always allow** *(where supported)*, and **Deny**; clicking **Stop** denies pending requests. Permission changes take effect on the next message (including in open chats), and **Always allow** lasts for that agent's current session.
+
+---
+
+## Privacy
+
+- **No proxy or backend server:** Edgemate invokes your local CLIs directly.
+- **No credential reading:** Edgemate never reads your API keys, OAuth tokens, or credential files.
+- **Local history:** Conversation history and pasted/dropped images stay on your machine.
+- **Switching agents mid-chat:** When you hand an existing conversation to another agent, Edgemate sends the earlier turns — including **previous command lines verbatim and the last 2,000 characters of command output** — to the new agent's provider so it can continue the thread. Earlier chat text is sent only to the agent you switch to.
+
+---
+
+## Limits
+
+- **Primary monitor only:** The dock always opens on the primary monitor's right edge.
+- **Windows UIPI:** Windows User Interface Privilege Isolation prevents an unprivileged app from taking focus from an Administrator window.
+- **macOS window activation:** The macOS dock uses a floating `Accessory` window that activates Edgemate when shown; this keeps `Cmd+C`/`Cmd+V` reliable, though showing the dock may switch you out of a full-screen Space.
+
+<details>
+<summary><b>Technical note: child-process cleanup fallbacks</b></summary>
+
+- **Linux:** uses `setpriv --pdeathsig KILL` (falling back to the guard process if `setpriv` is missing).
+- **Windows:** assigns Edgemate to a kill-on-close Job Object (falling back to per-child Job Objects and process-tree snapshots if assignment fails).
+- **macOS:** uses an internal `--guard` helper process (if the guard fails to start, normal Quit still stops every agent).
+
+</details>
+
+---
 
 ## Build from source
 
-Prerequisites: **Rust stable ≥ 1.88**, **Node.js 22+**, and the Tauri v2 system prerequisites for your OS (on Debian/Ubuntu: `build-essential curl wget file libxdo-dev libssl-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils`).
+> For developers and contributors who want to run or package Edgemate locally. Regular users can grab prebuilt installers from [Releases](https://github.com/Baodt2911/Edgemate/releases).
+
+**Prerequisites:** **Rust stable ≥ 1.88**, **Node.js 22+**, and the Tauri v2 system libraries for your OS.
+
+On Debian/Ubuntu:
 
 ```bash
-npm ci
-npm run tauri build
+sudo apt-get install -y \
+  build-essential curl wget file libxdo-dev libssl-dev \
+  libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
 ```
 
-On Linux, run `npm run test:plans` (the full local suite) or `npm run test:plans -- ui` for the dock and WebKitGTK recovery checks. These use simulated agents. See the [test guide](docs/testing/linux-test-runner.md) for prerequisites and [hardware checks](docs/testing/hardware-checklist.md) for native desktop behavior.
+**Clone, run, and package:**
+
+```bash
+git clone https://github.com/Baodt2911/Edgemate.git
+cd Edgemate
+npm ci
+npm run tauri dev      # launch in development mode
+npm run tauri build    # build installers into src-tauri/target/release/bundle/
+```
+
+**Tests (Linux):** run `npm run test:plans` for the full local suite, or `npm run test:plans -- ui` for dock and WebKitGTK checks (uses simulated agents). See the [Linux test runner guide](docs/testing/linux-test-runner.md) and the [hardware checklist](docs/testing/hardware-checklist.md).
+
+### Contributing
+
+Issues and pull requests are welcome. Before you start:
+
+- Product requirements live in [`docs/spec/`](docs/spec/) (one requirement per row — update the corresponding row in the same commit when behavior changes).
+- [`docs/README.md`](docs/README.md) documents how files in `docs/` are organized.
+- Code, comments, docs, and commit messages are in English; app UI strings are bilingual (Vietnamese and English, in `src/lib/i18n.ts`).
+- Testing help on Windows and macOS is especially welcome — see [docs/testing/hardware-checklist.md](docs/testing/hardware-checklist.md).
+
+---
 
 ## License
 
