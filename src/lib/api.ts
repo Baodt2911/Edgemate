@@ -17,6 +17,8 @@ export interface AppConfig {
   autostart: boolean;
   /** Each agent's permission mode (Full access unless the user chose otherwise). */
   permissions: Record<AgentKind, PermissionMode>;
+  /** Look for a newer release on GitHub at start and once a day. */
+  auto_update_check: boolean;
 }
 export type PermissionMode = "ask" | "accept_edits" | "approve_for_me" | "full";
 /** The part of the settings the page may write; everything else has its own command. */
@@ -25,6 +27,7 @@ export interface ConfigPatch {
   default_agent?: AgentKind;
   glass_opacity?: number;
   show_quota?: boolean;
+  auto_update_check?: boolean;
 }
 
 export const getConfig = () => invoke<AppConfig>("get_config");
@@ -221,3 +224,18 @@ export const beginRecovery = () => invoke<Lease>("begin_recovery");
 export const saveRecovery = (epoch: number, seq: number, snapshot: Snapshot) =>
   invoke<boolean>("save_recovery", { epoch, seq, snapshot });
 export const recoveryReady = (epoch: number) => invoke<void>("recovery_ready", { epoch });
+
+/** Updates (Rust checks GitHub's latest.json; the page only shows and asks). */
+export type UpdateState =
+  | { state: "idle" } | { state: "checking" } | { state: "up_to_date" }
+  | { state: "available"; version: string; kind: "in_app" | "manual" }
+  | { state: "downloading"; version: string; percent: number | null }
+  | { state: "ready"; version: string }
+  | { state: "failed"; reason: string };
+export const updateState = () => invoke<UpdateState>("update_state");
+/** "Check now": also with the automatic check off; resolves with this check's own result. */
+export const checkUpdate = () => invoke<UpdateState>("check_update");
+/** Download, install and restart (or, for a copy that cannot replace itself, open the release page).
+ * Rejects with `busy` while an answer runs, `download_failed`, `nothing_to_install`. */
+export const installUpdate = () => invoke<void>("install_update");
+export const onUpdateState = (f: (s: UpdateState) => void): Promise<UnlistenFn> => listen<UpdateState>("update-state", (e) => f(e.payload));

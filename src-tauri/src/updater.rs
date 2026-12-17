@@ -170,12 +170,16 @@ pub async fn check_update(app: AppHandle) -> UpdateState {
 }
 
 /// Update clicked: download (if not yet), then quit through the normal shutdown, which installs
-/// and restarts. Refused while a turn runs; a copy that cannot replace itself gets `manual`.
+/// and restarts. Refused while a turn runs. A copy that cannot replace itself opens the release
+/// page in the browser instead (the page itself has no opener access for it).
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
     let u = app.state::<Updates>();
     let version = match u.state() {
-        UpdateState::Available { kind: InstallKind::Manual, .. } => return Err("manual".into()),
+        UpdateState::Available { kind: InstallKind::Manual, .. } => {
+            use tauri_plugin_opener::OpenerExt;
+            return app.opener().open_url(RELEASES_PAGE, None::<&str>).map_err(|_| "open_failed".into());
+        }
         UpdateState::Available { version, .. } | UpdateState::Ready { version } => version,
         UpdateState::Downloading { .. } => return Err("busy".into()),
         _ => return Err("nothing_to_install".into()),

@@ -12,13 +12,14 @@ const api = vi.hoisted(() => ({
   setHotkey: vi.fn(),
   defaultHotkeys: vi.fn(),
   setPermission: vi.fn(),
+  checkUpdate: vi.fn(),
 }));
 vi.mock("$lib/api", () => api);
 const { default: Settings } = await import("./Settings.svelte");
 
 const cfg = (o: Partial<AppConfig> = {}): AppConfig => ({
   hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "vi", default_agent: "agy", default_cwd: "/home/u", last_agent: "claude",
-  choices: {}, hotkey_new_chat: "Ctrl+N", hotkey_model: "Ctrl+Shift+M", glass_opacity: 100, show_quota: true, autostart: false,
+  choices: {}, hotkey_new_chat: "Ctrl+N", hotkey_model: "Ctrl+Shift+M", glass_opacity: 100, show_quota: true, autostart: false, auto_update_check: true,
   permissions: { claude: "full", codex: "full", agy: "full" }, ...o,
 });
 const prov = (agent: ProviderStatus["agent"], o: Partial<ProviderStatus> = {}): ProviderStatus => ({ agent, auth_status: "signed_in", version: "1.2.3", plan: null, login: "idle", ...o });
@@ -114,6 +115,37 @@ describe("Settings general tab", () => {
     change(sw, false);
     await flush();
     expect(api.setConfig).toHaveBeenCalledWith({ show_quota: false });
+  });
+  it("the_update_switch_patches_auto_update_check", async () => {
+    render();
+    const sw = q<HTMLInputElement>("input.autoupdate");
+    expect(sw.getAttribute("role")).toBe("switch");
+    expect(sw.checked).toBe(true);
+    change(sw, false);
+    await flush();
+    expect(api.setConfig).toHaveBeenCalledWith({ auto_update_check: false });
+  });
+  it("check_now_shows_up_to_date", async () => {
+    api.checkUpdate.mockResolvedValue({ state: "up_to_date" });
+    render({ lang: "en" });
+    q<HTMLButtonElement>("button.checknow").click();
+    await flush();
+    expect(api.checkUpdate).toHaveBeenCalledTimes(1);
+    expect(q(".updnote").textContent).toBe("Edgemate is up to date");
+  });
+  it("check_now_shows_the_failure_line", async () => {
+    api.checkUpdate.mockResolvedValue({ state: "failed", reason: "check_failed" });
+    render({ lang: "en" });
+    q<HTMLButtonElement>("button.checknow").click();
+    await flush();
+    expect(q(".updnote").textContent).toBe("Could not check for updates");
+  });
+  it("check_now_with_an_update_names_the_version", async () => {
+    api.checkUpdate.mockResolvedValue({ state: "available", version: "0.2.0", kind: "in_app" });
+    render({ lang: "en" });
+    q<HTMLButtonElement>("button.checknow").click();
+    await flush();
+    expect(q(".updnote").textContent).toBe("Edgemate 0.2.0 is available");
   });
   it("autostart_failure_reverts_the_switch", async () => {
     api.setAutostart.mockRejectedValue("boom");

@@ -60,6 +60,18 @@
     autostart = on;
     api.setAutostart(on).then(onconfig, () => { autostart = cfg.autostart; failed("autostartFailed"); });
   }
+  /** The answer of the last "Check now" (shown under the button until the panel closes). */
+  let updateNote = $state<string | null>(null);
+  let checking = $state(false);
+  function checkNow() {
+    checking = true;
+    updateNote = null;
+    api.checkUpdate().then((s) => {
+      updateNote = s.state === "available" || s.state === "ready" || s.state === "downloading"
+        ? t("updateAvailable", lang, { version: s.version })
+        : s.state === "up_to_date" ? t("updateUpToDate", lang) : t("updateCheckFailed", lang);
+    }, () => { updateNote = t("updateCheckFailed", lang); }).finally(() => { checking = false; });
+  }
   const clampGlass = (v: number) => (Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v))) : 100);
 
   const statusOf = (a: AgentKind) => providers.find((p) => p.agent === a);
@@ -192,6 +204,15 @@
           <span class="swtrack" aria-hidden="true"></span>
         </span>
       </label>
+      <label class="srow srow-toggle"><span>{t("setAutoUpdate", lang)}</span>
+        <span class="swctl">
+          <input type="checkbox" role="switch" class="sw autoupdate" checked={cfg.auto_update_check} onchange={(e) => patch({ auto_update_check: e.currentTarget.checked })} />
+          <span class="swtrack" aria-hidden="true"></span>
+        </span>
+      </label>
+      <div class="srow col">
+        <div class="sfolder"><span class="updnote" role="status">{updateNote ?? ""}</span><button type="button" class="qa checknow" disabled={checking} onclick={checkNow}>{t("updateCheckNow", lang)}</button></div>
+      </div>
     {:else if tab === "shortcuts"}
       {#each HOTKEYS as h (h.action)}
         <HotkeyField {lang} label={t(h.label, lang)} value={cfg[h.field]} defaultValue={h.def} {resetTick} recording={recordingAction === h.action} onrecording={recorder(h.action)} onsave={saveHotkey(h.action)} />

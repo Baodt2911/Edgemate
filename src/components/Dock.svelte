@@ -31,6 +31,7 @@
   import ContextRing from "./ContextRing.svelte";
   import QuotaRing from "./QuotaRing.svelte";
   import QuotaBanner from "./QuotaBanner.svelte";
+  import UpdateBar from "./UpdateBar.svelte";
   import SwitchAgent from "./SwitchAgent.svelte";
   import SignIn from "./SignIn.svelte";
   import Welcome from "./Welcome.svelte";
@@ -85,6 +86,14 @@
   let ringOpen = $state<"ctx" | "quota" | null>(null);
   /** The band the user closed (by key: it returns when it gets worse or a new period starts). */
   let dismissedBand = $state<string | null>(null);
+  /** What Rust knows about a newer release, and the version whose bar the user closed. */
+  let update = $state<api.UpdateState>({ state: "idle" });
+  let dismissedUpdate = $state<string | null>(null);
+  /** The bar may lose the focused button (download starts, closed): the editor takes the focus first. */
+  function showUpdate(s: api.UpdateState) {
+    if (document.activeElement?.closest(".uband")) editor()?.focus({ preventScroll: true });
+    update = s;
+  }
   /** The agent whose Sign in button was pressed last. */
   let loginTried = $state<api.AgentKind | null>(null);
   const putBy = <T extends { agent: api.AgentKind }>(list: T[], x: T): T[] => [...list.filter((y) => y.agent !== x.agent), x];
@@ -517,6 +526,8 @@
     }));
     un.push(api.onContextUpdated((c) => { if (c.conv_id === chat.convId && c.agent === agent) ctxState = c; }));
     un.push(api.onQuotaUpdated((q) => (quotas = putBy(quotas, q))));
+    un.push(api.onUpdateState(showUpdate));
+    api.updateState().then(showUpdate).catch(() => {});
     // A status event is newer than the snapshot read below, which may answer after it.
     const announced = new Set<api.AgentKind>();
     un.push(api.onProviderUpdated((p) => { announced.add(p.agent); providers = putBy(providers, p); }));
@@ -1554,6 +1565,7 @@
     {/if}
   </div>
   <div class="dock-bottom">
+    <UpdateBar {lang} {update} dismissed={dismissedUpdate} ondismiss={(v) => { if (document.activeElement?.closest(".uband")) editor()?.focus({ preventScroll: true }); dismissedUpdate = v; }} />
     <QuotaBanner {lang} {agent} {quotas} now={nowSec} show={cfg?.show_quota ?? true} running={chat.running} dismissed={dismissedBand} ondismiss={(k) => (dismissedBand = k)} onopen={openPicker} />
     {#snippet rings()}
       <ContextRing {lang} {agentName} model={catalog?.models.find((m) => m.id === choice?.model)?.name ?? choice?.model} state={ctxState} open={ringOpen === "ctx"} ontoggle={(o) => { if (o) closePopovers("ring"); ringOpen = o ? "ctx" : null; }} onnew={newChat} />

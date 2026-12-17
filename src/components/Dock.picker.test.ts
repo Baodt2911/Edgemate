@@ -45,6 +45,10 @@ vi.mock("$lib/api", async () => {
     quotaStates: () => Promise.resolve([]),
     refreshQuota: (agent: string) => Promise.resolve({ agent, windows: [], exhausted: false, warning: false, plan: null, fetched_at: 0, source: "none" }),
     onQuotaUpdated: listen("quota"),
+    onUpdateState: listen("update"),
+    updateState: () => Promise.resolve({ state: "idle" }),
+    checkUpdate: () => Promise.resolve({ state: "up_to_date" }),
+    installUpdate: () => Promise.resolve(),
     providerStatus: () => {
       const list = fake.providers.map((p) => ({ version: null, plan: null, login: "idle", ...p }));
       return fake.snapshot ? fake.snapshot.promise.then(() => list) : Promise.resolve(list);

@@ -84,6 +84,9 @@
         }
         case "dock_collapsed": return false;
         case "quota_states": return quotas;
+        case "update_state": return { state: "idle" };
+        case "check_update": return { state: "up_to_date" };
+        case "install_update": return;
         case "refresh_quota": return quotas.find(q => q.agent === args.agent);
         case "refresh_provider": return window.focusCase === "welcome"
           ? { agent: args.agent, auth_status: args.agent === "codex" ? "signed_in" : "not_found", version: args.agent === "codex" ? "0.50.0" : null, plan: null, login: "idle" }
@@ -145,7 +148,9 @@
 
   async function settings() {
     emit("open-settings");
-    await until("General controls", () => q(".dwidth") && all(".swtrack").length === 2);
+    await until("General controls", () => q(".dwidth") && all(".swtrack").length === 3 && q(".checknow"));
+    { const b = q(".checknow").getBoundingClientRect();
+      if (b.height > 34 || b.right > innerWidth + 1) throw Error("Check now wraps or overflows"); }
     const toggle = q(".showquota");
     const track = toggle.nextElementSibling;
     const color = getComputedStyle(track).backgroundColor;

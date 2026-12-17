@@ -284,6 +284,33 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     document.title = "WEBKIT PASS welcome";
     return;
   }
+  if (target === "update") {
+    // A newer release: a bar above the editor; the download hides its buttons and closing it
+    // removes it, and in both cases the focus goes back to the editor with no caret left behind.
+    emit("update-state", { state: "available", version: "9.9.9", kind: "in_app" });
+    await until("update bar", () => q(".uband .ugo"));
+    if (document.activeElement !== box) throw Error("the update bar took the focus");
+    const r = q(".uband").getBoundingClientRect();
+    if (r.right > innerWidth + 1 || r.left < 0) throw Error("the update bar overflows the dock");
+    if (q(".uband .ugo").getBoundingClientRect().height > 30) throw Error("Update wraps");
+    const go = q(".uband .ugo");
+    go.focus();
+    key("Return");
+    await until("install asked", () => calls("install_update") === 1);
+    emit("update-state", { state: "downloading", version: "9.9.9", percent: 42 });
+    await until("downloading", () => q(".uband") && !q(".uband .ugo") && q(".uband").textContent.includes("42%"));
+    if (document.activeElement !== box) throw Error("focus was lost when the download hid the buttons");
+    emit("update-state", { state: "ready", version: "9.9.9" });
+    await until("ready", () => q(".uband .ux"));
+    q(".uband .ux").focus();
+    key("Return");
+    await until("bar closed", () => !q(".uband"));
+    if (document.activeElement !== box) throw Error("focus was lost when the bar closed");
+    const anchor = getSelection().anchorNode;
+    if (anchor && !anchor.isConnected) throw Error("a caret was left in the removed bar");
+    document.title = "WEBKIT PASS update";
+    return;
+  }
   if (target === "approval") {
     // A permission request inside a held reply: a card in the transcript, the editor keeps focus.
     const release = deferReply();
