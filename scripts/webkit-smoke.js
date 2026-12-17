@@ -242,7 +242,7 @@
         await until("quota rows", () => all(".rwin").length === 2);
         // Every bar is as long as the others: the windows' full-width bars, and the other agents' bars.
         for (const sel of [".rwin .rbar", ".rother .rbar"]) {
-          const widths = all(sel).map(b => Math.round(b.getBoundingClientRect().width));
+          const widths = [...all(sel)].map(b => Math.round(b.getBoundingClientRect().width));
           if (widths.length < 2 || widths.some(w => w !== widths[0]) || widths[0] < 40) throw Error("quota bars missing or of different lengths " + sel + ": " + widths.join(","));
         }
         // No label is cut: every window name in the other agents' rows shows whole.
@@ -283,7 +283,7 @@
         const quota = all(".rings .ring")[1];
         click(quota);
         await until("agy quota groups", () => all(".rpop .rgrp").length === 2);
-        const widths = all(".rwin .rbar").map(b => Math.round(b.getBoundingClientRect().width));
+        const widths = [...all(".rwin .rbar")].map(b => Math.round(b.getBoundingClientRect().width));
         if (widths.length !== 3 || widths.some(w => w !== widths[0])) throw Error("agy quota bars differ: " + widths.join(","));
         click(quota);
         await until("agy quota close", () => !q(".rpop"));
