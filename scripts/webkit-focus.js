@@ -293,12 +293,15 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     const r = q(".uband").getBoundingClientRect();
     if (r.right > innerWidth + 1 || r.left < 0) throw Error("the update bar overflows the dock");
     if (q(".uband .ugo").getBoundingClientRect().height > 30) throw Error("Update wraps");
+    const shot = async name => { document.title = "SNAP ov-" + name; await wait(400); };
+    await shot("update-bar");
     const go = q(".uband .ugo");
     go.focus();
     key("Return");
     await until("install asked", () => calls("install_update") === 1);
     emit("update-state", { state: "downloading", version: "9.9.9", percent: 42 });
     await until("downloading", () => q(".uband") && !q(".uband .ugo") && q(".uband").textContent.includes("42%"));
+    await shot("update-downloading");
     if (document.activeElement !== box) throw Error("focus was lost when the download hid the buttons");
     emit("update-state", { state: "ready", version: "9.9.9" });
     await until("ready", () => q(".uband .ux"));
@@ -308,6 +311,13 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     if (document.activeElement !== box) throw Error("focus was lost when the bar closed");
     const anchor = getSelection().anchorNode;
     if (anchor && !anchor.isConnected) throw Error("a caret was left in the removed bar");
+    emit("open-settings");
+    await until("settings", () => q(".checknow"));
+    q(".settings").scrollTop = 1e6;
+    if (!q(".autoupdate").checked) throw Error("the update switch is off with auto_update_check on");
+    q(".checknow").click();
+    await until("check now answered", () => calls("check_update") === 1 && q(".updnote").textContent.trim() !== "");
+    await shot("update-settings");
     document.title = "WEBKIT PASS update";
     return;
   }
