@@ -7,7 +7,7 @@
     lang: Lang; update: UpdateState;
     /** The version the user closed (kept by the dock, so it outlives this component). */
     dismissed: string | null; ondismiss: (version: string) => void;
-    /** Installs (the app quits for it). "not_saved": something could not be saved first, already said. */
+    /** Installs (the app quits for it). */
     install?: () => Promise<void>;
   } = $props();
 
@@ -22,7 +22,7 @@
     if (!offer) return;
     const version = offer.version;
     error = null;
-    install().catch((e) => { if (e !== "not_saved") error = { version, key: e === "busy" ? "updateBusy" : "updateFailed" }; });
+    install().catch((e) => { error = { version, key: e === "busy" ? "updateBusy" : "updateFailed" }; });
   }
 </script>
 

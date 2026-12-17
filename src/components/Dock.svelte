@@ -831,42 +831,46 @@
     if (keep !== "history") closeHistory();
     if (tell) window.dispatchEvent(new Event("edgemate:close-menus"));
   }
-  /** The app is on its way out (an update downloads, or Quit runs): a name typed now would be lost. */
+  /** The app is on its way out, from the click on: a name typed now would be lost. */
   let leaving = false;
-  /** Save the name being typed before the app goes. False: it could not be saved, the field is back. */
-  async function nameSaved(): Promise<boolean> {
+  /** Every way out goes through here, one at a time (a second click does nothing): first the name
+   *  being typed is saved; if it cannot be, the app stays and the field is back. `go` starts the
+   *  exit and says whether the app really goes; `quit-blocked` ends it too. */
+  async function leave(go: () => Promise<boolean>): Promise<void> {
+    if (leaving) return;
+    leaving = true;
+    let gone = false;
     const r = renaming;
-    if (await endRename(true)) return true;
-    if (r && !renaming && chat.convId === r.id) await editName(r);
-    return false;
+    try {
+      if (await endRename(true)) gone = await go();
+      else if (r && !renaming && chat.convId === r.id) await editName(r);
+    } finally {
+      if (!gone) leaving = false;
+    }
   }
-  async function installNow() {
-    if (!(await nameSaved())) throw "not_saved";
+  const installNow = () => leave(async () => {
     // These only open the release page.
     const stays = update.state === "install_failed" || (update.state === "available" && update.kind === "manual");
-    leaving = !stays;
-    await api.installUpdate().catch((e) => { leaving = false; throw e; });
-  }
-  async function quitNow() {
-    if (await nameSaved()) await api.quitApp(false);
-  }
+    await api.installUpdate();
+    return !stays;
+  });
+  const quitNow = () => leave(async () => { await api.quitApp(false); return true; });
   /** An answer of the unsaved-answers question. For an update Rust refuses while an answer runs:
    *  the question stays. */
-  async function quitAgain(force: boolean) {
+  const quitAgain = (force: boolean) => leave(async () => {
     const n = quitBlocked;
-    if (!(await nameSaved())) return;
     quitBlocked = null;
-    leaving = true;
-    await api.quitApp(force, true)?.catch((e) => {
-      leaving = false;
-      if (e !== "busy") return;
-      quitBlocked = n;
-      showToast(t("updateBusy", lang), 4000);
-    });
-  }
+    try {
+      await api.quitApp(force, true);
+      return true;
+    } catch (e) {
+      if (e === "busy") { quitBlocked = n; showToast(t("updateBusy", lang), 4000); }
+      return false;
+    }
+  });
   /** Edit the title in place (a chat not saved yet has none to change). */
   async function startRename() {
-    if (renaming || leaving || !saved.has(chat.convId)) return;
+    if (renaming || leaving || update.state === "downloading" || !saved.has(chat.convId)) return;
     closePopovers(null);
     await editName({ id: chat.convId, from: chatTitle, text: chatTitle });
   }
@@ -1601,7 +1605,7 @@
         <div class="menu" role="menu">
           <button type="button" role="menuitem" onclick={() => { menuOpen = false; api.hideDock(); }}>{t("hideDock", lang)} <small>{cfg?.hotkey_toggle ?? defHotkeys.toggle}</small></button>
           <button type="button" role="menuitem" onclick={openSettings}>{t("settings", lang)}</button>
-          <button type="button" role="menuitem" onclick={() => { menuOpen = false; void quitNow(); }}>{t("quit", lang)}</button>
+          <button type="button" role="menuitem" onclick={() => { menuOpen = false; void quitNow().catch(() => {}); }}>{t("quit", lang)}</button>
         </div>
       {/if}
     </div>
