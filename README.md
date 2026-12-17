@@ -104,6 +104,10 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 </details>
 
+### Updates
+
+When a newer release is out, a bar above the chat says so. Click **Update**: Edgemate downloads the package, checks its signature, stops the agents the same way **Quit** does, installs it and starts again. The `.deb` asks for your password to install. A copy built from source gets a **Download** button that opens the release page instead. Updating works from the first release after 0.1.0; 0.1.0 itself has to be replaced by hand once.
+
 ---
 
 ## Requirements
@@ -186,6 +190,7 @@ Antigravity supports **Ask for approval** and **Full access**. When an agent ask
 - **No proxy or backend server:** Edgemate invokes your local CLIs directly.
 - **No credential reading:** Edgemate never reads your API keys, OAuth tokens, or credential files.
 - **Local history:** Conversation history and pasted/dropped images stay on your machine.
+- **Update check:** Edgemate asks GitHub once at start and once a day whether a newer release exists (one request for `latest.json`, nothing about you is sent). Turn it off in **Settings → General → Check for updates automatically**. The package is downloaded only when you click **Update**.
 - **Switching agents mid-chat:** When you hand an existing conversation to another agent, Edgemate sends the earlier turns — including **previous command lines verbatim and the last 2,000 characters of command output** — to the new agent's provider so it can continue the thread. Earlier chat text is sent only to the agent you switch to.
 
 ---
@@ -229,6 +234,8 @@ cd Edgemate
 npm ci
 npm run tauri dev      # launch in development mode
 npm run tauri build    # build installers into src-tauri/target/release/bundle/
+# Release builds add `--config src-tauri/tauri.release.conf.json` (signed updater packages);
+# that needs TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD in the environment.
 ```
 
 **Tests (Linux):** run `npm run test:plans` for the full local suite, or `npm run test:plans -- ui` for dock and WebKitGTK checks (uses simulated agents). See the [Linux test runner guide](docs/testing/linux-test-runner.md) and the [hardware checklist](docs/testing/hardware-checklist.md).

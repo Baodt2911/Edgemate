@@ -19,6 +19,7 @@ This is the project's own specification: what Edgemate MUST do, how far it has g
 | `history.md` | History, reopening, `/resume`, handoff to another agent |
 | `settings.md` | Settings and shortcuts |
 | `reliability.md` | Stability: WebKit focus rules, renderer recovery, process cleanup |
+| `updates.md` | Checking for a newer release, the update bar, installing and restarting |
 
 ## Requirement format
 
