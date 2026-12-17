@@ -15,7 +15,7 @@ export function createGlass(fetchBg: () => Promise<string | null>, set: (v: stri
 
 export type GlassMode = "image" | "native" | "solid";
 
-/** Alpha of the dark layer over the wallpaper: 100 (the default) is today's 0.46, 0 is solid. */
+/** Alpha of the dark layer over the wallpaper: 100 is the clearest (0.46), 0 is solid. */
 export function overlayAlpha(opacity: number): number {
   const v = Number.isFinite(opacity) ? Math.min(100, Math.max(0, opacity)) : 100;
   return 1 - 0.54 * (v / 100);

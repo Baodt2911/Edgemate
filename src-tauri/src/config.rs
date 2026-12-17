@@ -108,7 +108,7 @@ pub struct AppConfig {
     pub choices: std::collections::HashMap<AgentKind, Choice>,
     pub hotkey_new_chat: String,
     pub hotkey_model: String,
-    /// 0..=100; 100 is the glass as it was before the slider existed.
+    /// 0..=100; 100 is the clearest glass, 0 is solid.
     pub glass_opacity: u8,
     pub show_quota: bool,
     pub autostart: bool,
@@ -156,7 +156,7 @@ impl Default for AppConfig {
             choices: Default::default(),
             hotkey_new_chat: hk.new_chat,
             hotkey_model: hk.model,
-            glass_opacity: 100,
+            glass_opacity: 70,
             show_quota: true,
             autostart: false,
             permissions: Permissions::default(),
@@ -317,7 +317,7 @@ mod tests {
         let def = default_hotkeys(crate::platform::Os::current());
         assert_eq!(c.hotkey_new_chat, def.new_chat);
         assert_eq!(c.hotkey_model, def.model);
-        assert_eq!(c.glass_opacity, 100);
+        assert_eq!(c.glass_opacity, 70);
         assert!(c.show_quota);
         assert!(!c.autostart);
         assert_eq!(c.last_agent, AgentKind::Codex);

@@ -1513,7 +1513,7 @@
   });
 </script>
 
-<div class={["dock", dockClass(glassKind), away && "away", settingsOpen && cfg && "in-settings", collapsed && "collapsed"]} bind:this={dockEl} onpointerdowncapture={guardSecondPress} onmousedowncapture={guardSecondPress} onpointerupcapture={guardSecondPress} onmouseupcapture={guardSecondPress} onclickcapture={guardSecondPress} ondblclickcapture={guardSecondPress} style={(glassKind === "image" && bg ? `background-image:url(${bg});` : "") + `--acc:${meta.accent};--ov:${overlayAlphaFor(glassKind, glassPreview ?? cfg?.glass_opacity ?? 100).toFixed(3)}`}>
+<div class={["dock", dockClass(glassKind), away && "away", settingsOpen && cfg && "in-settings", collapsed && "collapsed"]} bind:this={dockEl} onpointerdowncapture={guardSecondPress} onmousedowncapture={guardSecondPress} onpointerupcapture={guardSecondPress} onmouseupcapture={guardSecondPress} onclickcapture={guardSecondPress} ondblclickcapture={guardSecondPress} style={(glassKind === "image" && bg ? `background-image:url(${bg});` : "") + `--acc:${meta.accent};--ov:${overlayAlphaFor(glassKind, glassPreview ?? cfg?.glass_opacity ?? 70).toFixed(3)}`}>
   {#if bounds && !railShown}
     <ResizeHandle {lang} {bounds} {nativeDrag} width={cfg?.dock_width ?? 420} onpreview={(w) => { api.setDockWidth(w, false).catch(() => {}); }} oncommit={(w) => { api.setDockWidth(w, true).catch(() => showToast(t("saveFailed", lang), 3000)); }} />
   {/if}
