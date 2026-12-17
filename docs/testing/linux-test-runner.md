@@ -51,7 +51,7 @@ Run `npm run test:resize` separately after building with `cargo build --manifest
 
 ### Windows and macOS
 
-Follow the [Windows and macOS checklist](hardware-checklist.md) to check shortcuts, focus, screen areas, blur, clipboard, terminal, quitting the app and the installer. You need CI results on all three operating systems. Before a release, run the Release workflow manually to check the six packages. Check the checksums on the draft when creating a tag is allowed.
+Follow the [Windows and macOS checklist](hardware-checklist.md) to check shortcuts, focus, screen areas, blur, clipboard, terminal, quitting the app and the installer. You need CI results on all three operating systems. Before a release, run the Release workflow manually to check the six packages. A pushed `v*` tag builds every package, uploads `SHA256SUMS.txt` and then publishes the release by itself (only when every build succeeded; otherwise it stays a draft).
 
 ## Linux focus check after a reply
 

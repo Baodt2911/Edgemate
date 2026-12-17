@@ -128,6 +128,8 @@ def check_release() -> None:
 
     cs_runs = "\n".join(str(s.get("run", "")) for s in jobs["checksums"].get("steps", []))
     assert "SHA256SUMS.txt" in cs_runs and "sha256sum" in cs_runs, "checksums job must generate SHA256SUMS.txt with sha256sum"
+    # The release is published only after every package and SHA256SUMS.txt are on it.
+    assert "--draft=false" in cs_runs.split("gh release upload", 1)[-1], "checksums job must publish the release after uploading SHA256SUMS.txt"
 
 
 def main() -> int:
