@@ -1308,19 +1308,51 @@ describe("collapsing the dock to a rail", () => {
     expect(document.querySelector(".dock.collapsed")).toBeNull()
     expect(document.activeElement).toBe(box())
   })
-  it("the second click of a double-click that opened the dock does not press what is now under it", async () => {
+  /** A mouse press as WebKit sends it: the page moved under the pointer, so each one has detail 1. */
+  const pressAt = (el: Element, screenX: number) => {
+    for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"])
+      el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail: 1, screenX, screenY: 800 }))
+  }
+  const headHistory = () => document.querySelector('.head button[aria-label="Chat history"]')!
+  it("the second press of a double-click that opened the dock does not press what is now under it", async () => {
     await launch()
     btn("Collapse dock").click()
     await settle()
-    document.querySelector<HTMLButtonElement>(".rail button.railagent")!.click()
+    pressAt(document.querySelector(".rail button.railagent")!, 674)
     await settle()
-    const hist = () => document.querySelector<HTMLButtonElement>('.head button[aria-label="Chat history"]')!
-    hist().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 2 }))
+    expect(document.querySelector(".dock.collapsed")).toBeNull()
+    pressAt(headHistory(), 674)
     await settle()
     expect(document.querySelector(".hist")).toBeNull()
-    hist().click() // a fresh click still works
+    pressAt(headHistory(), 600) // a press somewhere else is meant
     await settle()
     expect(document.querySelector(".hist")).not.toBeNull()
+  })
+  it("when the window refuses to open, pressing the rail again at once tries again", async () => {
+    await launch()
+    btn("Collapse dock").click()
+    await settle()
+    fake.collapse.mockRejectedValueOnce("no_monitor")
+    pressAt(document.querySelector(".rail button.railagent")!, 674)
+    await settle()
+    expect(document.querySelector(".dock.collapsed")).not.toBeNull()
+    pressAt(document.querySelector(".rail button.railagent")!, 674)
+    await settle()
+    expect(document.querySelector(".dock.collapsed")).toBeNull()
+  })
+  it("moves the keyboard to the editor before the rail is removed", async () => {
+    await launch()
+    btn("Collapse dock").click()
+    await settle()
+    const icon = document.querySelector<HTMLButtonElement>(".rail button.railagent")!
+    icon.focus()
+    let railThere: boolean | null = null
+    box().addEventListener("focus", () => { railThere ??= !!document.querySelector(".rail") })
+    icon.click()
+    await settle()
+    expect(railThere).toBe(true)
+    expect(document.querySelector(".rail")).toBeNull()
+    expect(document.activeElement).toBe(box())
   })
   it("rail new chat expands and starts a fresh chat", async () => {
     await launch()

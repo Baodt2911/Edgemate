@@ -171,7 +171,7 @@
     const r = el.getBoundingClientRect();
     document.title = ["CLICK", Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2), ++clickId].join(" ");
   }
-  /** A real double-click (two X button presses in a row) at a point of the page. */
+  /** A real double-click (two X button presses 180 ms apart, the pointer still) at a point of the page. */
   function dblclickAt(x, y) {
     document.title = ["DBLCLICK", Math.round(x), Math.round(y), ++clickId].join(" ");
   }

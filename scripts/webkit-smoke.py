@@ -137,7 +137,10 @@ def main():
             elif samples.pop(name) != pixels:
                 finish("WEBKIT FAIL transcript visible through " + name + " composer")
         if title.startswith("RESIZE ") and title[7:].isdigit():
-            window.resize(int(title[7:]), 900)
+            # The dock keeps its right edge (as Rust does), so what is under a still pointer changes.
+            width = int(title[7:])
+            window.move(window.get_position()[0] + window.get_size()[0] - width, window.get_position()[1])
+            window.resize(width, 900)
         if title.startswith("SNAP toolbar-") and title[13:].isdigit() and os.environ.get("EDGE_CAPTURE"):
             path = Path(os.environ["EDGE_CAPTURE"]) / (title.split()[1] + ".png")
             w, h = window.get_size()
@@ -189,10 +192,13 @@ def main():
             _, px, py, _ = title.split()
             _, left, top = window.get_window().get_origin()
             xtest.fake_input(x, X.MotionNotify, x=left + int(px), y=top + int(py))
-            for _ in range(2):
+            def press_once():
                 xtest.fake_input(x, X.ButtonPress, 1)
                 xtest.fake_input(x, X.ButtonRelease, 1)
-            x.sync()
+                x.sync()
+                return False
+            press_once()
+            GLib.timeout_add(180, press_once)  # a hand's double-click: the dock has opened in between
         if title.startswith("WEBKIT PASS") and os.getenv("EDGE_STRESS"):
             # A renderer that dies right after the last cycle must still fail the run.
             GLib.timeout_add(1500, finish, title)

@@ -2,6 +2,7 @@
   import Icon from "./Icon.svelte";
   import { canDismiss } from "$lib/focusReturn";
   import { installFocusPolicy, clearCollapsedCaret } from "$lib/focus";
+  import { SecondPressGuard } from "$lib/secondPress";
   import { installBrowserGuards, isMac } from "$lib/browserChrome";
   import { available, returnFocus } from "$lib/focusReturn";
   import { createCheckpointer, packDraft, restoreDraft, type Lease, type StoredDraft } from "$lib/recovery";
@@ -1328,11 +1329,12 @@
   /** The window is narrow: the rail may show (it fades in then). */
   let railReady = $state(false);
   let collapsing = false;
-  /** When the rail last opened into the full dock: the second click of a double-click on the rail
-   *  lands on whatever is now under the pointer (the send button sits where the agent icon was). */
-  let expandedAt = -Infinity;
-  function swallowExpandClick(e: MouseEvent) {
-    if (e.detail > 1 && performance.now() - expandedAt < 600) { e.preventDefault(); e.stopPropagation(); }
+  /** Drops the second press of a double-click on a rail button: it would hit the open dock. */
+  const secondPress = new SecondPressGuard();
+  function guardSecondPress(e: MouseEvent) {
+    if (!secondPress.drops(e, !!(e.target as Element).closest(".rail button"))) return;
+    e.preventDefault();
+    e.stopPropagation();
   }
   /** Collapsing and expanding work like hide and show: the window changes at once (its own
    *  animation belongs to the window manager, so nothing here moves the content around it), and
@@ -1365,13 +1367,13 @@
         return true;
       }
       const ok = await api.setDockCollapsed(false).then(() => true, () => false);
-      if (!ok) { showToast(t("saveFailed", lang), 3000); return false; }
-      railShown = false;
-      railReady = false;
+      if (!ok) { secondPress.reset(); showToast(t("saveFailed", lang), 3000); return false; }
+      // The editor takes the keyboard before the rail (which may hold it) goes away.
       collapsed = false;
-      expandedAt = performance.now();
       await tick();
       composer?.focus();
+      railShown = false;
+      railReady = false;
       slideIn(); // the same entrance as a shown dock
       return true;
     } finally {
@@ -1451,7 +1453,7 @@
   });
 </script>
 
-<div class={["dock", dockClass(glassKind), away && "away", settingsOpen && cfg && "in-settings", collapsed && "collapsed"]} bind:this={dockEl} onclickcapture={swallowExpandClick} style={(glassKind === "image" && bg ? `background-image:url(${bg});` : "") + `--acc:${meta.accent};--ov:${overlayAlphaFor(glassKind, glassPreview ?? cfg?.glass_opacity ?? 100).toFixed(3)}`}>
+<div class={["dock", dockClass(glassKind), away && "away", settingsOpen && cfg && "in-settings", collapsed && "collapsed"]} bind:this={dockEl} onpointerdowncapture={guardSecondPress} onmousedowncapture={guardSecondPress} onpointerupcapture={guardSecondPress} onmouseupcapture={guardSecondPress} onclickcapture={guardSecondPress} ondblclickcapture={guardSecondPress} style={(glassKind === "image" && bg ? `background-image:url(${bg});` : "") + `--acc:${meta.accent};--ov:${overlayAlphaFor(glassKind, glassPreview ?? cfg?.glass_opacity ?? 100).toFixed(3)}`}>
   {#if bounds && !railShown}
     <ResizeHandle {lang} {bounds} {nativeDrag} width={cfg?.dock_width ?? 420} onpreview={(w) => { api.setDockWidth(w, false).catch(() => {}); }} oncommit={(w) => { api.setDockWidth(w, true).catch(() => showToast(t("saveFailed", lang), 3000)); }} />
   {/if}

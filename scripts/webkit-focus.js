@@ -178,10 +178,16 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     await press("collapse for icon double-click", q(".collapse-toggle"), () => innerWidth === 52 && q(".rail.ready"));
     await wait(300);
     const sent = calls("send_prompt");
+    const presses = [];
+    const seePress = e => presses.push({ w: innerWidth, send: !!e.target.closest?.(".send") });
+    addEventListener("pointerdown", seePress, true);
     const r = q(".rail .railagent").getBoundingClientRect();
     dblclickAt(r.x + r.width / 2, r.y + r.height / 2);
     await until("icon double-click", () => innerWidth === base && !q(".rail") && document.activeElement === box);
     await wait(400);
+    removeEventListener("pointerdown", seePress, true);
+    // Without this the check proves nothing: the second press must reach the send button of the open dock.
+    if (presses.length !== 2 || presses[1].w !== base || !presses[1].send) throw Error("the second press missed the send button: " + JSON.stringify(presses));
     if (q(".picker, .rpop, .hist, .settings")) throw Error("the second click opened a panel");
     if (calls("send_prompt") !== sent) throw Error("the second click sent the draft");
     if (box.value !== "kept draft") throw Error("draft lost after the icon double-click: " + box.value);
