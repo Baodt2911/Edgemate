@@ -840,14 +840,11 @@
   /** Rust was told to quit (until `quit-blocked`). */
   let quitting = false;
   const onTheWayOut = () => savingToLeave > 0 || installing || quitting || update.state === "downloading";
-  /** Save the name being typed before the app goes. False: not saved (in 3 s); the field is back. */
+  /** Save the name being typed before the app goes. False: not saved; the field is back. */
   async function nameSaved(): Promise<boolean> {
     const r = renaming;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<false>((done) => { timer = setTimeout(() => { showToast(t("saveFailed", lang), 3000); done(false); }, 3000); });
     savingToLeave++;
-    const ok = await Promise.race([endRename(true), late]);
-    clearTimeout(timer);
+    const ok = await endRename(true);
     savingToLeave--;
     if (!ok && r && !renaming && chat.convId === r.id) await editName(r);
     return ok;
@@ -859,8 +856,8 @@
       if (!(await nameSaved())) return;
       // These only open the release page.
       const stays = update.state === "install_failed" || (update.state === "available" && update.kind === "manual");
-      await api.installUpdate();
-      quitting = !stays;
+      quitting = !stays; // now: a quit-blocked that comes before the answer must win
+      await api.installUpdate().catch((e) => { quitting = false; throw e; });
     } finally {
       installing = false;
     }
@@ -919,7 +916,10 @@
     if (title === r.from) return saving;
     const before = named;
     if (title) named = { id: r.id, title }; // Rust's answer follows (an empty name gets the automatic one)
-    const mine = api.renameConversation(r.id, title).then(() => true, () => {
+    // A save with no answer in 3 s counts as failed, so nothing waits for it forever (Rust's
+    // own event shows the name if it was written after all).
+    const late = new Promise<never>((_, fail) => setTimeout(() => fail("timeout"), 3000));
+    const mine = Promise.race([api.renameConversation(r.id, title), late]).then(() => true, () => {
       if (named?.id === r.id && named.title === title) named = before;
       showToast(t("saveFailed", lang), 3000);
       return false;

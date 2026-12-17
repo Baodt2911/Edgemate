@@ -1506,20 +1506,50 @@ describe("renaming a chat from its title", () => {
     expect(document.querySelector(".quitask")).not.toBeNull()
     expect(field()!.value).toBe("slow")
   })
-  it("a save that never answers gives up after 3 s and locks nothing", async () => {
+  it("a save that never answers gives up after 3 s and holds no later Quit", async () => {
     await open()
     await edit()
     write("stuck")
     fake.renameConversation.mockImplementationOnce(() => new Promise(() => {}))
-    btn("Menu").click()
-    await settle()
+    const menuQuit = async () => {
+      btn("Menu").click()
+      await settle()
+      return [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent === "Quit")!
+    }
+    const quit = async () => (await menuQuit()).click()
+    const item = await menuQuit()
     vi.useFakeTimers()
-    ;[...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent === "Quit")!.click()
-    await vi.advanceTimersByTimeAsync(3100)
-    vi.useRealTimers()
+    try {
+      item.click()
+      await vi.advanceTimersByTimeAsync(3100)
+    } finally {
+      vi.useRealTimers()
+    }
     await settle()
     expect(fake.quitApp).not.toHaveBeenCalled()
     expect(field()!.value).toBe("stuck")
+    press("Escape") // the name is given up
+    await settle()
+    await quit()
+    await settle()
+    expect(fake.quitApp).toHaveBeenLastCalledWith(false)
+  })
+  it("a quit put off before Update was answered leaves the title editable", async () => {
+    await open()
+    handlers.update({ state: "available", version: "9.0.0", kind: "in_app" })
+    await settle()
+    fake.install = deferred<void>()
+    document.querySelector<HTMLButtonElement>(".uband .ugo")!.click()
+    await settle()
+    handlers.quitBlocked(1)
+    await settle()
+    fake.install.resolve()
+    fake.install = null
+    await settle()
+    btn("Stay open").click()
+    await settle()
+    await edit()
+    expect(field()).not.toBeNull()
   })
   it("no name is typed while an update downloads, also after the page was reloaded", async () => {
     await open()
