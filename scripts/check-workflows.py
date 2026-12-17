@@ -128,6 +128,10 @@ def check_release() -> None:
 
     cs_runs = "\n".join(str(s.get("run", "")) for s in jobs["checksums"].get("steps", []))
     assert "SHA256SUMS.txt" in cs_runs and "sha256sum" in cs_runs, "checksums job must generate SHA256SUMS.txt with sha256sum"
+    # The checksums job has no checkout, so every gh call must name the repository.
+    for line in cs_runs.splitlines():
+        if line.strip().startswith("gh release"):
+            assert "--repo" in line, f"gh release without --repo in the checksums job: {line.strip()}"
     # The release is published only after every package and SHA256SUMS.txt are on it.
     assert "--draft=false" in cs_runs.split("gh release upload", 1)[-1], "checksums job must publish the release after uploading SHA256SUMS.txt"
 
