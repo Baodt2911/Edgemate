@@ -10,19 +10,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Baodt2911/Edgemate/releases/latest">
-    <img src="https://img.shields.io/github/v/release/Baodt2911/Edgemate?display_name=tag&label=release&color=4f8ff7" alt="Latest release">
-  </a>
-  <a href="https://github.com/Baodt2911/Edgemate/releases">
-    <img src="https://img.shields.io/github/downloads/Baodt2911/Edgemate/total?label=downloads&color=2ea043" alt="Total downloads">
-  </a>
-  <a href="https://github.com/Baodt2911/Edgemate/actions/workflows/ci.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/Baodt2911/Edgemate/ci.yml?label=CI" alt="CI status">
-  </a>
+  <a href="https://github.com/Baodt2911/Edgemate/releases/latest"><img src="https://img.shields.io/github/v/release/Baodt2911/Edgemate?display_name=tag&label=release&color=4f8ff7" alt="Latest release"></a>
+  <a href="https://github.com/Baodt2911/Edgemate/releases"><img src="https://img.shields.io/github/downloads/Baodt2911/Edgemate/total?label=downloads&color=2ea043" alt="Total downloads"></a>
   <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows*%20%7C%20macOS*-555" alt="Platforms">
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License">
-  </a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
 </p>
 
 <p align="center">
@@ -50,7 +41,7 @@ Edgemate is **not** a coding IDE or a replacement for your workspace. It is a li
 - **Switch agents mid-chat.** If one agent hits its quota or gets stuck, hand the thread to another — earlier turns go with it.
 - **Your own CLIs, your own accounts.** Edgemate drives the official CLIs already installed and signed in on your machine. No proxy server, no API key to paste, and no telemetry.
 - **See your limits at a glance.** Live rings show context usage and remaining quota for each agent.
-- **Local history & bilingual UI.** Chats stay on your machine, grouped by day, with full English and Vietnamese interface support.
+- **Local history.** Every chat stays on your machine, grouped by day, ready to reopen and continue.
 - **Screenshots & slash commands.** Paste or drop images straight into a message; type `/` for dock commands and each agent's own commands.
 
 ---
