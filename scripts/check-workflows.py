@@ -110,6 +110,10 @@ def check_release() -> None:
     args_list = [str(e.get("args", "")) for e in include]
     for expected in ["deb,appimage", "msi,nsis", "--target aarch64-apple-darwin", "--target x86_64-apple-darwin"]:
         assert any(expected in a for a in args_list), f"build matrix missing args containing {expected!r}: {args_list}"
+    # macOS: the updater archive comes only from an explicit `app` bundle (a dmg alone has none).
+    for e in include:
+        if "apple-darwin" in str(e.get("args", "")):
+            assert "--bundles app,dmg" in str(e.get("args", "")), f"macOS build must pass --bundles app,dmg: {e}"
 
     steps = build.get("steps", [])
     tauri_steps = [s for s in steps if "tauri-apps/tauri-action@" in str(s.get("uses", ""))]
@@ -144,12 +148,16 @@ def check_release() -> None:
     for line in cs_runs.splitlines():
         if line.strip().startswith("gh release"):
             assert "--repo" in line, f"gh release without --repo in the checksums job: {line.strip()}"
-    # latest.json is written by four parallel builds: publish only when it lists every platform.
+    # latest.json is written by four parallel builds and signed in CI: publish only when every
+    # installer entry is there and verifies against the key the app carries.
     after_upload = cs_runs.split("gh release upload", 1)[-1]
-    jq_at = after_upload.find("latest.json")
-    assert 0 <= jq_at < after_upload.find("--draft=false"), "checksums job must check latest.json before publishing"
-    for plat in ("linux-x86_64", "windows-x86_64", "darwin-aarch64", "darwin-x86_64"):
-        assert plat in after_upload, f"latest.json check must require {plat}"
+    v_at = after_upload.find("scripts/verify-updater-release.py")
+    assert 0 <= v_at < after_upload.find("--draft=false"), "checksums job must run verify-updater-release.py before publishing"
+    assert "src-tauri/tauri.conf.json" in after_upload, "the verification must use the key in src-tauri/tauri.conf.json"
+    cs_steps = jobs["checksums"].get("steps", [])
+    assert any("actions/checkout@" in str(st.get("uses", "")) for st in cs_steps), "checksums job needs a checkout for the verifier"
+    # Dry runs fail when a build produced no updater signature.
+    assert any(".sig" in str(st.get("run", "")) and "workflow_dispatch" in str(st.get("if", "")) for st in steps), "dry run must require updater signatures"
     # The release is published only after every package and SHA256SUMS.txt are on it.
     assert "--draft=false" in cs_runs.split("gh release upload", 1)[-1], "checksums job must publish the release after uploading SHA256SUMS.txt"
 
@@ -157,6 +165,9 @@ def check_release() -> None:
 def main() -> int:
     check_ci()
     check_release()
+    # The release verifier's own tests.
+    import subprocess, sys
+    subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "test_verify_updater_release.py")], check=True)
     print("PASS: ci.yml and release.yml validated")
     return 0
 

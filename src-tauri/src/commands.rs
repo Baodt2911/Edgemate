@@ -1516,6 +1516,7 @@ pub fn quit(app: &AppHandle, force: bool) {
         if left > 0 && !force {
             // An answer the user saw would be lost: ask first (agents start again on the next send).
             mgr.reopen();
+            crate::updater::quit_blocked(&app);
             QUITTING.store(false, std::sync::atomic::Ordering::SeqCst);
             crate::shell::show(&app);
             let _ = app.emit("quit-blocked", left);
@@ -1575,8 +1576,10 @@ pub fn quit_on_signal(app: &AppHandle) {
 }
 
 /// Quit; `force`: also when some history writes could not be saved (the user chose to).
+/// `again`: an answer (Retry, Quit anyway) of the unsaved-answers question.
 #[tauri::command]
-pub fn quit_app(app: AppHandle, force: Option<bool>) {
+pub fn quit_app(app: AppHandle, force: Option<bool>, again: Option<bool>) {
+    crate::updater::quit_requested(&app, again.unwrap_or(false));
     quit(&app, force.unwrap_or(false));
 }
 

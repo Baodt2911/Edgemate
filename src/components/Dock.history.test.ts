@@ -910,11 +910,12 @@ describe("fourth review", () => {
     await settle();
     expect(document.querySelector(".quitask")?.textContent).toContain("2");
     btn("Try again").click();
-    expect(fake.quitApp).toHaveBeenLastCalledWith(false);
+    // `again`: an answer of this question (an update held by it installs only then).
+    expect(fake.quitApp).toHaveBeenLastCalledWith(false, true);
     handlers.quitBlocked(1);
     await settle();
     btn("Quit anyway").click();
-    expect(fake.quitApp).toHaveBeenLastCalledWith(true);
+    expect(fake.quitApp).toHaveBeenLastCalledWith(true, true);
   });
 
   it("Stop in a followed chat names the turn it saw running", async () => {

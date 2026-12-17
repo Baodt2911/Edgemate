@@ -631,6 +631,18 @@ impl SessionManager {
         !self.lock().turns.is_empty()
     }
 
+    /// Stop taking new turns, but only if none is reserved or running: checked and closed under
+    /// one lock, so no turn can start in between (`reserve` checks `closing` under the same lock).
+    /// `reopen` undoes it. False (and still open) when some turn holds a slot.
+    pub fn close_if_idle(&self) -> bool {
+        let g = self.lock();
+        if !g.turns.is_empty() {
+            return false;
+        }
+        self.closing.store(true, SeqCst);
+        true
+    }
+
     /// Give back a turn reserved as `turn` that will not run (the send failed before starting).
     pub fn release(&self, conv_id: &str, turn: u64) {
         let idle = {
@@ -1198,6 +1210,20 @@ mod tests {
         assert!(m.any_running());
         m.release("c1", t);
         assert!(!m.any_running());
+    }
+
+    #[test]
+    fn close_if_idle_refuses_while_a_turn_runs_and_then_closes_admission() {
+        let m = SessionManager::new(missing);
+        let t = m.reserve("c1").unwrap();
+        assert!(!m.close_if_idle());
+        assert!(m.reserve("c2").is_ok(), "a refused close must leave admission open");
+        m.release("c1", t);
+        m.release("c2", t + 1);
+        assert!(m.close_if_idle());
+        assert_eq!(m.reserve("c3"), Err(Busy));
+        m.reopen();
+        assert!(m.reserve("c3").is_ok());
     }
 
     #[tokio::test]

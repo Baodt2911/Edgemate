@@ -75,6 +75,15 @@ describe("UpdateBar", () => {
     expect(bar()).not.toBeNull();
   });
 
+  it("a_failed_install_says_so_and_offers_the_release_page", () => {
+    render({ state: "install_failed", version: "0.2.0" });
+    expect(bar()!.textContent).toContain("The update could not be installed");
+    expect(bar()!.textContent).toContain("0.2.0");
+    expect(btn()!.textContent).toBe("Download");
+    btn()!.click();
+    expect(api.installUpdate).toHaveBeenCalledTimes(1);
+  });
+
   it("nothing_shows_for_idle_up_to_date_or_a_failed_check", () => {
     for (const s of [{ state: "idle" }, { state: "up_to_date" }, { state: "checking" }, { state: "failed", reason: "check_failed" }] as UpdateState[]) {
       render(s);

@@ -1517,9 +1517,9 @@
   {#if quitBlocked !== null}
     <div class="toast persist quitask" role="alertdialog">
       <span>{t("quit_blocked", lang, { n: String(quitBlocked) })}</span>
-      <button type="button" class="qa" aria-label={t("quit_retry", lang)} onclick={() => { quitBlocked = null; api.quitApp(false); }}>{t("quit_retry", lang)}</button>
+      <button type="button" class="qa" aria-label={t("quit_retry", lang)} onclick={() => { quitBlocked = null; api.quitApp(false, true); }}>{t("quit_retry", lang)}</button>
       <button type="button" class="qa" aria-label={t("quit_stay", lang)} onclick={() => (quitBlocked = null)}>{t("quit_stay", lang)}</button>
-      <button type="button" class="qa" aria-label={t("quit_anyway", lang)} onclick={() => { quitBlocked = null; api.quitApp(true); }}>{t("quit_anyway", lang)}</button>
+      <button type="button" class="qa" aria-label={t("quit_anyway", lang)} onclick={() => { quitBlocked = null; api.quitApp(true, true); }}>{t("quit_anyway", lang)}</button>
     </div>
   {/if}
   </div>

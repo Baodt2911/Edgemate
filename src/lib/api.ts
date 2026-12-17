@@ -94,7 +94,8 @@ export const cancelPrompt = (convId: string, turnId: number | null, req: number 
 export const dockVisible = () => invoke<boolean>("dock_visible");
 export const pickFolder = () => invoke<string | null>("pick_folder");
 /** Quit; `force`: also when some history writes could not be saved (the user chose to). */
-export const quitApp = (force = false) => invoke<void>("quit_app", { force });
+/** `again`: an answer (Retry, Quit anyway) of the unsaved-answers question. */
+export const quitApp = (force = false, again = false) => invoke<void>("quit_app", { force, again });
 /** Quit was put off: this many history writes could not be saved (the dock asks the user). */
 export const onQuitBlocked = (f: (n: number) => void): Promise<UnlistenFn> => listen<number>("quit-blocked", (e) => f(e.payload));
 export const onAgentEvent = (f: (ev: import("./chatStore").AgentEvent) => void): Promise<UnlistenFn> =>
@@ -231,7 +232,9 @@ export type UpdateState =
   | { state: "available"; version: string; kind: "in_app" | "manual" }
   | { state: "downloading"; version: string; percent: number | null }
   | { state: "ready"; version: string }
-  | { state: "failed"; reason: string };
+  | { state: "failed"; reason: string }
+  /** Installing it failed on the last quit; the old version runs again. */
+  | { state: "install_failed"; version: string };
 export const updateState = () => invoke<UpdateState>("update_state");
 /** "Check now": also with the automatic check off; resolves with this check's own result. */
 export const checkUpdate = () => invoke<UpdateState>("check_update");

@@ -18,6 +18,12 @@ pub const DEB_IN_APP: bool = true;
 pub const RELEASES_PAGE: &str = "https://github.com/Baodt2911/Edgemate/releases/latest";
 const FIRST_CHECK: Duration = Duration::from_secs(15);
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// A check that gets no answer in this time failed (a server that accepts and hangs).
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// A download that receives nothing for this long is given up.
+const DOWNLOAD_STALL: Duration = Duration::from_secs(60);
+/// Left in the data folder when installing failed on the way out; read once at the next start.
+const FAILURE_NOTE: &str = "update-failed";
 
 /// Whether this copy can install an update itself or only point to the release page.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +54,8 @@ pub enum UpdateState {
     Downloading { version: String, percent: Option<u8> },
     Ready { version: String },
     Failed { reason: String },
+    /// Installing this version failed on the last quit (the old version was started again).
+    InstallFailed { version: String },
 }
 
 /// A newer release the source found.
@@ -61,15 +69,33 @@ pub(crate) trait Source: Send + Sync {
     async fn latest(&self) -> Result<Option<Offer>, String>;
 }
 
-#[derive(Default)]
 pub struct Updates {
     state: Mutex<UpdateState>,
     /// A check or a download is running.
     busy: AtomicBool,
     pending: Mutex<Option<tauri_plugin_updater::Update>>,
     bytes: Mutex<Option<Vec<u8>>>,
-    /// The user clicked Update: the next quit installs the downloaded package and restarts.
+    /// The user clicked Update: this quit installs the downloaded package and restarts.
     install_on_quit: AtomicBool,
+    /// That quit was held by the unsaved-answers question: only its Retry / Quit anyway arm it again.
+    interrupted: AtomicBool,
+    pub(crate) check_timeout: Duration,
+    pub(crate) stall: Duration,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            busy: AtomicBool::new(false),
+            pending: Mutex::new(None),
+            bytes: Mutex::new(None),
+            install_on_quit: AtomicBool::new(false),
+            interrupted: AtomicBool::new(false),
+            check_timeout: CHECK_TIMEOUT,
+            stall: DOWNLOAD_STALL,
+        }
+    }
 }
 
 impl Updates {
@@ -79,6 +105,53 @@ impl Updates {
     pub(crate) fn set(&self, s: UpdateState) {
         *self.state.lock().unwrap() = s;
     }
+    pub(crate) fn arm(&self) {
+        self.install_on_quit.store(true, Ordering::SeqCst);
+    }
+    pub(crate) fn armed(&self) -> bool {
+        self.install_on_quit.load(Ordering::SeqCst)
+    }
+    /// The quit waits for the unsaved-answers question: nothing installs unless its Retry or
+    /// Quit anyway asks again (Stay, Esc or the dialog going away leave it off).
+    pub(crate) fn on_quit_blocked(&self) {
+        let was = self.install_on_quit.swap(false, Ordering::SeqCst);
+        self.interrupted.store(was, Ordering::SeqCst);
+    }
+    /// A quit asked from the page: `again` = an answer of the unsaved-answers question.
+    pub(crate) fn on_quit_request(&self, again: bool) {
+        if self.interrupted.swap(false, Ordering::SeqCst) && again {
+            self.arm();
+        }
+    }
+}
+
+/// `fut`, or `None` once `last` (the time of the last progress) is older than `stall`.
+pub(crate) async fn stall_guarded<F: std::future::Future>(fut: F, last: &Mutex<std::time::Instant>, stall: Duration) -> Option<F::Output> {
+    let watch = async {
+        loop {
+            tokio::time::sleep(stall / 4).await;
+            if last.lock().unwrap().elapsed() > stall {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        out = fut => Some(out),
+        _ = watch => None,
+    }
+}
+
+pub(crate) fn write_failure_note(dir: &std::path::Path, version: &str) {
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(dir.join(FAILURE_NOTE), version);
+}
+
+pub(crate) fn take_failure_note(dir: &std::path::Path) -> Option<String> {
+    let path = dir.join(FAILURE_NOTE);
+    let v = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let v = v.trim().to_string();
+    (!v.is_empty() && v.len() < 64).then_some(v)
 }
 
 /// Whole percent of a download, `None` when the size is unknown.
@@ -99,7 +172,11 @@ pub(crate) async fn check_with(u: &Updates, src: &dyn Source, current: &semver::
         return before;
     }
     let failed = UpdateState::Failed { reason: "check_failed".into() };
-    let next = match src.latest().await {
+    let answer = match tokio::time::timeout(u.check_timeout, src.latest()).await {
+        Ok(a) => a,
+        Err(_) => Err("timed out".into()),
+    };
+    let next = match answer {
         Ok(Some(o)) => match semver::Version::parse(o.version.trim_start_matches('v')) {
             Ok(v) if v > *current => UpdateState::Available { version: v.to_string(), kind },
             Ok(_) => UpdateState::UpToDate,
@@ -145,6 +222,9 @@ async fn run_check(app: &AppHandle) -> UpdateState {
 
 /// The automatic check: once shortly after start, then once a day, while the setting is on.
 pub fn start(app: AppHandle) {
+    if let Some(version) = app.path().app_data_dir().ok().and_then(|d| take_failure_note(&d)) {
+        app.state::<Updates>().set(UpdateState::InstallFailed { version });
+    }
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(FIRST_CHECK).await;
         loop {
@@ -176,7 +256,7 @@ pub async fn check_update(app: AppHandle) -> UpdateState {
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
     let u = app.state::<Updates>();
     let version = match u.state() {
-        UpdateState::Available { kind: InstallKind::Manual, .. } => {
+        UpdateState::Available { kind: InstallKind::Manual, .. } | UpdateState::InstallFailed { .. } => {
             use tauri_plugin_opener::OpenerExt;
             return app.opener().open_url(RELEASES_PAGE, None::<&str>).map_err(|_| "open_failed".into());
         }
@@ -193,7 +273,12 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     let got = download(&app, &u, &version).await;
     u.busy.store(false, Ordering::SeqCst);
     got?;
-    u.install_on_quit.store(true, Ordering::SeqCst);
+    // A turn may have started during the download: close admission only if none runs, under
+    // the manager's lock, so none can start between this check and the shutdown.
+    if !app.state::<crate::commands::Agents>().0.close_if_idle() {
+        return Err("busy".into());
+    }
+    u.arm();
     crate::commands::quit(&app, false);
     Ok(())
 }
@@ -210,9 +295,11 @@ async fn download(app: &AppHandle, u: &Updates, version: &str) -> Result<(), Str
     emit(app);
     let mut done = 0u64;
     let mut shown = Some(0u8);
-    let got = update
+    let last = Mutex::new(std::time::Instant::now());
+    let fetch = update
         .download(
             |chunk, total| {
+                *last.lock().unwrap() = std::time::Instant::now();
                 done += chunk as u64;
                 let p = percent(done, total);
                 if p != shown {
@@ -222,8 +309,11 @@ async fn download(app: &AppHandle, u: &Updates, version: &str) -> Result<(), Str
                 }
             },
             || {},
-        )
-        .await;
+        );
+    let got = match stall_guarded(fetch, &last, u.stall).await {
+        Some(r) => r.map_err(|e| e.to_string()),
+        None => Err("no data for a minute".into()),
+    };
     match got {
         Ok(bytes) => {
             *u.bytes.lock().unwrap() = Some(bytes);
@@ -240,12 +330,22 @@ async fn download(app: &AppHandle, u: &Updates, version: &str) -> Result<(), Str
     }
 }
 
+/// Quit is waiting for the unsaved-answers question (see `Updates::on_quit_blocked`).
+pub fn quit_blocked(app: &AppHandle) {
+    app.state::<Updates>().on_quit_blocked();
+}
+
+/// A quit asked from the page (see `Updates::on_quit_request`).
+pub fn quit_requested(app: &AppHandle, again: bool) {
+    app.state::<Updates>().on_quit_request(again);
+}
+
 /// Called by Quit after everything is shut down: install the downloaded update if the user asked
 /// for it. Returns whether the app should restart instead of exiting (also when installing
 /// failed, so the user is not left without Edgemate; the offer comes back on the next check).
 pub fn install_on_quit(app: &AppHandle) -> bool {
     let u = app.state::<Updates>();
-    if !u.install_on_quit.load(Ordering::SeqCst) {
+    if !u.armed() {
         return false;
     }
     let update = u.pending.lock().unwrap().clone();
@@ -254,6 +354,10 @@ pub fn install_on_quit(app: &AppHandle) -> bool {
         && let Err(e) = update.install(bytes)
     {
         eprintln!("edgemate: update install failed: {e}");
+        // The old version starts again; it says so once, with the release page to fall back on.
+        if let Ok(dir) = app.path().app_data_dir() {
+            write_failure_note(&dir, &update.version);
+        }
     }
     true
 }
@@ -266,18 +370,22 @@ mod tests {
     struct Fake {
         answer: Result<Option<&'static str>, &'static str>,
         calls: AtomicUsize,
+        hang: bool,
     }
 
     #[async_trait::async_trait]
     impl Source for Fake {
         async fn latest(&self) -> Result<Option<Offer>, String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.hang {
+                std::future::pending::<()>().await;
+            }
             self.answer.map(|v| v.map(|v| Offer { version: v.into() })).map_err(String::from)
         }
     }
 
     fn fake(answer: Result<Option<&'static str>, &'static str>) -> Fake {
-        Fake { answer, calls: AtomicUsize::new(0) }
+        Fake { answer, calls: AtomicUsize::new(0), hang: false }
     }
 
     fn v(s: &str) -> semver::Version {
@@ -334,6 +442,73 @@ mod tests {
         let s = UpdateState::Available { version: "0.2.0".into(), kind: InstallKind::InApp };
         assert_eq!(serde_json::to_value(&s).unwrap(), serde_json::json!({"state":"available","version":"0.2.0","kind":"in_app"}));
         assert_eq!(serde_json::to_value(UpdateState::Idle).unwrap(), serde_json::json!({"state":"idle"}));
+    }
+
+    #[tokio::test]
+    async fn a_hanging_check_fails_and_frees_the_next_check() {
+        let mut u = Updates::default();
+        u.check_timeout = std::time::Duration::from_millis(50);
+        let hang = Fake { hang: true, ..fake(Ok(Some("0.2.0"))) };
+        let s = check_with(&u, &hang, &v("0.1.0"), InstallKind::InApp).await;
+        assert_eq!(s, UpdateState::Failed { reason: "check_failed".into() });
+        let s = check_with(&u, &fake(Ok(Some("0.2.0"))), &v("0.1.0"), InstallKind::InApp).await;
+        assert_eq!(s, UpdateState::Available { version: "0.2.0".into(), kind: InstallKind::InApp });
+    }
+
+    #[tokio::test]
+    async fn a_download_with_no_progress_is_given_up() {
+        let last = std::sync::Mutex::new(std::time::Instant::now());
+        let got = stall_guarded(std::future::pending::<u8>(), &last, std::time::Duration::from_millis(60)).await;
+        assert_eq!(got, None);
+    }
+
+    #[tokio::test]
+    async fn a_slow_download_that_keeps_moving_finishes() {
+        let last = std::sync::Mutex::new(std::time::Instant::now());
+        let work = async {
+            for _ in 0..10 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                *last.lock().unwrap() = std::time::Instant::now();
+            }
+            7u8
+        };
+        assert_eq!(stall_guarded(work, &last, std::time::Duration::from_millis(80)).await, Some(7));
+    }
+
+    #[test]
+    fn staying_after_a_blocked_update_quit_disarms_it() {
+        let u = Updates::default();
+        u.arm();
+        u.on_quit_blocked();
+        assert!(!u.armed(), "a blocked quit must not leave the install armed");
+        // "Stay": nothing is called. A later ordinary Quit (menu, tray) does not install.
+        u.on_quit_request(false);
+        assert!(!u.armed());
+        // Even if a later dialog answer comes for some other blocked quit.
+        u.on_quit_request(true);
+        assert!(!u.armed());
+    }
+
+    #[test]
+    fn retry_or_quit_anyway_after_a_blocked_update_quit_installs() {
+        let u = Updates::default();
+        u.arm();
+        u.on_quit_blocked();
+        u.on_quit_request(true);
+        assert!(u.armed());
+    }
+
+    #[test]
+    fn a_failed_install_leaves_a_note_for_the_next_start_once() {
+        let d = tempfile::tempdir().unwrap();
+        write_failure_note(d.path(), "0.2.0");
+        assert_eq!(take_failure_note(d.path()), Some("0.2.0".into()));
+        assert_eq!(take_failure_note(d.path()), None);
+    }
+
+    #[test]
+    fn install_failed_serializes_with_its_version() {
+        assert_eq!(serde_json::to_value(UpdateState::InstallFailed { version: "0.2.0".into() }).unwrap(), serde_json::json!({"state":"install_failed","version":"0.2.0"}));
     }
 
     #[test]

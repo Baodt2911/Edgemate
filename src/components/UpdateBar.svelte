@@ -12,8 +12,9 @@
   /** The error of the last click, for the version it was about. */
   let error = $state<{ version: string; key: "updateBusy" | "updateFailed" } | null>(null);
 
-  const offer = $derived(update.state === "available" || update.state === "ready" || update.state === "downloading" ? update : null);
-  const manual = $derived(update.state === "available" && update.kind === "manual");
+  const offer = $derived(update.state === "available" || update.state === "ready" || update.state === "downloading" || update.state === "install_failed" ? update : null);
+  /** Rust opens the release page instead of installing. */
+  const manual = $derived((update.state === "available" && update.kind === "manual") || update.state === "install_failed");
 
   function go() {
     if (!offer) return;
@@ -30,6 +31,7 @@
         {t("updateDownloading", lang, { pct: offer.percent ?? 0 })}
       {:else}
         {t("updateAvailable", lang, { version: offer.version })}
+        {#if offer.state === "install_failed"}<small class="uerr">{t("updateFailed", lang)}</small>{/if}
         {#if error && error.version === offer.version}<small class="uerr">{t(error.key, lang)}</small>{/if}
       {/if}
     </span>
