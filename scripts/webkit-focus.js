@@ -1,5 +1,5 @@
 // Injected into the same Xvfb view and simulated Tauri session as webkit-smoke.js.
-window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, finishFolder }) => {
+window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, deferReply, finishFolder }) => {
   const target = window.focusCase;
   const withOldChat = target === "switch-chat" || target === "preview";
   if (withOldChat || ["row", "saved", "saved-outside"].includes(target)) {
@@ -163,6 +163,28 @@ window.auditFocus = async ({ q, all, until, click, emit, calls, deferReply, fini
     const shown = new Set(grow.map(f => f.o.toFixed(2)));
     if (shown.size < 4) throw Error("the content did not slide in, it jumped: " + [...shown]);
     if (box.value !== "kept draft") throw Error("draft lost: " + box.value);
+    // A real double-click on the rail's empty space opens it, and so does the agent icon at its foot.
+    await press("collapse for double-click", q(".collapse-toggle"), () => innerWidth === 52 && q(".rail.ready"));
+    await wait(300);
+    const icon = q(".rail .railagent").getBoundingClientRect();
+    document.title = "AUDIT start double-click rail";
+    await wait(220);
+    dblclickAt(26, (q(".rail button:nth-child(3)").getBoundingClientRect().bottom + icon.top) / 2);
+    await until("double-click rail", () => innerWidth === base && !q(".rail") && document.activeElement === box);
+    await press("collapse for icon", q(".collapse-toggle"), () => innerWidth === 52 && q(".rail.ready"));
+    await wait(300);
+    await press("agent icon", q(".rail .railagent"), () => innerWidth === base && !q(".rail") && document.activeElement === box);
+    // A double-click on the icon opens the dock once; its second click presses nothing in the dock.
+    await press("collapse for icon double-click", q(".collapse-toggle"), () => innerWidth === 52 && q(".rail.ready"));
+    await wait(300);
+    const sent = calls("send_prompt");
+    const r = q(".rail .railagent").getBoundingClientRect();
+    dblclickAt(r.x + r.width / 2, r.y + r.height / 2);
+    await until("icon double-click", () => innerWidth === base && !q(".rail") && document.activeElement === box);
+    await wait(400);
+    if (q(".picker, .rpop, .hist, .settings")) throw Error("the second click opened a panel");
+    if (calls("send_prompt") !== sent) throw Error("the second click sent the draft");
+    if (box.value !== "kept draft") throw Error("draft lost after the icon double-click: " + box.value);
     // Shown again (hotkey) while collapsed: Rust gives the window its full width and the page follows.
     await press("collapse for show", q(".collapse-toggle"), () => innerWidth === 52 && q(".rail.ready"));
     emit("dock-hidden");

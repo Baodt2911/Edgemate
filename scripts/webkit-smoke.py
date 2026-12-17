@@ -185,6 +185,14 @@ def main():
             xtest.fake_input(x, X.ButtonPress, 1)
             xtest.fake_input(x, X.ButtonRelease, 1)
             x.sync()
+        if title.startswith("DBLCLICK "):
+            _, px, py, _ = title.split()
+            _, left, top = window.get_window().get_origin()
+            xtest.fake_input(x, X.MotionNotify, x=left + int(px), y=top + int(py))
+            for _ in range(2):
+                xtest.fake_input(x, X.ButtonPress, 1)
+                xtest.fake_input(x, X.ButtonRelease, 1)
+            x.sync()
         if title.startswith("WEBKIT PASS") and os.getenv("EDGE_STRESS"):
             # A renderer that dies right after the last cycle must still fail the run.
             GLib.timeout_add(1500, finish, title)

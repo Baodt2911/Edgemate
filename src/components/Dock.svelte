@@ -1328,6 +1328,12 @@
   /** The window is narrow: the rail may show (it fades in then). */
   let railReady = $state(false);
   let collapsing = false;
+  /** When the rail last opened into the full dock: the second click of a double-click on the rail
+   *  lands on whatever is now under the pointer (the send button sits where the agent icon was). */
+  let expandedAt = -Infinity;
+  function swallowExpandClick(e: MouseEvent) {
+    if (e.detail > 1 && performance.now() - expandedAt < 600) { e.preventDefault(); e.stopPropagation(); }
+  }
   /** Collapsing and expanding work like hide and show: the window changes at once (its own
    *  animation belongs to the window manager, so nothing here moves the content around it), and
    *  what appears afterwards comes in with the same short fade as the dock does when shown. */
@@ -1363,6 +1369,7 @@
       railShown = false;
       railReady = false;
       collapsed = false;
+      expandedAt = performance.now();
       await tick();
       composer?.focus();
       slideIn(); // the same entrance as a shown dock
@@ -1444,12 +1451,13 @@
   });
 </script>
 
-<div class={["dock", dockClass(glassKind), away && "away", settingsOpen && cfg && "in-settings", collapsed && "collapsed"]} bind:this={dockEl} style={(glassKind === "image" && bg ? `background-image:url(${bg});` : "") + `--acc:${meta.accent};--ov:${overlayAlphaFor(glassKind, glassPreview ?? cfg?.glass_opacity ?? 100).toFixed(3)}`}>
+<div class={["dock", dockClass(glassKind), away && "away", settingsOpen && cfg && "in-settings", collapsed && "collapsed"]} bind:this={dockEl} onclickcapture={swallowExpandClick} style={(glassKind === "image" && bg ? `background-image:url(${bg});` : "") + `--acc:${meta.accent};--ov:${overlayAlphaFor(glassKind, glassPreview ?? cfg?.glass_opacity ?? 100).toFixed(3)}`}>
   {#if bounds && !railShown}
     <ResizeHandle {lang} {bounds} {nativeDrag} width={cfg?.dock_width ?? 420} onpreview={(w) => { api.setDockWidth(w, false).catch(() => {}); }} oncommit={(w) => { api.setDockWidth(w, true).catch(() => showToast(t("saveFailed", lang), 3000)); }} />
   {/if}
   {#if railShown}
-    <div class={["rail", railReady && "ready"]} tabindex="-1" role="toolbar" aria-orientation="vertical" aria-label={t("expandDock", lang)}>
+    <!-- A double-click on the rail's empty space expands it too (the buttons keep their own action). -->
+    <div class={["rail", railReady && "ready"]} tabindex="-1" role="toolbar" aria-orientation="vertical" aria-label={t("expandDock", lang)} ondblclick={(e) => { if (!(e.target as Element).closest("button")) void setCollapsed(false); }}>
       <button class="ib" type="button" title={t("expandDock", lang)} aria-label={t("expandDock", lang)} onclick={() => setCollapsed(false)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6l-6 6 6 6M18 6l-6 6 6 6"/></svg>
       </button>
@@ -1459,7 +1467,7 @@
       <button class="ib" type="button" title={t("history", lang)} aria-label={t("history", lang)} onclick={() => expandThen(toggleHistory)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
       </button>
-      <span class="railagent" class:run={chat.running} title={agentName}><img class="agico" class:inv={meta.invert} src={meta.icon} alt="" /></span>
+      <button class="ib railagent" class:run={chat.running} type="button" title={agentName} aria-label={t("expandDock", lang)} onclick={() => setCollapsed(false)}><img class="agico" class:inv={meta.invert} src={meta.icon} alt="" /></button>
     </div>
   {/if}
   <div class="head">

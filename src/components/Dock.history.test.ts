@@ -1279,6 +1279,49 @@ describe("collapsing the dock to a rail", () => {
     expect(document.querySelector(".hist")).not.toBeNull()
     expect(document.activeElement).toBe(document.querySelector(".hist input"))
   })
+  it("double-clicking the rail's empty space expands the dock", async () => {
+    await launch()
+    btn("Collapse dock").click()
+    await settle()
+    document.querySelector(".rail")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }))
+    await settle()
+    expect(fake.collapse).toHaveBeenLastCalledWith(false)
+    expect(document.querySelector(".dock.collapsed")).toBeNull()
+    expect(document.activeElement).toBe(box())
+  })
+  it("a double-click on a rail button does only what the button does", async () => {
+    await launch()
+    btn("Collapse dock").click()
+    await settle()
+    const hist = document.querySelector<HTMLButtonElement>('.rail button[aria-label="Chat history"]')!
+    hist.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }))
+    await settle()
+    expect(fake.collapse).toHaveBeenLastCalledWith(true) // the dblclick alone did not expand
+  })
+  it("the agent icon at the foot of the rail expands the dock", async () => {
+    await launch()
+    btn("Collapse dock").click()
+    await settle()
+    document.querySelector<HTMLButtonElement>(".rail button.railagent")!.click()
+    await settle()
+    expect(fake.collapse).toHaveBeenLastCalledWith(false)
+    expect(document.querySelector(".dock.collapsed")).toBeNull()
+    expect(document.activeElement).toBe(box())
+  })
+  it("the second click of a double-click that opened the dock does not press what is now under it", async () => {
+    await launch()
+    btn("Collapse dock").click()
+    await settle()
+    document.querySelector<HTMLButtonElement>(".rail button.railagent")!.click()
+    await settle()
+    const hist = () => document.querySelector<HTMLButtonElement>('.head button[aria-label="Chat history"]')!
+    hist().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 2 }))
+    await settle()
+    expect(document.querySelector(".hist")).toBeNull()
+    hist().click() // a fresh click still works
+    await settle()
+    expect(document.querySelector(".hist")).not.toBeNull()
+  })
   it("rail new chat expands and starts a fresh chat", async () => {
     await launch()
     await openRow()

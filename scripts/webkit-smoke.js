@@ -171,6 +171,10 @@
     const r = el.getBoundingClientRect();
     document.title = ["CLICK", Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2), ++clickId].join(" ");
   }
+  /** A real double-click (two X button presses in a row) at a point of the page. */
+  function dblclickAt(x, y) {
+    document.title = ["DBLCLICK", Math.round(x), Math.round(y), ++clickId].join(" ");
+  }
 
   async function snapshot(name) {
     await new Promise(resolve => setTimeout(resolve, 350));
@@ -207,7 +211,7 @@
   async function run() {
     await until("dock ready", () => q("textarea") && events["open-settings"] && !q(".dock.away"));
     if (window.auditLong) return window.auditLong({ q, all, until, click, emit });
-    if (window.auditFocus) return window.auditFocus({ q, all, until, click, emit, calls, deferReply, finishFolder: path => finishFolder(path) });
+    if (window.auditFocus) return window.auditFocus({ q, all, until, click, dblclickAt, emit, calls, deferReply, finishFolder: path => finishFolder(path) });
     if (window.auditRecovery) return window.auditRecovery({ q, all, until, click, emit });
     if (window.auditStress) return window.auditStress({ q, all, until, click, emit, calls });
     await settings();
