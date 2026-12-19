@@ -395,8 +395,6 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     assertInstallBoxes(q(".welcome"), [AGY_URL], "agent card");
     await press("picker", q(".chipbtn"), () => q(".picker .pnote .hintcmd code"));
     assertInstallBoxes(q(".picker .pnote"), [AGY_URL], "picker", q(".picker"));
-    await press("claude", all(".picker .ag")[0], () => q(".picker .pnote .signin .hintcmd code"));
-    assertInstallBoxes(q(".picker .pnote"), ["claude auth login"], "sign-in prompt", q(".picker"));
     key("Escape");
     await until("picker closed", () => !q(".picker") && document.activeElement === box);
     emit("open-settings");
@@ -413,6 +411,12 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     emit("agent-event", { conv_id: window.__lastConv, type: "error", code: "not_found", hint: "command -v agy" });
     await until("error box", () => [...all(".err .hintcmd code")].some((c) => c.textContent === AGY_URL));
     assertInstallBoxes(q(".err"), [AGY_URL, "command -v agy"], "error box");
+    // Picking Claude (needs a manual sign-in) switches the chat's agent, so this comes last.
+    await press("picker again", q(".chipbtn"), () => q(".picker .pnote"));
+    await press("claude", all(".picker .ag")[0], () => q(".picker .pnote .signin .hintcmd code"));
+    assertInstallBoxes(q(".picker .pnote"), ["claude auth login"], "sign-in prompt", q(".picker"));
+    key("Escape");
+    await until("picker closed again", () => !q(".picker") && document.activeElement === box);
     document.title = "WEBKIT PASS install";
     return;
   }
