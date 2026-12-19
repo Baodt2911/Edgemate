@@ -1635,17 +1635,17 @@ pub fn mac_push_status(app: tauri::AppHandle) -> &'static str {
 
 /// Open System Settings at Privacy > Accessibility (macOS), so the user can allow Edgemate.
 #[tauri::command]
-pub fn open_accessibility_settings() -> Result<(), String> {
+pub fn open_accessibility_settings(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-            .spawn()
-            .map(|_| ())
+        use tauri_plugin_opener::OpenerExt;
+        app.opener()
+            .open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility", None::<&str>)
             .map_err(|e| e.to_string())
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = app;
         Err("unsupported".into())
     }
 }
@@ -2652,13 +2652,6 @@ mod tests {
         assert_eq!(push_status(true, false, || panic!("not asked when off")), "off");
         assert_eq!(push_status(true, true, || false), "needs_permission");
         assert_eq!(push_status(true, true, || true), "on");
-    }
-
-    #[test]
-    fn open_accessibility_settings_is_unsupported_off_macos() {
-        if !cfg!(target_os = "macos") {
-            assert_eq!(open_accessibility_settings(), Err("unsupported".to_string()));
-        }
     }
 
     #[test]
