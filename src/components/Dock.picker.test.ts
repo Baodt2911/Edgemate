@@ -25,6 +25,12 @@ const fake = {
   snapshot: null as ReturnType<typeof deferred<unknown>> | null,
   holdReads: null as ReturnType<typeof deferred<void>> | null,
   refreshCatalog: vi.fn(),
+  /** When set, the config read waits for the test. */
+  configGate: null as ReturnType<typeof deferred<void>> | null,
+  /** What the recovery lease hands back at start-up. */
+  lease: { epoch: 1, snapshot: null as unknown },
+  /** Saved chats: the list and what each loads. */
+  convs: [] as { id: string; agent: string }[],
 };
 vi.mock("$lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
@@ -32,8 +38,8 @@ vi.mock("$lib/api", async () => {
     recoveryReady: async () => {},
     setDockCollapsed: async () => 52,
     dockCollapsed: () => Promise.resolve(false),
-    beginRecovery: async () => ({epoch:1,snapshot:null}), saveRecovery: async () => true,
-    getConfig: () => Promise.resolve(config),
+    beginRecovery: async () => fake.lease, saveRecovery: async () => true,
+    getConfig: () => (fake.configGate ? fake.configGate.promise.then(() => config) : Promise.resolve(config)),
     defaultHotkeys: () => Promise.resolve({ toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" }),
     installHint: (agent: string) => Promise.resolve(agent === "agy" ? { command: null, url: "https://antigravity.google/product/antigravity-cli" } : { command: `npm install -g ${agent}-cli`, url: null }),
     setConfig: (c: Record<string, unknown>) => { config = { ...config, ...c }; return Promise.resolve(config); },
@@ -94,8 +100,11 @@ vi.mock("$lib/api", async () => {
     onConversationUpdated: listen("updated"),
     renameConversation: () => Promise.resolve(),
     onConversationDeleted: listen("deleted"),
-    listConversations: () => Promise.resolve([]),
-    loadConversation: () => Promise.resolve(null),
+    listConversations: () => Promise.resolve(fake.convs.map((c) => ({ id: c.id, title: "old " + c.agent, updated_at: 1, agent: c.agent, running: false, unread: false }))),
+    loadConversation: (id: string) => {
+      const c = fake.convs.find((x) => x.id === id);
+      return Promise.resolve(c ? { id, title: "old " + c.agent, folder: "/w", running: false, choice: { agent: c.agent, model: null, effort: null }, messages: [{ seq: 1, role: "user", text: "old question", agent: null, model: null, status: "done", images: [], tools: [] }] } : null);
+    },
     openConversation: () => Promise.resolve(),
     switchAgent: () => Promise.resolve(),
     setChoice: () => Promise.resolve(),
@@ -144,11 +153,14 @@ beforeEach(() => {
   fake.importDrop.mockClear();
   fake.sendPrompt.mockClear();
   fake.closeConversation.mockClear();
-  fake.providers = [];
+  fake.providers = ["agy", "codex", "claude"].map((agent) => ({ agent, auth_status: "signed_in" }));
   fake.reread = {};
   fake.snapshot = null;
   fake.holdReads = null;
   fake.refreshCatalog.mockClear();
+  fake.configGate = null;
+  fake.lease = { epoch: 1, snapshot: null };
+  fake.convs = [];
 });
 
 async function firstLaunch(agent: string) {
@@ -384,8 +396,8 @@ describe("first launch without any agent CLI", () => {
   it("a read in progress keeps the welcome (no blink); until every agent was read only the chosen agent's own card can show", async () => {
     fake.providers = [{ agent: "claude", auth_status: "not_found" }, { agent: "codex", auth_status: "loading" }, { agent: "agy", auth_status: "not_found" }];
     await firstLaunch("claude");
-    // Codex not read yet: Claude alone is missing, so only its card.
-    expect(document.querySelector(".welcome h2")!.textContent).toBe("Claude was not found on this computer");
+    // Codex not read yet: the start choice is still open, so no card shows (it would flash and go).
+    expect(document.querySelector(".welcome")).toBeNull();
     handlers.provider({ agent: "codex", auth_status: "not_found", version: null, plan: null, login: "idle" });
     await settle();
     expect(document.querySelector(".welcome h2")!.textContent).toBe("Welcome to Edgemate");
@@ -478,80 +490,199 @@ describe("first launch without any agent CLI", () => {
 describe("start agent", () => {
   const prov = (agent: string, auth_status: string) => ({ agent, auth_status, version: null, plan: null, login: "idle" });
   const loading = () => ["agy", "codex", "claude"].map((agent) => ({ agent, auth_status: "loading" }));
+  const allIn = () => ["agy", "codex", "claude"].map((agent) => ({ agent, auth_status: "signed_in" }));
   const emptyText = () => document.querySelector(".empty")!.textContent!;
+  /** One event per render, as the app delivers them: the screen is read between them. */
+  async function deliver(...list: [string, string][]) {
+    for (const [a, st] of list) { handlers.provider(prov(a, st)); await settle(); }
+  }
+  const sentAgent = () => (fake.sendPrompt.mock.calls.at(-1) as unknown[])[1];
+  const picker = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button.ag")].find((b) => b.textContent!.includes(name))!;
 
-  it("starts on the installed agent once the start-up reads say the default is missing", async () => {
+  it("starts on the installed agent once the start-up reads say the default is missing, with no card in between", async () => {
     fake.providers = loading();
     await firstLaunch("agy");
     expect(chip()).toContain("Gemini");
-    handlers.provider(prov("agy", "not_found"));
-    handlers.provider(prov("codex", "not_found"));
-    handlers.provider(prov("claude", "signed_in"));
-    await settle();
+    expect(document.querySelector(".welcome")).toBeNull();
+    for (const step of [["agy", "not_found"], ["codex", "not_found"]] as [string, string][]) {
+      await deliver(step);
+      expect(document.querySelector(".welcome")).toBeNull(); // no "Antigravity was not found" flash
+      expect(chip()).toContain("Gemini");
+    }
+    await deliver(["claude", "signed_in"]);
     expect(document.querySelector(".welcome")).toBeNull();
     expect(emptyText()).toContain("Claude");
     expect(config.default_agent).toBe("agy");
     expect(config.last_agent).toBe("agy");
   });
+  it("prefers a signed-in agent to a signed-out one", async () => {
+    fake.providers = loading();
+    await firstLaunch("agy");
+    await deliver(["agy", "not_found"], ["claude", "signed_out"], ["codex", "signed_in"]);
+    expect(emptyText()).toContain("Codex");
+  });
   it("a missing agent the user picked stays picked", async () => {
     fake.providers = loading();
     await firstLaunch("claude");
     openPicker();
-    [...document.querySelectorAll<HTMLButtonElement>("button.ag")].find((b) => b.textContent!.includes("Antigravity"))!.click();
+    picker("Antigravity").click();
     await settle();
     expect(chip()).toContain("Gemini");
-    handlers.provider(prov("agy", "not_found"));
-    handlers.provider(prov("codex", "not_found"));
-    handlers.provider(prov("claude", "signed_in"));
-    await settle();
+    await deliver(["agy", "not_found"], ["codex", "not_found"], ["claude", "signed_in"]);
     expect(chip()).toContain("Gemini");
     expect(document.querySelector(".welcome h2")!.textContent).toBe("Antigravity was not found on this computer");
   });
-  it("never changes the agent of a typed draft", async () => {
+  it("a typed draft is never moved to another agent, and its first send waits for the user to pick", async () => {
     fake.providers = loading();
     await firstLaunch("agy");
     type("half a thought");
-    handlers.provider(prov("agy", "not_found"));
-    handlers.provider(prov("codex", "not_found"));
-    handlers.provider(prov("claude", "signed_in"));
-    await settle();
+    await deliver(["agy", "not_found"], ["codex", "not_found"], ["claude", "signed_in"]);
     expect(chip()).toContain("Gemini");
+    enter();
+    await settle();
+    expect(fake.sendPrompt).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("is not ready here");
+    openPicker();
+    picker("Claude").click();
+    await settle();
+    enter();
+    await settle();
+    expect(sentAgent()).toBe("claude");
   });
-  it("never changes the agent of a chat with messages", async () => {
+  it("the first send waits while the start-up reads are pending, then goes to the agent the rule picked", async () => {
     fake.providers = loading();
     await firstLaunch("agy");
     type("hello");
     enter();
     await settle();
-    expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
-    handlers.provider(prov("agy", "not_found"));
-    handlers.provider(prov("codex", "not_found"));
-    handlers.provider(prov("claude", "signed_in"));
+    expect(fake.sendPrompt).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Checking which agents are installed");
+    await deliver(["agy", "not_found"], ["codex", "not_found"], ["claude", "signed_in"]);
+    // The draft was typed under agy: the destination is not changed silently, so a send is refused once more.
+    enter();
     await settle();
+    expect(fake.sendPrompt).not.toHaveBeenCalled();
+  });
+  it("an empty composer sends to the installed agent, never to the missing default", async () => {
+    fake.providers = loading();
+    await firstLaunch("agy");
+    await deliver(["agy", "not_found"], ["codex", "not_found"], ["claude", "signed_in"]);
+    type("hello");
+    enter();
+    await settle();
+    expect(sentAgent()).toBe("claude");
+  });
+  it("never changes the agent of a chat with messages", async () => {
+    fake.providers = allIn();
+    await firstLaunch("agy");
+    type("hello");
+    enter();
+    await settle();
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+    await deliver(["agy", "not_found"], ["codex", "not_found"], ["claude", "signed_in"]);
     expect(chip()).toContain("Gemini");
+  });
+  it("once settled the choice is frozen: a CLI that appears later does not move the chat", async () => {
+    fake.providers = loading();
+    await firstLaunch("agy");
+    await deliver(["agy", "not_found"], ["codex", "not_found"], ["claude", "signed_in"]);
+    expect(emptyText()).toContain("Claude");
+    await deliver(["agy", "signed_in"]);
+    expect(emptyText()).toContain("Claude");
   });
   it("no CLI installed: stays on the default with the three-agent welcome", async () => {
     fake.providers = loading();
     await firstLaunch("agy");
-    for (const a of ["agy", "codex", "claude"]) handlers.provider(prov(a, "not_found"));
-    await settle();
+    await deliver(["agy", "not_found"], ["codex", "not_found"], ["claude", "not_found"]);
     expect(document.querySelector(".welcome h2")!.textContent).toBe("Welcome to Edgemate");
     expect(chip()).toContain("Gemini");
   });
-  it("a missing default gives way to the last agent when it is installed", async () => {
+  it("a missing default gives way to the last agent when it is signed in", async () => {
     fake.providers = loading();
-    await firstLaunch("agy");
-    // last_agent differs from the default (read at mount)
-    unmount(dock!); dock = null; document.body.innerHTML = "";
-    for (const k of Object.keys(handlers)) delete handlers[k];
-    config = { ...config, last_agent: "codex" };
+    config = { hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "en", default_agent: "agy", default_cwd: "/w", last_agent: "codex", choices: {}, hotkey_new_chat: "Ctrl+N", hotkey_model: "Ctrl+Shift+M", glass_opacity: 100, show_quota: true, autostart: false };
     dock = mount(Dock, { target: document.body });
     await settle();
     for (const c of catalogs) handlers.catalog(c);
-    handlers.provider(prov("agy", "not_found"));
-    handlers.provider(prov("claude", "signed_in"));
-    handlers.provider(prov("codex", "signed_in"));
-    await settle();
+    await deliver(["agy", "not_found"], ["claude", "signed_in"], ["codex", "signed_in"]);
     expect(chip()).toContain("GPT");
+  });
+  it("a late config read does not override a pick or a draft", async () => {
+    for (const how of ["pick", "draft"]) {
+      fake.providers = allIn();
+      fake.configGate = deferred<void>();
+      config = { hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "en", default_agent: "claude", default_cwd: "/w", last_agent: "claude", choices: {}, hotkey_new_chat: "Ctrl+N", hotkey_model: "Ctrl+Shift+M", glass_opacity: 100, show_quota: true, autostart: false };
+      dock = mount(Dock, { target: document.body });
+      await settle();
+      for (const c of catalogs) handlers.catalog(c);
+      if (how === "draft") type("typing");
+      else { openPicker(); picker("Codex")?.click(); }
+      await settle();
+      fake.configGate.resolve();
+      await settle();
+      if (!document.querySelector(".picker")) openPicker();
+      expect(document.querySelector(".picker .ag.on")!.textContent).toContain(how === "draft" ? "Antigravity" : "Codex");
+      unmount(dock!); dock = null; document.body.innerHTML = "";
+      for (const k of Object.keys(handlers)) delete handlers[k];
+    }
+  });
+  it("New chat after a saved chat on a missing agent starts on an installed one", async () => {
+    fake.providers = allIn();
+    fake.convs = [{ id: "c-old", agent: "agy" }];
+    await firstLaunch("claude");
+    await deliver(["agy", "not_found"], ["codex", "not_found"], ["claude", "signed_in"]);
+    type("first");
+    enter(); // the unsent slot is used up: New chat will need a fresh id
+    await settle();
+    expect(sentAgent()).toBe("claude");
+    document.querySelector<HTMLButtonElement>('button[aria-label="Chat history"]')!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>(".hist .row .open")!.click();
+    await settle();
+    expect(chip()).toContain("Gemini"); // the saved chat keeps its agent
+    document.querySelector<HTMLButtonElement>('button[aria-label="New chat"]')!.click();
+    await settle();
+    expect(chip()).not.toContain("Gemini");
+    expect(emptyText()).toContain("Claude");
+    type("hi");
+    enter();
+    await settle();
+    expect(sentAgent()).toBe("claude");
+  });
+  it("a recovered empty chat keeps the agent that was picked, and one that was automatic may still change", async () => {
+    for (const auto of [false, true]) {
+      fake.providers = loading();
+      fake.lease = { epoch: 1, snapshot: { active: "u1", saved: false, pending: false, drafts: [["u1", { text: "", atts: [], incomplete: false, ctx: { agent: "codex", folder: null, choice: null, ...(auto ? { auto: true } : {}) } }]], unsent: [], selection: [0, 0] } };
+      config = { hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "en", default_agent: "claude", default_cwd: "/w", last_agent: "claude", choices: {}, hotkey_new_chat: "Ctrl+N", hotkey_model: "Ctrl+Shift+M", glass_opacity: 100, show_quota: true, autostart: false };
+      dock = mount(Dock, { target: document.body });
+      await settle();
+      for (const c of catalogs) handlers.catalog(c);
+      await settle();
+      if (!auto) expect(chip()).toContain("GPT");
+      await deliver(["claude", "signed_in"], ["codex", "not_found"], ["agy", "not_found"]);
+      if (auto) expect(chip()).not.toContain("GPT");
+      else expect(chip()).toContain("GPT");
+      unmount(dock!); dock = null; document.body.innerHTML = "";
+      for (const k of Object.keys(handlers)) delete handlers[k];
+    }
+  });
+  it("the picker open defers the automatic change; choosing a model there ends it", async () => {
+    fake.providers = loading();
+    await firstLaunch("agy");
+    openPicker();
+    await deliver(["agy", "not_found"], ["codex", "not_found"], ["claude", "signed_in"]);
+    expect(document.querySelector(".picker .ag.on")!.textContent).toContain("Antigravity"); // not replaced under the user
+    openPicker(); // closes it
+    await settle();
+    expect(emptyText()).toContain("Claude");
+  });
+  it("a model chosen while the start is pending binds the agent", async () => {
+    fake.providers = loading();
+    await firstLaunch("agy");
+    openPicker();
+    const mo = document.querySelector<HTMLElement>(".mo")!;
+    mo.click();
+    await settle();
+    await deliver(["agy", "not_found"], ["codex", "not_found"], ["claude", "signed_in"]);
+    expect(chip()).toContain("Gemini");
   });
 });

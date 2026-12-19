@@ -20,6 +20,9 @@ struct Context {
     agent: AgentKind,
     folder: Option<String>,
     choice: Option<Choice>,
+    /// The agent came from the start rule, not from the user (it may still change).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    auto: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -139,6 +142,17 @@ pub fn save_recovery(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_draft_context_remembers_whether_its_agent_was_automatic() {
+        let auto: StoredDraft = serde_json::from_str(r#"{"text":"","atts":[],"incomplete":false,"ctx":{"agent":"codex","folder":null,"choice":null,"auto":true}}"#).unwrap();
+        assert!(auto.ctx.as_ref().unwrap().auto);
+        assert!(serde_json::to_string(&auto).unwrap().contains(r#""auto":true"#));
+        // An older snapshot has no flag: the agent counts as chosen, and a chosen one writes none.
+        let old: StoredDraft = serde_json::from_str(r#"{"text":"","atts":[],"incomplete":false,"ctx":{"agent":"codex","folder":null,"choice":null}}"#).unwrap();
+        assert!(!old.ctx.as_ref().unwrap().auto);
+        assert!(!serde_json::to_string(&old).unwrap().contains("auto"));
+    }
+
     #[test]
     fn rejects_stale_writers_and_deleted_chats() {
         let mut state = Recovery::default();

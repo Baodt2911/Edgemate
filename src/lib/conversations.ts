@@ -32,7 +32,7 @@ export interface Draft {
   text: string;
   atts: Att[];
   /** An unsent new chat keeps its agent, folder and model with its draft. */
-  ctx?: { agent: AgentKind; folder: string | null; choice: { model: string; effort: string | null } | null };
+  ctx?: { agent: AgentKind; folder: string | null; choice: { model: string; effort: string | null } | null; /** The agent was picked by the start rule, not by the user: it may still change. */ auto?: boolean };
   /** Images still being read into this draft: place id -> images it may take. */
   held?: [number, number][];
 }

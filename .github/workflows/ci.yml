@@ -96,3 +96,7 @@ jobs:
       - name: WebKitGTK first-launch welcome focus (Linux, simulated IPC)
         if: matrix.os == 'ubuntu-22.04'
         run: EDGE_CASE=welcome npm run test:focus
+
+      - name: WebKitGTK late start-agent fallback with the picker open (Linux, simulated IPC)
+        if: matrix.os == 'ubuntu-22.04'
+        run: EDGE_CASE=startfallback npm run test:focus

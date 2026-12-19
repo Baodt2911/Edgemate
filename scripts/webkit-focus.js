@@ -375,6 +375,36 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     document.title = "WEBKIT PASS welcome";
     return;
   }
+  if (target === "startfallback") {
+    // The default agent (Codex) turns out missing and Claude is installed, but the reads arrive late.
+    // With the picker open on a model, the automatic switch must wait: the focused control stays,
+    // no install card flashes, and closing the picker moves the chat to Claude.
+    await wait(300);
+    if (q(".welcome")) throw Error("the welcome showed before the CLIs were read");
+    click(q(".chipbtn"));
+    await until("picker", () => q(".picker .mo"));
+    const model = q(".picker .mo");
+    model.focus();
+    if (document.activeElement !== model) throw Error("the model option did not take the focus");
+    emit("provider-updated", { agent: "codex", auth_status: "not_found", version: null, plan: null, login: "idle" });
+    await wait(150);
+    if (q(".welcome")) throw Error("an install card flashed while the start choice was open");
+    emit("provider-updated", { agent: "agy", auth_status: "not_found", version: null, plan: null, login: "idle" });
+    emit("provider-updated", { agent: "claude", auth_status: "signed_in", version: "2.1", plan: null, login: "idle" });
+    await wait(400);
+    if (!q(".picker .ag.on")?.textContent.includes("Codex")) throw Error("the agent changed under the open picker");
+    if (!model.isConnected || document.activeElement !== model) throw Error("the focused model option was replaced by the late fallback");
+    if (q(".welcome")) throw Error("an install card showed under the open picker");
+    click(q(".pickback"));
+    await until("picker closed", () => !q(".picker"));
+    await until("moved to Claude", () => q(".empty")?.textContent.includes("Claude"));
+    if (q(".welcome")) throw Error("an install card showed after the switch");
+    if (!document.activeElement || !document.activeElement.isConnected) throw Error("the focus was lost with the switch");
+    const anchor = getSelection().anchorNode;
+    if (anchor && !anchor.isConnected) throw Error("a caret was left in a removed node");
+    document.title = "WEBKIT PASS startfallback";
+    return;
+  }
   if (target === "update") {
     // A newer release: a bar above the editor; the download hides its buttons and closing it
     // removes it, and in both cases the focus goes back to the editor with no caret left behind.

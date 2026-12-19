@@ -21,6 +21,8 @@ const MESSAGES = {
   err_crashed: { vi: "Agent dừng đột ngột. Gửi lại để khởi động agent mới.", en: "The agent stopped unexpectedly. Send again to start a new one." },
   err_request_failed: { vi: "Agent báo lỗi khi xử lý yêu cầu.", en: "The agent reported an error for this request." },
   err_quota_exceeded: { vi: "Tài khoản đã hết quota của khung giới hạn hiện tại.", en: "The account has used up the current quota window." },
+  startChecking: { vi: "Đang kiểm tra agent nào đã cài. Gửi lại sau giây lát.", en: "Checking which agents are installed. Send again in a moment." },
+  startElsewhere: { vi: "{agent} chưa sẵn sàng. Chọn {other} (hoặc agent khác) trong bộ chọn rồi gửi.", en: "{agent} is not ready here. Pick {other} (or another agent) in the picker, then send." },
   err_busy: { vi: "Hội thoại này đang có một lượt trả lời.", en: "This chat already has a reply in progress." },
   newChatBlocked: { vi: "Hãy dừng lượt đang chạy trước khi mở hội thoại mới.", en: "Stop the running reply before starting a new chat." },
   dismiss: { vi: "Đóng", en: "Dismiss" },
