@@ -59,10 +59,10 @@ describe("local file links", () => {
   it("rendering a link opens nothing; pressing Open file asks Rust with the chat's folder", async () => {
     vi.mocked(openLocalFile).mockClear();
     vi.mocked(openLocalFile).mockResolvedValue(undefined);
-    render({ role: "assistant", text: link, folder: "C:\\Work" });
+    render({ role: "assistant", text: link, folder: "C:\\Work", convId: "chat-1" });
     expect(openLocalFile).not.toHaveBeenCalled();
     document.querySelector<HTMLButtonElement>(".fopen")!.click();
-    expect(openLocalFile).toHaveBeenCalledWith("C:\\Work", "C:\\Work\\report.html");
+    expect(openLocalFile).toHaveBeenCalledWith("chat-1", "C:\\Work\\report.html");
   });
   it("a refusal is shown under the link and Copy path is still there", async () => {
     vi.mocked(openLocalFile).mockRejectedValue("outside_folder");
@@ -77,5 +77,26 @@ describe("local file links", () => {
     render({ role: "assistant", text: link });
     document.querySelector<HTMLButtonElement>(".fcopy")!.click();
     await vi.waitFor(() => expect(write).toHaveBeenCalledWith("C:\\Work\\report.html"));
+  });
+  it("a double click opens once", async () => {
+    vi.mocked(openLocalFile).mockClear();
+    vi.mocked(openLocalFile).mockResolvedValue(undefined);
+    render({ role: "assistant", text: link, convId: "chat-1" });
+    const b = document.querySelector<HTMLButtonElement>(".fopen")!;
+    b.click();
+    b.click();
+    b.click();
+    await Promise.resolve();
+    expect(openLocalFile).toHaveBeenCalledTimes(1);
+  });
+  it("a held Enter (repeating keydown) is cancelled", () => {
+    render({ role: "assistant", text: link, convId: "chat-1" });
+    const b = document.querySelector<HTMLButtonElement>(".fopen")!;
+    const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    b.dispatchEvent(held);
+    expect(held.defaultPrevented).toBe(true);
+    const first = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    b.dispatchEvent(first);
+    expect(first.defaultPrevented).toBe(false);
   });
 });

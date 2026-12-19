@@ -1656,12 +1656,18 @@ pub fn open_accessibility_settings(app: tauri::AppHandle) -> Result<(), String> 
 }
 
 /// Open a file an answer's link names, with the system handler (never in the dock webview).
-/// Only an existing file of an approved type inside the chat's working folder; a refusal is a
-/// code the page shows (`outside_folder`, `not_found`, `unsupported_type`, `invalid_path`).
+/// The page names only the chat: its folder comes from Rust's own state, never from the page.
+/// Only an existing file of an approved type inside that folder; a refusal is a code the page
+/// shows (`unknown_chat`, `outside_folder`, `not_found`, `unsupported_type`, `invalid_path`).
 #[tauri::command]
-pub async fn open_local_file(app: AppHandle, cwd: String, path: String) -> Result<(), String> {
-    let root = allowed_dir(&app, Some(&cwd));
-    let real = tauri::async_runtime::spawn_blocking(move || crate::local_file::resolve(&root, &path)).await.map_err(|_| "open_failed".to_string())??;
+pub async fn open_local_file(app: AppHandle, conv: String, path: String) -> Result<(), String> {
+    let h = app.state::<Hist>().history.clone();
+    let real = tauri::async_runtime::spawn_blocking(move || {
+        let root = crate::local_file::chat_folder(&h, &conv)?;
+        crate::local_file::resolve_for_open(&root, &path)
+    })
+    .await
+    .map_err(|_| "open_failed".to_string())??;
     use tauri_plugin_opener::OpenerExt;
     app.opener().open_path(crate::local_file::for_shell(&real), None::<&str>).map_err(|_| "open_failed".to_string())
 }

@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { parseLocalFileLink } from "./localFile";
+import { parseLocalFileLink, visiblePath } from "./localFile";
 
 marked.setOptions({ gfm: true, breaks: true });
 
@@ -56,11 +56,11 @@ export function renderMarkdown(src: string, labels: { open: string; copy: string
   const prefix = `https://local-file.invalid/${nonce}/`;
   for (const a of Array.from(frag.querySelectorAll("a"))) {
     const href = a.getAttribute("href") ?? "";
-    if (href.startsWith("https://local-file.invalid/")) {
-      const path = href.startsWith(prefix) ? files[Number(href.slice(prefix.length))] : undefined;
-      if (path === undefined) a.removeAttribute("href");
-      else a.replaceWith(fileRef(a, path, labels));
-    }
+    // Only this render's own marker (nonce) is replaced; any other link is left as it is.
+    if (!href.startsWith(prefix)) continue;
+    const path = files[Number(href.slice(prefix.length))];
+    if (path === undefined) a.removeAttribute("href");
+    else a.replaceWith(fileRef(a, path, labels));
   }
   // A link must never wrap a code block: its Copy button would sit inside the link.
   for (const a of Array.from(frag.querySelectorAll("a"))) {
@@ -80,7 +80,7 @@ function fileRef(a: HTMLAnchorElement, path: string, labels: { open: string; cop
   name.textContent = a.textContent || path;
   const where = document.createElement("code");
   where.className = "fpath";
-  where.textContent = path;
+  where.textContent = visiblePath(path);
   const open = document.createElement("button");
   open.type = "button";
   open.className = "fopen";

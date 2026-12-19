@@ -1715,7 +1715,7 @@
       </div>
     {/if}
     {#each collapseSwitchNotices(chat.messages) as { m, i, from } (chat.convId + ":" + i)}
-      <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} tools={m.tools} startedAt={m.startedAt} elapsedMs={m.elapsedMs} thinking={m.thinking ?? false} tasks={m.tasks ?? []} plan={m.plan} agentStatus={m.agentStatus} now={nowMs} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} {from} {folder} />
+      <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} tools={m.tools} startedAt={m.startedAt} elapsedMs={m.elapsedMs} thinking={m.thinking ?? false} tasks={m.tasks ?? []} plan={m.plan} agentStatus={m.agentStatus} now={nowMs} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} {from} {folder} convId={chat.convId} />
     {/each}
     {#each chat.approvals ?? [] as ap (ap.id)}
       <ApprovalCard {lang} {agentName} kind={ap.kind} title={ap.title} always={ap.always} once={ap.once ?? true} busy={approvalBusy.has(ap.id)} {folder} onanswer={(a) => answerApproval(ap.id, a)} />

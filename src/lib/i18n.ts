@@ -10,6 +10,7 @@ const MESSAGES = {
   openFile: { vi: "Mở tệp", en: "Open file" },
   copyPath: { vi: "Copy đường dẫn", en: "Copy path" },
   fileErr_outside_folder: { vi: "Tệp nằm ngoài thư mục làm việc của hội thoại này nên không được mở.", en: "The file is outside this chat's working folder, so it was not opened." },
+  fileErr_unknown_chat: { vi: "Không xác định được thư mục làm việc của hội thoại này, nên không mở tệp.", en: "This chat's working folder could not be determined, so the file was not opened." },
   fileErr_not_found: { vi: "Không tìm thấy tệp này.", en: "That file was not found." },
   fileErr_unsupported_type: { vi: "Loại tệp này không được phép mở từ hội thoại.", en: "This file type cannot be opened from a chat." },
   fileErr_invalid_path: { vi: "Đường dẫn không hợp lệ.", en: "That path is not valid." },

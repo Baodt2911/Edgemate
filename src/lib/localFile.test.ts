@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { parseLocalFileLink } from "./localFile";
+import { parseLocalFileLink, visiblePath } from "./localFile";
 import { renderMarkdown } from "./markdown";
 
 test("drive paths with either slash style resolve to one form", () => {
@@ -38,11 +38,19 @@ test("spaces and Vietnamese characters survive, labels are configurable", () => 
   expect(box.querySelector(".fopen")?.textContent).toBe("Mở tệp");
 });
 
-test("web and mail links stay as before, forged placeholders do nothing", () => {
-  const h = renderMarkdown("[a](https://example.com) [m](mailto:a@b.c) [f](<https://local-file.invalid/x/0>) [j](javascript:alert(1))");
+test("web and mail links stay as before, and no web host is reserved", () => {
+  const h = renderMarkdown("[a](https://example.com) [m](mailto:a@b.c) [f](https://local-file.invalid/x/0) [j](javascript:alert(1))");
   expect(h).toContain('href="https://example.com"');
   expect(h).toContain('href="mailto:a@b.c"');
-  expect(h).not.toMatch(/local-file\.invalid|javascript:|fopen/);
+  expect(h).toContain('href="https://local-file.invalid/x/0"'); // an ordinary web link, not a marker
+  expect(h).not.toMatch(/javascript:|fopen/);
+});
+
+test("control and direction characters in a shown path are spelled out", () => {
+  expect(visiblePath("C:\\a\u202Egpj.html")).toBe("C:\\a\\u{202E}gpj.html");
+  const box = document.createElement("div");
+  box.innerHTML = renderMarkdown("[x](<C:/a\u202Egpj.html>)");
+  expect(box.querySelector(".fpath")?.textContent).toBe("C:\\a\\u{202E}gpj.html");
 });
 
 test("rendering never carries a path outside the buttons' data", () => {

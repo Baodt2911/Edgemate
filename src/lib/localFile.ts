@@ -26,3 +26,9 @@ export function parseLocalFileLink(href: string): string | null {
 function normalizeDrivePath(p: string): string {
   return p[0].toUpperCase() + p.slice(1).replace(/\//g, "\\");
 }
+
+/** The path as shown: control and direction-changing characters are spelled out (`\\u{202E}`),
+ *  so a name cannot display in a different order than it is. */
+export function visiblePath(p: string): string {
+  return p.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`);
+}

@@ -10,7 +10,7 @@
   import type { AgentStatus, PlanStep, TaskInfo, ToolCall } from "#lib/chatStore";
   import { liveActivity, planProgress, turnTimeLabel } from "#lib/turnStatus";
 
-  let { role, text, agentName = "", agent = null, modelName = "", status = "done", activity = { commands: 0, files: 0, others: 0 }, running = false, lang, images = [], paths = [], onimage, tools = [], startedAt, elapsedMs, thinking = false, now = Date.now(), tasks = [], plan, agentStatus, from = null, folder = null }: {
+  let { role, text, agentName = "", agent = null, modelName = "", status = "done", activity = { commands: 0, files: 0, others: 0 }, running = false, lang, images = [], paths = [], onimage, tools = [], startedAt, elapsedMs, thinking = false, now = Date.now(), tasks = [], plan, agentStatus, from = null, folder = null, convId = "" }: {
     role: "user" | "assistant" | "notice"; text: string; agentName?: string; agent?: AgentKind | null; modelName?: string; status?: MsgStatus; activity?: ActivitySummary; running?: boolean; lang: Lang;
     images?: string[]; paths?: string[]; onimage?: (url: string, label: string, path?: string) => void;
     /** The answer's tool calls, shown only when its summary is pressed. */
@@ -23,6 +23,8 @@
     from?: AgentKind | null;
     /** The chat's working folder: paths inside it are shown relative to it. */
     folder?: string | null;
+    /** The chat this answer belongs to: Open file names it, and Rust looks up the folder. */
+    convId?: string;
   } = $props();
 
   let open = $state(false);
@@ -91,6 +93,11 @@
     const btn = (e.target as Element).closest<HTMLButtonElement>("button.fopen, button.fcopy");
     if (!btn) return;
     e.preventDefault();
+    // One press, one open: a double click, or a held Enter, while the first is pending is ignored.
+    if (btn.classList.contains("fopen")) {
+      if (btn.dataset.busy) return;
+      btn.dataset.busy = "1";
+    }
     const box = btn.closest(".fileref");
     box?.nextElementSibling?.classList.contains("ferr") && box.nextElementSibling.remove();
     const path = btn.dataset.path ?? "";
@@ -106,17 +113,31 @@
       return;
     }
     try {
-      await openLocalFile(folder ?? "", path);
+      await openLocalFile(convId, path);
     } catch (err) {
       const code = String(err);
-      const known = ["outside_folder", "not_found", "unsupported_type", "invalid_path", "open_failed"].find((c) => code.includes(c));
+      const known = ["unknown_chat", "outside_folder", "not_found", "unsupported_type", "invalid_path", "open_failed"].find((c) => code.includes(c));
       const note = document.createElement("span");
       note.className = "ferr";
       note.setAttribute("role", "status");
       note.textContent = t(("fileErr_" + (known ?? "open_failed")) as MsgKey, lang);
       box?.after(note);
+    } finally {
+      // Held down, Enter repeats faster than the open settles; keep the button quiet briefly.
+      setTimeout(() => delete btn.dataset.busy, 800);
     }
   }
+  /** A held Enter on a button repeats click: the repeats are dropped, the first press counts. */
+  function fileKey(e: KeyboardEvent) {
+    if (e.repeat && (e.target as Element).closest("button.fopen, button.fcopy")) e.preventDefault();
+  }
+  /** A new render replaces the buttons: a focused one hands focus to the text block first (a
+   *  removed focused button would crash WebKitGTK's accessibility layer). */
+  let mdEl = $state<HTMLElement | null>(null);
+  $effect.pre(() => {
+    html;
+    if (mdEl && document.activeElement && document.activeElement !== mdEl && mdEl.contains(document.activeElement)) mdEl.focus({ preventScroll: true });
+  });
 
   /** Add trusted Copy buttons to code blocks after each render (never parsed from markdown). */
   function codeButtons(node: HTMLElement, _html: string) {
@@ -188,7 +209,7 @@
     </div>
     {#if timeLabel}<div class="turn">{#if running && !liveText}<span class="pulse" aria-hidden="true"></span>{/if}{timeLabel}{#if progress}<span class="prog">{" · " + t("planProgress", lang, progress)}</span>{/if}</div>{/if}
     {#if liveText}<div class="live" aria-live="polite"><span class="pulse" aria-hidden="true"></span>{liveText}</div>{/if}
-    {#if text}<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions --><div class="md" use:codeButtons={html} onclick={fileAction}>{@html html}</div>{/if}
+    {#if text}<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions --><div class="md" tabindex="-1" bind:this={mdEl} use:codeButtons={html} onclick={fileAction} onkeydown={fileKey}>{@html html}</div>{/if}
     {#if summary}
       <button type="button" class="act" aria-expanded={open} onclick={toggle}><span class="chev" aria-hidden="true">{open ? "▾" : "▸"}</span><span class="at">{summary}</span></button>
       {#if open}
