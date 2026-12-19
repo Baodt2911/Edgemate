@@ -1,18 +1,16 @@
 // Injected into the same Xvfb view and simulated Tauri session as webkit-smoke.js.
-// A line of the install box is about 27 px high with its padding, two lines about 42 px.
-const ONE_LINE = 35;
 const AGY_URL = "https://antigravity.google/product/antigravity-cli";
 const CODEX_CMD = "npm install -g @openai/codex";
 const CLAUDE_CMD = "npm install -g @anthropic-ai/claude-code";
-// The width the text would need on one line, in the box's own font.
-function oneLineWidth(code) {
+// The size the text would take on one line, in the box's own font.
+function oneLine(code) {
   const probe = document.createElement("span");
   probe.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap;font:" + getComputedStyle(code).font;
   probe.textContent = code.textContent;
   document.body.appendChild(probe);
-  const width = probe.getBoundingClientRect().width;
+  const { width, height } = probe.getBoundingClientRect();
   probe.remove();
-  return width;
+  return { width, height };
 }
 // Install boxes (issue #4). Every text in `expected` must be shown in a measurable box inside root;
 // every box stays inside root, and root (and `outer`, the scroll panel around it) inside the dock.
@@ -33,9 +31,10 @@ function assertInstallBoxes(root, expected, where, outer = root) {
     const box = code.getBoundingClientRect(), text = code.textContent, style = getComputedStyle(code);
     if (code.scrollWidth > code.clientWidth + 1 || box.left < area.left - 1 || box.right > area.right + 1) throw Error("an install command overflows in " + where + ": " + text);
     const room = code.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-    const wraps = box.height > ONE_LINE;
-    if (oneLineWidth(code) > room + 1 && !wraps) throw Error("a long install command did not wrap in " + where + ": " + text);
-    if (oneLineWidth(code) <= room + 1 && wraps) throw Error("a command that fits wraps in " + where + ": " + text);
+    const one = oneLine(code), textHeight = box.height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    const wraps = textHeight > one.height * 1.5;
+    if (one.width > room + 1 && !wraps) throw Error("a long install command did not wrap in " + where + ": " + text);
+    if (one.width <= room + 1 && wraps) throw Error("a command that fits wraps in " + where + ": " + text);
   }
 }
 window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, deferReply, finishFolder }) => {
