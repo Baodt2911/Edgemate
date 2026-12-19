@@ -1,4 +1,17 @@
 // Injected into the same Xvfb view and simulated Tauri session as webkit-smoke.js.
+// A line of the install box is about 27 px high with its padding, two lines about 42 px.
+const ONE_LINE = 35;
+// Every install command inside root wraps in its box and the box stays inside root (issue #4):
+// a URL takes more than one line, a short command stays on one.
+function assertNoCodeOverflow(root, where) {
+  const area = root.getBoundingClientRect();
+  for (const code of root.querySelectorAll(".hintcmd code")) {
+    const box = code.getBoundingClientRect(), text = code.textContent;
+    if (code.scrollWidth > code.clientWidth + 1 || box.right > area.right + 1) throw Error("an install command overflows in " + where + ": " + text);
+    if (text.startsWith("http") && box.height <= ONE_LINE) throw Error("the install URL did not wrap in " + where + ": " + text);
+    if (text.length < 25 && box.height > ONE_LINE) throw Error("a short command wraps in " + where + ": " + text);
+  }
+}
 window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, deferReply, finishFolder }) => {
   const target = window.focusCase;
   const withOldChat = target === "switch-chat" || target === "preview";
@@ -361,11 +374,19 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     if (w.right > innerWidth + 1 || w.left < 0) throw Error("the welcome overflows the dock");
     for (const c of all(".welcome code")) if (c.getBoundingClientRect().right > w.right + 1) throw Error("a command overflows: " + c.textContent);
     // Every install command wraps inside its box and the card (issue #4).
-    for (const code of all(".welcome .hintcmd code")) {
-      const box = code.getBoundingClientRect(), card = q(".welcome").getBoundingClientRect();
-      if (code.scrollWidth > code.clientWidth + 1 || box.right > card.right + 1) throw Error("an install command overflows: " + code.textContent);
-    }
+    assertNoCodeOverflow(q(".welcome"), "welcome");
+    for (const code of all(".welcome .hintcmd code")) if (code.textContent === "npm install -g @openai/codex" && code.getBoundingClientRect().height > ONE_LINE) throw Error("a short command wraps");
     if (q(".welcome .wl-check").getBoundingClientRect().height > 30) throw Error("Check again wraps");
+    // The same boxes in Settings -> Provider and in the picker's note (every agent is "not found").
+    emit("open-settings");
+    await until("settings", () => q(".settings"));
+    await press("provider", all(".stabs button")[1], () => all(".pcard .hintcmd").length >= 3);
+    for (const card of all(".pcard")) assertNoCodeOverflow(card, "settings");
+    await press("back", q(".sback"), () => !q(".settings") && document.activeElement === box);
+    await press("picker", q(".chipbtn"), () => q(".picker .pnote .hintcmd"));
+    assertNoCodeOverflow(q(".picker"), "picker");
+    key("Escape");
+    await until("picker closed", () => !q(".picker") && document.activeElement === box);
     // Keyboard "Check again": Codex is found, the welcome goes, the focus is back on the editor.
     const check = q(".welcome .wl-check");
     const before = calls("refresh_provider"), catalogsBefore = calls("refresh_catalog");
