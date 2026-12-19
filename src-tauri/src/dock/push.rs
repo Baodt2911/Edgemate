@@ -3,7 +3,7 @@
 //!
 //! All values are global points, origin top-left of the primary screen.
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
     pub x: f64,
     pub y: f64,
@@ -23,18 +23,43 @@ impl Frame {
     }
 }
 
-fn close(a: Frame, b: Frame, tol: f64) -> bool {
+pub(crate) fn close(a: Frame, b: Frame, tol: f64) -> bool {
     (a.x - b.x).abs() <= tol && (a.y - b.y).abs() <= tol && (a.w - b.w).abs() <= tol && (a.h - b.h).abs() <= tol
 }
 
+fn intersection_area(a: Frame, b: Frame) -> f64 {
+    let w = (a.right().min(b.right()) - a.x.max(b.x)).max(0.0);
+    let h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+    w * h.max(0.0)
+}
+
+/// Whether `win` overlaps the strip `[screen.right - dock_w, screen.right]` at all (a cheap
+/// pre-filter on the on-screen window list, before any Accessibility call).
+pub fn touches_strip(win: Frame, screen: Frame, dock_w: f64) -> bool {
+    let strip = Frame { x: screen.right() - dock_w, y: screen.y, w: dock_w, h: screen.h };
+    intersection_area(win, strip) > 0.0
+}
+
+/// For each Accessibility window frame: whether it can be told apart as one of the windows the
+/// screen lists (`on_screen`). A frame matches when an on-screen entry is within 2 points and no more
+/// Accessibility windows share it than the screen lists, so two identical windows (one of them on
+/// another Space) are both left alone.
+pub fn unambiguous(on_screen: &[Frame], ax: &[Frame]) -> Vec<bool> {
+    ax.iter()
+        .map(|f| {
+            let listed = on_screen.iter().filter(|g| close(**g, *f, TOLERANCE)).count();
+            let same = ax.iter().filter(|g| close(**g, *f, TOLERANCE)).count();
+            listed > 0 && same <= listed
+        })
+        .collect()
+}
+
 /// The frame that keeps `win` out of the strip `[screen.right - dock_w, screen.right]` on `screen`
-/// (the visible frame). None when it does not overlap the strip, is not on `screen`, or would change by less than 1 point.
+/// (the visible frame). None when it does not overlap the strip, is not mostly on `screen`, or would change by less than 1 point.
 pub fn squeeze(win: Frame, screen: Frame, dock_w: f64) -> Option<Frame> {
-    // A window overlapping `screen` at all counts as on it (also one wider than the screen); one
-    // wholly on another screen is left alone.
-    let (l, r) = (win.x.max(screen.x), win.right().min(screen.right()));
-    let (t, b) = (win.y.max(screen.y), (win.y + win.h).min(screen.y + screen.h));
-    if l >= r || t >= b {
+    // The screen owns a window when at least half of it lies there (a sliver of overlap belongs to
+    // the neighbouring screen, whose own dock logic, if any, decides).
+    if intersection_area(win, screen) * 2.0 < win.w * win.h || win.w <= 0.0 || win.h <= 0.0 {
         return None;
     }
     let strip_left = screen.right() - dock_w;
@@ -91,7 +116,34 @@ mod tests {
     }
     #[test]
     fn a_window_wider_than_the_room_left_is_clamped_to_the_screen() {
-        assert_eq!(squeeze(Frame { x: 900., y: 25., w: 1300., h: 400. }, SCREEN, 420.), Some(Frame { x: 0., y: 25., w: 1020., h: 400. }));
+        // Mostly on this screen (720 of 1400 points), too wide for the room left of the strip.
+        assert_eq!(squeeze(Frame { x: 720., y: 25., w: 1400., h: 400. }, SCREEN, 420.), Some(Frame { x: 0., y: 25., w: 1020., h: 400. }));
+    }
+    #[test]
+    fn a_sliver_of_overlap_does_not_claim_a_window_of_the_next_screen() {
+        assert_eq!(squeeze(Frame { x: 1439., y: 25., w: 800., h: 600. }, SCREEN, 420.), None);
+        assert_eq!(squeeze(Frame { x: 1000., y: 25., w: 1000., h: 600. }, SCREEN, 420.), None); // 44 % here: it belongs to the other screen
+    }
+    #[test]
+    fn a_window_partly_off_the_left_edge_keeps_its_x() {
+        assert_eq!(squeeze(Frame { x: -100., y: 25., w: 1500., h: 400. }, SCREEN, 420.), Some(Frame { x: -100., y: 25., w: 1120., h: 400. }));
+    }
+    #[test]
+    fn a_window_exactly_at_min_width_shrinks_to_it() {
+        assert_eq!(squeeze(Frame { x: 700., y: 25., w: 500., h: 400. }, SCREEN, 420.), Some(Frame { x: 700., y: 25., w: 320., h: 400. }));
+    }
+    #[test]
+    fn a_window_on_a_screen_above_is_left_alone() {
+        assert_eq!(squeeze(Frame { x: 900., y: -800., w: 500., h: 400. }, SCREEN, 420.), None);
+    }
+    #[test]
+    fn identical_frames_are_matched_only_as_often_as_the_screen_lists_them() {
+        let f = Frame { x: 0., y: 25., w: 1440., h: 875. };
+        let g = Frame { x: 10., y: 40., w: 500., h: 400. };
+        // two AX windows with one frame but one on-screen entry: neither can be told apart
+        assert_eq!(unambiguous(&[f, g], &[f, f, g]), vec![false, false, true]);
+        assert_eq!(unambiguous(&[f, f], &[f, f]), vec![true, true]);
+        assert_eq!(unambiguous(&[g], &[f]), vec![false]); // not on screen (another Space)
     }
     #[test]
     fn a_window_on_another_screen_is_left_alone() {

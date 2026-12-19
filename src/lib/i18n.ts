@@ -244,6 +244,7 @@ const MESSAGES = {
   setAutoUpdate: { vi: "Tự kiểm tra bản cập nhật", en: "Check for updates automatically" },
   setMacPush: { vi: "Đẩy cửa sổ khác sang khi hiện dock", en: "Move other windows aside when the dock shows" },
   macPushNeedsPermission: { vi: "Cần quyền Trợ năng (Accessibility) để làm việc này.", en: "Needs Accessibility permission." },
+  macPushOpenFailed: { vi: "Không mở được Cài đặt hệ thống.", en: "Could not open System Settings." },
   macPushOpenSettings: { vi: "Mở cài đặt", en: "Open Settings" },
   updateCheckNow: { vi: "Kiểm tra ngay", en: "Check now" },
   updateUpToDate: { vi: "Edgemate đã là bản mới nhất", en: "Edgemate is up to date" },

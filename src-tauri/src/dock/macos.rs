@@ -42,19 +42,39 @@ fn points(work: Rect, rect: Rect, scale: f64) -> (Frame, f64) {
     (screen, rect.w as f64 / s)
 }
 
-/// Move other windows out of the strip when the switch is on and Accessibility allows it.
-/// True when it ran (the edge counts as reserved then).
+/// Tell the worker which strip to keep clear (it only queues; nothing here waits for an app).
+/// With the switch on it is always told, so windows are pushed as soon as Accessibility is
+/// allowed, even when that happens while the dock is open. The answer is whether the edge is
+/// reserved right now: switch on and permission given. The system prompt is shown once per run.
 fn make_room(app: &AppHandle, work: Rect, rect: Rect, scale: f64) -> bool {
     if !push_enabled(app) {
         return false;
     }
     let prompt = !PROMPTED.swap(true, Ordering::SeqCst);
-    if !macos_ax::trusted(prompt) {
+    let trusted = macos_ax::trusted(prompt);
+    let (screen, dock_w) = points(work, rect, scale);
+    macos_ax::show(screen, dock_w);
+    trusted
+}
+
+/// `make_room` without the permission prompt (a committed resize is no moment to ask).
+fn make_room_quiet(app: &AppHandle, work: Rect, rect: Rect, scale: f64) -> bool {
+    if !push_enabled(app) {
         return false;
     }
+    let trusted = macos_ax::trusted(false);
     let (screen, dock_w) = points(work, rect, scale);
-    macos_ax::push_aside(screen, dock_w);
-    true
+    macos_ax::show(screen, dock_w);
+    trusted
+}
+
+/// Re-read the switch and the permission for the dock that is showing (Settings calls it when
+/// the user comes back from System Settings): `reserved` follows, nothing is prompted.
+pub fn refresh_reserved(app: &AppHandle) {
+    let reserved = push_enabled(app) && macos_ax::trusted(false);
+    if let Some(p) = CURRENT.lock().unwrap().as_mut() {
+        p.reserved = reserved;
+    }
 }
 
 /// The Settings switch changed while the dock may be showing: put the windows back, or push them now.
@@ -66,7 +86,7 @@ pub fn set_push_enabled(app: &AppHandle, on: bool) {
             None => false,
         }
     } else {
-        macos_ax::put_back();
+        macos_ax::put_back_async();
         false
     };
     if let Some(p) = CURRENT.lock().unwrap().as_mut() {
@@ -139,6 +159,7 @@ fn focus_webview(win: &WebviewWindow) {
 
 impl DockPlatform for MacDock {
     fn prepare(&self, app: &AppHandle, win: &WebviewWindow) {
+        macos_ax::init(crate::config_dir(app));
         let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
         make_panel(win);
         install_edit_menu(app);
@@ -175,7 +196,7 @@ impl DockPlatform for MacDock {
     }
 
     fn hide(&self, _app: &AppHandle, win: &WebviewWindow) {
-        macos_ax::put_back();
+        macos_ax::put_back_async();
         *CURRENT.lock().unwrap() = None;
         *LIVE.lock().unwrap() = None;
         PENDING.store(0, Ordering::SeqCst);
@@ -224,16 +245,20 @@ impl DockPlatform for MacDock {
                 p.reserved
             })
         };
-        if reserved == Some(true) {
-            let (screen, dock_w) = points(work, new, scale);
-            macos_ax::refit_all(screen, dock_w);
+        if reserved.is_some() {
+            // The permission or the switch may have changed since the dock was shown.
+            let reserved_now = make_room_quiet(app, work, new, scale);
+            if let Some(p) = CURRENT.lock().unwrap().as_mut() {
+                p.reserved = reserved_now;
+            }
         }
         let _ = app.emit("dock-resized", ());
         Some(new)
     }
 
     fn quit(&self, _app: &AppHandle, _win: &WebviewWindow) {
-        macos_ax::put_back();
+        // The one place that waits, and only a moment: the restore runs on the worker.
+        macos_ax::put_back_blocking(std::time::Duration::from_millis(1500));
     }
 
     fn work_area(&self, app: &AppHandle) -> Option<(Rect, Rect, f64)> {

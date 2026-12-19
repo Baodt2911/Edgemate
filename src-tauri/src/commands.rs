@@ -1630,7 +1630,12 @@ pub fn mac_push_status(app: tauri::AppHandle) -> &'static str {
     let trusted = || crate::dock::macos_ax::trusted(false);
     #[cfg(not(target_os = "macos"))]
     let trusted = || false;
-    push_status(cfg!(target_os = "macos"), enabled, trusted)
+    let status = push_status(cfg!(target_os = "macos"), enabled, trusted);
+    // Settings asks again when the user returns from System Settings: the dock that is showing
+    // follows the permission that was just granted or taken away.
+    #[cfg(target_os = "macos")]
+    crate::dock::macos::refresh_reserved(&app);
+    status
 }
 
 /// Open System Settings at Privacy > Accessibility (macOS), so the user can allow Edgemate.

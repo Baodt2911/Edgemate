@@ -76,17 +76,23 @@
   // macOS only: whether moving windows aside works (Accessibility permission), re-read when the user comes back from System Settings.
   const mac = isMac();
   let pushStatus = $state<api.MacPushStatus | null>(null);
-  const readPushStatus = () => { api.macPushStatus().then((s) => { pushStatus = s; }, () => {}); };
+  const readPushStatus = () => {
+    api.macPushStatus().then((s) => {
+      // The hint (and its button) is about to go: keep the keyboard focus on the panel, not in the void.
+      if (s !== "needs_permission" && panelEl?.querySelector(".pushhint")?.contains(document.activeElement)) panelEl.focus();
+      pushStatus = s;
+    }, () => {});
+  };
   onMount(() => {
     if (!mac) return;
     readPushStatus();
     window.addEventListener("focus", readPushStatus);
     return () => window.removeEventListener("focus", readPushStatus);
   });
-  function toggleMacPush(on: boolean) {
-    api.setConfig({ mac_push_windows: on }).then((c) => { onconfig(c); readPushStatus(); }, () => failed("saveFailed"));
+  function toggleMacPush(on: boolean, input: HTMLInputElement) {
+    api.setConfig({ mac_push_windows: on }).then((c) => { onconfig(c); readPushStatus(); }, () => { input.checked = cfg.mac_push_windows; failed("saveFailed"); });
   }
-  const openAccessibility = () => { api.openAccessibilitySettings().catch(() => {}); };
+  const openAccessibility = () => { api.openAccessibilitySettings().catch(() => failed("macPushOpenFailed")); };
   const clampGlass = (v: number) => (Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v))) : 100);
 
   const statusOf = (a: AgentKind) => providers.find((p) => p.agent === a);
@@ -228,7 +234,7 @@
       {#if mac}
         <label class="srow srow-toggle"><span>{t("setMacPush", lang)}</span>
           <span class="swctl">
-            <input type="checkbox" role="switch" class="sw macpush" checked={cfg.mac_push_windows} onchange={(e) => toggleMacPush(e.currentTarget.checked)} />
+            <input type="checkbox" role="switch" class="sw macpush" checked={cfg.mac_push_windows} onchange={(e) => toggleMacPush(e.currentTarget.checked, e.currentTarget)} />
             <span class="swtrack" aria-hidden="true"></span>
           </span>
         </label>

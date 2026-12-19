@@ -149,6 +149,42 @@ describe("Settings general tab", () => {
       await flush();
       expect(api.setConfig).toHaveBeenCalledWith({ mac_push_windows: false });
     });
+    it("a_rejected_save_puts_the_switch_back_and_says_so", async () => {
+      asMac();
+      api.macPushStatus.mockResolvedValue("on");
+      api.setConfig.mockRejectedValue("io");
+      render({ lang: "en" });
+      await flush();
+      const sw = q<HTMLInputElement>("input.macpush");
+      change(sw, false);
+      await flush();
+      expect(sw.checked).toBe(true);
+      expect((props.ontoast as ReturnType<typeof vi.fn>)).toHaveBeenCalled();
+    });
+    it("a_failed_open_of_the_pane_is_reported", async () => {
+      asMac();
+      api.macPushStatus.mockResolvedValue("needs_permission");
+      api.openAccessibilitySettings.mockRejectedValue("nope");
+      render({ lang: "en" });
+      await flush();
+      q<HTMLButtonElement>("button.openax").click();
+      await flush();
+      expect((props.ontoast as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith("Could not open System Settings.");
+    });
+    it("the_hint_going_away_does_not_drop_the_keyboard_focus", async () => {
+      asMac();
+      api.macPushStatus.mockResolvedValue("needs_permission");
+      render({ lang: "en" });
+      await flush();
+      const btn = q<HTMLButtonElement>("button.openax");
+      btn.focus();
+      expect(document.activeElement).toBe(btn);
+      api.macPushStatus.mockResolvedValue("on"); // granted in System Settings
+      window.dispatchEvent(new Event("focus"));
+      await flush();
+      expect(document.body.querySelector(".pushhint")).toBeNull();
+      expect(document.activeElement).toBe(q(".settings"));
+    });
     it("explains_the_missing_permission_and_opens_the_pane", async () => {
       asMac();
       api.macPushStatus.mockResolvedValue("needs_permission");

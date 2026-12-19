@@ -29,7 +29,7 @@ pub struct AppState {
     pub picked: Mutex<std::collections::HashSet<std::path::PathBuf>>,
 }
 
-fn config_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
+pub(crate) fn config_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
     app.path().app_config_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
 }
 
