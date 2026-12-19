@@ -367,8 +367,8 @@
   let hasDraft = $state(false);
   const convKey = $derived(chat.convId);
   const startSettled = $derived(!startCfg || startLate || startResolved(startCfg.def, known));
-  // While the choice is open, no single-agent install card (it would flash and then go).
-  const autoPending = $derived(!!startCfg && autoConv === convKey && !startSettled);
+  // While the choice is open, or its switch is waiting (picker open, draft), no single-agent install card.
+  const autoPending = $derived(!!startCfg && autoConv === convKey && (!startSettled || startAgent(startCfg.def, startCfg.last, known) !== agent));
   const welcome = $derived(autoPending ? [] : welcomeAgents(known, agent));
   // A status that never arrives must not hold the first send for ever.
   $effect(() => {
