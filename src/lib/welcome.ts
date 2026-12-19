@@ -18,3 +18,16 @@ export function welcomeAgents(known: Known, agent: AgentKind): AgentKind[] {
   if (all.every((k) => known[k] === "not_found")) return all;
   return known[agent] === "not_found" ? [agent] : [];
 }
+
+const INSTALLED: AuthStatus[] = ["signed_in", "signed_out", "unknown"];
+
+/** The agent a new chat starts on: the default, unless its CLI is read as missing and another
+ *  agent's is installed (then the last agent if installed, else the first installed in agent order). */
+export function startAgent(defaultAgent: AgentKind, lastAgent: AgentKind | null, known: Known): AgentKind {
+  if (known[defaultAgent] !== "not_found") return defaultAgent;
+  const order = [lastAgent, ...AGENTS.map((a) => a.kind)];
+  for (const k of order) {
+    if (k && k !== defaultAgent && known[k] && INSTALLED.includes(known[k]!)) return k;
+  }
+  return defaultAgent;
+}
