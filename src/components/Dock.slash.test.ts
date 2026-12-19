@@ -23,6 +23,8 @@ const fake = {
   login: vi.fn(),
   logout: vi.fn(),
   refreshProvider: vi.fn(),
+  /** The dock has no provider status at all (a reply to /status or the sign-in card then reads it). */
+  unread: false,
   refreshCatalog: vi.fn(),
   saved: [] as unknown[],
   answerApproval: vi.fn(),
@@ -52,7 +54,8 @@ vi.mock("#lib/api", async () => {
     macPushStatus: () => Promise.resolve("unsupported"),
     openAccessibilitySettings: () => Promise.resolve(),
     installUpdate: () => Promise.resolve(),
-    providerStatus: () => Promise.resolve([]),
+    // Rust always reports every agent; the ones a test leaves out read as signed in.
+    providerStatus: () => Promise.resolve(fake.unread ? [] : ["agy", "codex", "claude"].map((agent) => ({ agent, auth_status: "signed_in", version: null, plan: null, login: "idle" }))),
     refreshCatalog: (...a: unknown[]) => { fake.refreshCatalog(...a); return Promise.resolve(); },
     refreshProvider: (agent: string) => (fake.refreshProvider(agent), Promise.resolve({ agent, auth_status: "unknown", version: null, plan: null, login: "idle" })),
     onProviderUpdated: listen("provider"),
@@ -134,6 +137,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 beforeEach(() => {
+  fake.unread = false;
   for (const k of Object.keys(handlers)) delete handlers[k];
   fake.pastes = [];
   fake.drops.clear();
@@ -218,6 +222,7 @@ describe("dock / commands", () => {
     expect(fake.refreshProvider).toHaveBeenCalledWith("claude");
   });
   it("/status reads the sign-in state when the dock does not have it yet", async () => {
+    fake.unread = true;
     await firstLaunch("claude");
     fake.refreshProvider.mockClear();
     await command("/status");
@@ -346,6 +351,7 @@ describe("dock / commands", () => {
     expect(fake.refreshCatalog).not.toHaveBeenCalled();
   });
   it("login and logout go through the Provider tab", async () => {
+    fake.unread = true;
     await firstLaunch("claude");
     await command("/login");
     expect(fake.login).toHaveBeenCalledWith("claude");

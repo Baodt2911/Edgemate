@@ -388,15 +388,10 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     return;
   }
   if (target === "install") {
-    // Antigravity is missing (the long install URL), Claude needs a manual sign-in, Codex works. Every place
-    // that prints an install or sign-in command keeps it inside its box: the empty chat's card, the picker's
-    // note, the sign-in prompt, Settings -> Provider and the chat's error box.
-    await until("agent card", () => q(".welcome .hintcmd code"));
-    assertInstallBoxes(q(".welcome"), [AGY_URL], "agent card");
-    await press("picker", q(".chipbtn"), () => q(".picker .pnote .hintcmd code"));
-    assertInstallBoxes(q(".picker .pnote"), [AGY_URL], "picker", q(".picker"));
-    key("Escape");
-    await until("picker closed", () => !q(".picker") && document.activeElement === box);
+    // Antigravity is missing (the long install URL), Claude needs a manual sign-in, Codex works. Settings ->
+    // Provider, the chat's error box and the sign-in prompt keep their command inside the box.
+    // A new chat starts on an installed agent (Codex here; #3), and the picker cannot choose a missing one,
+    // so the empty-chat card and the picker note for Antigravity are covered by the `welcome` case.
     emit("open-settings");
     await until("settings", () => q(".settings"));
     await press("provider", all(".stabs button")[1], () => [...all(".pcard .hintcmd code")].some((c) => c.textContent === AGY_URL));
@@ -409,11 +404,11 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     await press("send", q(".send"), () => q(".ai") && box.value === "");
     await until("turn end", () => !q(".model-chip").disabled);
     emit("agent-event", { conv_id: window.__lastConv, type: "error", code: "not_found", hint: "command -v agy" });
-    await until("error box", () => [...all(".err .hintcmd code")].some((c) => c.textContent === AGY_URL));
-    assertInstallBoxes(q(".err"), [AGY_URL, "command -v agy"], "error box");
+    await until("error box", () => q(".err .hintcmd code"));
+    assertInstallBoxes(q(".err"), [], "error box");
     // Picking Claude (needs a manual sign-in) switches the chat's agent, so this comes last.
-    await press("picker again", q(".chipbtn"), () => q(".picker .pnote"));
-    await press("claude", all(".picker .ag")[0], () => q(".picker .pnote .signin .hintcmd code"));
+    await press("picker again", q(".chipbtn"), () => q(".picker .ag"));
+    await press("claude", [...all(".picker .ag")].find((b) => /Claude/.test(b.textContent)), () => q(".picker .pnote .signin .hintcmd code"));
     assertInstallBoxes(q(".picker .pnote"), ["claude auth login"], "sign-in prompt", q(".picker"));
     key("Escape");
     await until("picker closed again", () => !q(".picker") && document.activeElement === box);
@@ -457,6 +452,37 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     for (const card of all(".pcard")) assertInstallBoxes(card, [], "settings", q(".settings"));
     await press("back", q(".sback"), () => !q(".settings") && document.activeElement === box);
     document.title = "WEBKIT PASS welcome";
+    return;
+  }
+  if (target === "startfallback") {
+    // The default agent (Codex) turns out missing and Claude is installed, but the reads arrive late.
+    // With the picker open on a model, the automatic switch must wait: the focused control stays,
+    // no install card flashes, and closing the picker moves the chat to Claude.
+    await wait(300);
+    if (q(".welcome")) throw Error("the welcome showed before the CLIs were read");
+    click(q(".chipbtn"));
+    await until("picker", () => q(".picker .mo"));
+    const model = q(".picker .mo");
+    model.focus();
+    if (document.activeElement !== model) throw Error("the model option did not take the focus");
+    emit("provider-updated", { agent: "codex", auth_status: "not_found", version: null, plan: null, login: "idle" });
+    await wait(150);
+    if (q(".welcome")) throw Error("an install card flashed while the start choice was open");
+    emit("provider-updated", { agent: "agy", auth_status: "not_found", version: null, plan: null, login: "idle" });
+    emit("provider-updated", { agent: "claude", auth_status: "signed_in", version: "2.1", plan: null, login: "idle" });
+    await wait(400);
+    if (!q(".picker .ag.on")?.textContent.includes("Codex")) throw Error("the agent changed under the open picker");
+    if (!model.isConnected || document.activeElement !== model) throw Error("the focused model option was replaced by the late fallback");
+    if (q(".welcome")) throw Error("an install card showed under the open picker");
+    // Escape, not a click: the middle of the backdrop is under the picker and would pick a model.
+    key("Escape");
+    await until("picker closed", () => !q(".picker"));
+    await until("moved to Claude", () => q(".empty")?.textContent.includes("Claude"));
+    if (q(".welcome")) throw Error("an install card showed after the switch");
+    if (!document.activeElement || !document.activeElement.isConnected) throw Error("the focus was lost with the switch");
+    const anchor = getSelection().anchorNode;
+    if (anchor && !anchor.isConnected) throw Error("a caret was left in a removed node");
+    document.title = "WEBKIT PASS startfallback";
     return;
   }
   if (target === "update") {

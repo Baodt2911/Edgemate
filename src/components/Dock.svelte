@@ -35,7 +35,7 @@
   import SwitchAgent from "./SwitchAgent.svelte";
   import SignIn from "./SignIn.svelte";
   import Welcome from "./Welcome.svelte";
-  import { settleStatuses, welcomeAgents, type Known } from "#lib/welcome";
+  import { settleStatuses, welcomeAgents, startAgent, startResolved, type Known } from "#lib/welcome";
   import { bannerState, isSignedOut, settleQuota } from "#lib/quota";
   import { createTicker } from "#lib/ticker";
   import Recent from "./Recent.svelte";
@@ -216,10 +216,11 @@
   const lazyDrafts = new Map<string, StoredDraft>();
 
   function checkpoint() {
+    if (composer) { const d = composer.draft(); hasDraft = !!(d.text || d.atts.length); }
     if (!writer || !ready || !composer) return;
     const active = chat.convId;
     const all = new Map(drafts.entries().map(([key, d]) => [key, packDraft(d)]));
-    all.set(active, packDraft({ ...composer.draft(), ctx: saved.has(active) ? undefined : { agent, folder, choice: convChoice } }));
+    all.set(active, packDraft({ ...composer.draft(), ctx: saved.has(active) ? undefined : { agent, folder, choice: convChoice, auto: autoConv === active } }));
     for (const [key, d] of lazyDrafts) all.set(key, d);
     const queue = unsent.filter(id => !saved.has(id) && id !== active);
     if (unsavedId && unsavedId !== active && !saved.has(unsavedId)) queue.push(unsavedId);
@@ -227,7 +228,7 @@
       drafts: [...all], unsent: [...new Set(queue)], selection: composer.selection() });
   }
   $effect(() => {
-    void chat.convId; void agent; void folder; void convChoice; void ready;
+    void chat.convId; void agent; void folder; void convChoice; void ready; void autoConv;
     untrack(checkpoint);
   });
 
@@ -356,7 +357,41 @@
   // Install help in the empty chat: all agents when no CLI is installed, else the chosen one if missing.
   let knownPrev: Known = {};
   const known = $derived.by(() => (knownPrev = settleStatuses(knownPrev, providers)));
-  const welcome = $derived(welcomeAgents(known, agent));
+  // The agent of a new chat is decided by the start rule (`startAgent`) until the user chooses one.
+  // `autoConv` is the unsent chat whose agent is still automatic: a pick (agent, model or level), a
+  // send or opening a saved chat ends it, and so does the settled choice (a CLI that appears later
+  // never moves the chat; New chat decides again). Nothing is written to the saved config.
+  let startCfg = $state<{ def: api.AgentKind; last: api.AgentKind | null } | null>(null);
+  let autoConv = $state<string | null>(null);
+  let startLate = $state(false);
+  let hasDraft = $state(false);
+  const convKey = $derived(chat.convId);
+  const startSettled = $derived(!startCfg || startLate || startResolved(startCfg.def, known));
+  // While the choice is open, or its switch is waiting (picker open, draft), no single-agent install card.
+  const autoPending = $derived(!!startCfg && autoConv === convKey && (!startSettled || startAgent(startCfg.def, startCfg.last, known) !== agent));
+  const welcome = $derived(autoPending ? [] : welcomeAgents(known, agent));
+  // A status that never arrives must not hold the first send for ever.
+  $effect(() => {
+    if (!startCfg) return;
+    const id = setTimeout(() => (startLate = true), 8000);
+    return () => clearTimeout(id);
+  });
+  $effect(() => {
+    const cfgNow = startCfg;
+    const mine = autoConv === convKey;
+    const settled = startSettled;
+    const blocked = pickerOpen || hasDraft; // never moved under the user's hands or typing
+    if (!cfgNow || !mine) return;
+    const next = settled ? startAgent(cfgNow.def, cfgNow.last, known) : cfgNow.def;
+    untrack(() => {
+      if (next !== agent) {
+        if (blocked || chat.messages.length || chat.running || switching) return;
+        agent = next;
+        convChoice = null;
+      }
+      if (settled) autoConv = null;
+    });
+  });
   let installHints = $state<Partial<Record<api.AgentKind, api.InstallHint | null>>>({});
   let checking = $state(false);
   let welcomeEl = $state<HTMLElement | null>(null);
@@ -503,9 +538,10 @@
 
   onMount(() => {
     unsavedId = chat.convId; // the chat shown at start is the unsent new one
+    autoConv = chat.convId; // its agent follows the start rule until the user chooses
     const un: Promise<() => void>[] = [];
     // The default agent decides the start; the last one used only matters inside a running session.
-    const configured = api.getConfig().then((c) => { applyCfg(c); agent = c.default_agent ?? c.last_agent ?? "agy"; }).catch(() => {});
+    const configured = api.getConfig().then((c) => { applyCfg(c); }).catch(() => {});
     un.push(api.onConfigUpdated(applyCfg));
     un.push(api.onDockDrag((drag) => {
       nativeDrag = Array.isArray(drag) ? drag : null;
@@ -676,7 +712,7 @@
   function keepDraft() {
     if (!composer) return;
     const d = composer.draft();
-    drafts.set(chat.convId, chat.convId === unsavedId || !saved.has(chat.convId) ? { ...d, ctx: { agent, folder, choice: convChoice } } : d);
+    drafts.set(chat.convId, chat.convId === unsavedId || !saved.has(chat.convId) ? { ...d, ctx: { agent, folder, choice: convChoice, auto: autoConv === chat.convId } } : d);
   }
   function startFresh(reuse: string | null = null) {
     if (reuse && lazyDrafts.has(reuse)) {
@@ -703,7 +739,15 @@
     folder = d.ctx?.folder ?? null;
     savedFolder = null;
     convChoice = d.ctx?.choice ?? null;
-    if (d.ctx) agent = d.ctx.agent;
+    if (d.ctx) {
+      agent = d.ctx.agent;
+      autoConv = d.ctx.auto ? id : null; // a restored chat keeps its agent; only an automatic one may still change
+    } else if (startCfg) {
+      // A genuinely new chat: keep the agent in use unless its CLI is known to be missing, then decide again.
+      const missing = known[agent] === "not_found";
+      if (missing) agent = startAgent(startCfg.def, startCfg.last, known);
+      autoConv = missing || autoConv !== null ? id : null;
+    }
     composer?.setDraft(d.text, d.atts, true, d.held);
     api.openConversation(null).catch(() => {});
     loadCatalog(agent); // back to the default folder's commands and skills
@@ -966,6 +1010,7 @@
     if (c.running) { follow(id); loadApprovals(id); }
     turns.reset();
     agent = c.choice.agent;
+    autoConv = null;
     convChoice = c.choice.model ? { model: c.choice.model, effort: c.choice.effort } : null;
     folder = c.folder === cfg?.default_cwd ? null : c.folder;
     savedFolder = c.folder;
@@ -1214,7 +1259,14 @@
       showToast(t("notice_images_unsupported", lang), 4000);
       return false;
     }
+    if (startCfg && autoConv === chat.convId) {
+      // The first message never goes to an agent the start rule has not settled or would not pick.
+      if (!startSettled) { showToast(t("startChecking", lang), 3000); return false; }
+      const want = startAgent(startCfg.def, startCfg.last, known);
+      if (want !== agent) { showToast(t("startElsewhere", lang, { agent: agentName, other: agentMeta(want).name }), 5000); return false; }
+    }
     closeCard(); // only a send that goes ahead takes the card away
+    autoConv = null;
     chat = userMessage(chat, raw, atts.map((a) => a.url), { agent, model: choice?.model ?? null });
     // Whoever sends wants to see the message and its answer, wherever they were reading.
     const readingAt = chatEl?.scrollTop ?? null;
@@ -1289,6 +1341,8 @@
   /** What Rust stored (from a command's answer or `config-updated`) is what the page shows, language included. */
   function applyCfg(c: api.AppConfig) {
     cfg = c;
+    const def = c.default_agent ?? c.last_agent ?? "agy", last = c.last_agent ?? null;
+    if (startCfg?.def !== def || startCfg?.last !== last) startCfg = { def, last };
     glassPreview = null;
     lang = c.language === "system" ? detectLanguage(navigator.language) : c.language;
   }
@@ -1304,6 +1358,7 @@
   /** Another agent continues the same chat: nothing is sent or shown now; the next message carries
    *  the earlier conversation to it (handoff, in Rust) and brings the switch line. */
   async function pickAgent(k: api.AgentKind): Promise<boolean> {
+    if (k === agent) autoConv = null; // picking the agent on screen is a choice too
     if (k === agent || switching) return false; // one change at a time
     if (!canSwitchAgent(chat)) { showToast(t("err_busy", lang), 3000); return false; }
     clearDocumentCaret();
@@ -1319,6 +1374,7 @@
       // No line yet: "Claude → Codex" is drawn with the next message sent (userMessage).
     }
     agent = k;
+    autoConv = null;
     convChoice = null;
     // The quota card offered this very switch ("Use another agent"): it has done its job.
     if (chat.error?.code === "quota_exceeded") chat = { ...chat, error: undefined };
@@ -1328,13 +1384,14 @@
   function pickModel(id: string) {
     if (chat.running || switching) return;
     clearDocumentCaret();
+    autoConv = null; // a model is a choice of its agent
     saveChoice({ model: id, effort: effortForModel(catalog, id, choice?.effort ?? null) });
     pickerOpen = false;
     composer?.focus();
   }
   function pickEffort(e: string) {
     if (chat.running || switching) return;
-    if (choice) saveChoice({ model: choice.model, effort: e });
+    if (choice) { autoConv = null; saveChoice({ model: choice.model, effort: e }); }
   }
   /** Edgemate's own / commands. */
   function local(cmd: string) {

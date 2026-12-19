@@ -108,3 +108,7 @@ jobs:
       - name: WebKitGTK install and sign-in boxes at 320 px (Linux, simulated IPC)
         if: matrix.os == 'ubuntu-22.04'
         run: EDGE_WIDTH=320 EDGE_CASE=install npm run test:focus
+
+      - name: WebKitGTK late start-agent fallback with the picker open (Linux, simulated IPC)
+        if: matrix.os == 'ubuntu-22.04'
+        run: EDGE_CASE=startfallback npm run test:focus

@@ -18,3 +18,25 @@ export function welcomeAgents(known: Known, agent: AgentKind): AgentKind[] {
   if (all.every((k) => known[k] === "not_found")) return all;
   return known[agent] === "not_found" ? [agent] : [];
 }
+
+const INSTALLED: AuthStatus[] = ["signed_in", "signed_out", "unknown"];
+
+/** The automatic start choice can be made: the default agent was read and is not missing, or
+ *  it is missing and every agent was read (so the fallback is known). */
+export function startResolved(defaultAgent: AgentKind, known: Known): boolean {
+  const d = known[defaultAgent];
+  if (d === undefined) return false;
+  if (d !== "not_found") return true;
+  return AGENTS.every((a) => known[a.kind] !== undefined);
+}
+
+/** The agent a new chat starts on: the default, unless its CLI is read as missing and another
+ *  agent's is installed. Then a signed-in agent (the last agent first, then Claude, Codex,
+ *  Antigravity); only when none is signed in, an installed one in the same order. */
+export function startAgent(defaultAgent: AgentKind, lastAgent: AgentKind | null, known: Known): AgentKind {
+  if (known[defaultAgent] !== "not_found") return defaultAgent;
+  const order = [lastAgent, ...AGENTS.map((a) => a.kind)].filter((k): k is AgentKind => !!k && k !== defaultAgent);
+  const signedIn = order.find((k) => known[k] === "signed_in");
+  if (signedIn) return signedIn;
+  return order.find((k) => known[k] && INSTALLED.includes(known[k]!)) ?? defaultAgent;
+}
