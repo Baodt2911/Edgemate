@@ -1,4 +1,42 @@
 // Injected into the same Xvfb view and simulated Tauri session as webkit-smoke.js.
+const AGY_URL = "https://antigravity.google/product/antigravity-cli";
+const CODEX_CMD = "npm install -g @openai/codex";
+const CLAUDE_CMD = "npm install -g @anthropic-ai/claude-code";
+// The size the text would take on one line, in the box's own font.
+function oneLine(code) {
+  const probe = document.createElement("span");
+  probe.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap;font:" + getComputedStyle(code).font;
+  probe.textContent = code.textContent;
+  document.body.appendChild(probe);
+  const { width, height } = probe.getBoundingClientRect();
+  probe.remove();
+  return { width, height };
+}
+// Install boxes (issue #4). Every text in `expected` must be shown in a measurable box inside root;
+// every box stays inside root, and root (and `outer`, the scroll panel around it) inside the dock.
+// A text that does not fit on one line wraps; one that fits stays on one line.
+function assertInstallBoxes(root, expected, where, outer = root) {
+  for (const el of [root, outer]) {
+    const r = el.getBoundingClientRect();
+    if (r.left < -1 || r.right > innerWidth + 1) throw Error(where + " lies outside the dock");
+  }
+  const area = root.getBoundingClientRect();
+  const codes = [...root.querySelectorAll(".hintcmd code")];
+  for (const text of expected) {
+    const code = codes.find((c) => c.textContent === text);
+    const r = code?.getBoundingClientRect();
+    if (!r || !r.width || !r.height) throw Error("no measurable install box for " + text + " in " + where);
+  }
+  for (const code of codes) {
+    const box = code.getBoundingClientRect(), text = code.textContent, style = getComputedStyle(code);
+    if (code.scrollWidth > code.clientWidth + 1 || box.left < area.left - 1 || box.right > area.right + 1) throw Error("an install command overflows in " + where + ": " + text);
+    const room = code.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const one = oneLine(code), textHeight = box.height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    const wraps = textHeight > one.height * 1.5;
+    if (one.width > room + 1 && !wraps) throw Error("a long install command did not wrap in " + where + ": " + text);
+    if (one.width <= room + 1 && wraps) throw Error("a command that fits wraps in " + where + ": " + text);
+  }
+}
 window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, deferReply, finishFolder }) => {
   const target = window.focusCase;
   const withOldChat = target === "switch-chat" || target === "preview";
@@ -349,6 +387,39 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     document.title = "WEBKIT PASS overlays";
     return;
   }
+  if (target === "install") {
+    // Antigravity is missing (the long install URL), Claude needs a manual sign-in, Codex works. Every place
+    // that prints an install or sign-in command keeps it inside its box: the empty chat's card, the picker's
+    // note, the sign-in prompt, Settings -> Provider and the chat's error box.
+    await until("agent card", () => q(".welcome .hintcmd code"));
+    assertInstallBoxes(q(".welcome"), [AGY_URL], "agent card");
+    await press("picker", q(".chipbtn"), () => q(".picker .pnote .hintcmd code"));
+    assertInstallBoxes(q(".picker .pnote"), [AGY_URL], "picker", q(".picker"));
+    key("Escape");
+    await until("picker closed", () => !q(".picker") && document.activeElement === box);
+    emit("open-settings");
+    await until("settings", () => q(".settings"));
+    await press("provider", all(".stabs button")[1], () => [...all(".pcard .hintcmd code")].some((c) => c.textContent === AGY_URL));
+    for (const card of all(".pcard")) assertInstallBoxes(card, [], "settings", q(".settings"));
+    const texts = [...all(".pcard .hintcmd code")].map((c) => c.textContent);
+    for (const want of [AGY_URL, "claude auth login"]) if (!texts.includes(want)) throw Error("Settings shows no box for " + want);
+    await press("back", q(".sback"), () => !q(".settings") && document.activeElement === box);
+    // The error box after a send to an agent that is gone.
+    type(box, "prompt");
+    await press("send", q(".send"), () => q(".ai") && box.value === "");
+    await until("turn end", () => !q(".model-chip").disabled);
+    emit("agent-event", { conv_id: window.__lastConv, type: "error", code: "not_found", hint: "command -v agy" });
+    await until("error box", () => [...all(".err .hintcmd code")].some((c) => c.textContent === AGY_URL));
+    assertInstallBoxes(q(".err"), [AGY_URL, "command -v agy"], "error box");
+    // Picking Claude (needs a manual sign-in) switches the chat's agent, so this comes last.
+    await press("picker again", q(".chipbtn"), () => q(".picker .pnote"));
+    await press("claude", all(".picker .ag")[0], () => q(".picker .pnote .signin .hintcmd code"));
+    assertInstallBoxes(q(".picker .pnote"), ["claude auth login"], "sign-in prompt", q(".picker"));
+    key("Escape");
+    await until("picker closed again", () => !q(".picker") && document.activeElement === box);
+    document.title = "WEBKIT PASS install";
+    return;
+  }
   if (target === "welcome") {
     // First launch with no agent CLI: nothing shows while the statuses load, then the start-up
     // reads say "not found" and the empty chat shows how to install each, inside the dock.
@@ -360,7 +431,14 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     const w = q(".welcome").getBoundingClientRect();
     if (w.right > innerWidth + 1 || w.left < 0) throw Error("the welcome overflows the dock");
     for (const c of all(".welcome code")) if (c.getBoundingClientRect().right > w.right + 1) throw Error("a command overflows: " + c.textContent);
+    // Every install command wraps inside its box and the card (issue #4).
+    assertInstallBoxes(q(".welcome"), [AGY_URL, CODEX_CMD, CLAUDE_CMD], "welcome");
     if (q(".welcome .wl-check").getBoundingClientRect().height > 30) throw Error("Check again wraps");
+    // The same boxes in the picker's note (the chosen agent is "not found").
+    await press("picker", q(".chipbtn"), () => q(".picker .pnote .hintcmd"));
+    assertInstallBoxes(q(".picker .pnote"), [CODEX_CMD], "picker", q(".picker"));
+    key("Escape");
+    await until("picker closed", () => !q(".picker") && document.activeElement === box);
     // Keyboard "Check again": Codex is found, the welcome goes, the focus is back on the editor.
     const check = q(".welcome .wl-check");
     const before = calls("refresh_provider"), catalogsBefore = calls("refresh_catalog");
@@ -372,6 +450,12 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     if (document.activeElement !== box) throw Error("focus was lost when the welcome went away");
     const anchor = getSelection().anchorNode;
     if (anchor && !anchor.isConnected) throw Error("a caret was left in the removed welcome");
+    // Settings -> Provider: opening it re-reads every CLI, so Codex is found now; the other two still show their install box.
+    emit("open-settings");
+    await until("settings", () => q(".settings"));
+    await press("provider", all(".stabs button")[1], () => [...all(".pcard .hintcmd code")].some((c) => c.textContent === AGY_URL) && [...all(".pcard .hintcmd code")].some((c) => c.textContent === CLAUDE_CMD));
+    for (const card of all(".pcard")) assertInstallBoxes(card, [], "settings", q(".settings"));
+    await press("back", q(".sback"), () => !q(".settings") && document.activeElement === box);
     document.title = "WEBKIT PASS welcome";
     return;
   }
