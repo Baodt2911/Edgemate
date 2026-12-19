@@ -4,7 +4,7 @@
   const keys = { toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" };
   const config = {
     language: "vi", default_agent: window.focusCase === "install" ? "agy" : "codex", last_agent: window.focusCase === "install" ? "agy" : "codex", default_cwd: "/mock",
-    dock_width: 420, choices: {}, show_quota: true, glass_opacity: 100, autostart: false, auto_update_check: true, permissions: { claude: "full", codex: "full", agy: "full" },
+    dock_width: 420, choices: {}, show_quota: true, glass_opacity: 100, autostart: false, auto_update_check: true, mac_push_windows: true, permissions: { claude: "full", codex: "full", agy: "full" },
     hotkey_toggle: keys.toggle, hotkey_new_chat: keys.new_chat, hotkey_model: keys.model,
   };
   // `install`: Antigravity is not installed (its install page is a long URL), Claude needs a manual sign-in, Codex works.
@@ -89,6 +89,8 @@
         case "quota_states": return quotas;
         case "update_state": return { state: "idle" };
         case "check_update": return { state: "up_to_date" };
+        case "mac_push_status": return "unsupported";
+        case "open_accessibility_settings": return null;
         case "install_update": return;
         case "refresh_quota": return quotas.find(q => q.agent === args.agent);
         case "refresh_provider": return window.focusCase === "install" ? installProvider(args.agent) : window.focusCase === "welcome"
