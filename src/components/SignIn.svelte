@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { t, type Lang } from "$lib/i18n";
-  import { agentMeta } from "$lib/agents";
-  import type { AgentKind, ProviderStatus } from "$lib/api";
+  import { t, type Lang } from "#lib/i18n";
+  import { agentMeta } from "#lib/agents";
+  import type { AgentKind, ProviderStatus } from "#lib/api";
 
   /** The sign-in prompt for one agent: a button, then "waiting", then (if nothing could be opened) the command. */
   let { lang, agent, status, tried = false, onlogin, oncancel, oncopy }: {

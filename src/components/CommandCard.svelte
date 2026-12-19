@@ -1,8 +1,8 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { agentMeta } from "$lib/agents";
-  import { t, type Lang } from "$lib/i18n";
-  import type { Card } from "$lib/commandCard";
+  import { agentMeta } from "#lib/agents";
+  import { t, type Lang } from "#lib/i18n";
+  import type { Card } from "#lib/commandCard";
   /** The answer to one of Edgemate's own `/` commands: local, never sent and never stored. */
   let { card, lang, onclose }: { card: Card; lang: Lang; onclose: () => void } = $props();
   const title = $derived(t(card.cmd === "usage" ? "cardUsage" : card.cmd === "status" ? "cardStatus" : "cardContext", lang));

@@ -1,8 +1,8 @@
 import { it, expect, vi, afterEach } from "vitest";
 import { mount, unmount, flushSync } from "svelte";
-import type { AppConfig, ProviderStatus } from "$lib/api";
+import type { AppConfig, ProviderStatus } from "#lib/api";
 
-vi.mock("$lib/api", () => ({
+vi.mock("#lib/api", () => ({
   setConfig: vi.fn(), chooseDefaultFolder: vi.fn(), setAutostart: vi.fn(), refreshProvider: vi.fn(() => new Promise(() => {})),
   logout: vi.fn(), setDockWidth: vi.fn(), setHotkey: vi.fn(), defaultHotkeys: vi.fn(() => Promise.resolve({})), setPermission: vi.fn(),
 }));

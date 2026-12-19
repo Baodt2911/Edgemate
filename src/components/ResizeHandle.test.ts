@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { mount, unmount, flushSync } from "svelte";
 
 const hidden = vi.hoisted(() => ({ fire: null as null | (() => void) }));
-vi.mock("$lib/api", () => ({ onDockHidden: (f: () => void) => { hidden.fire = f; return Promise.resolve(() => {}); } }));
+vi.mock("#lib/api", () => ({ onDockHidden: (f: () => void) => { hidden.fire = f; return Promise.resolve(() => {}); } }));
 const { default: ResizeHandle } = await import("./ResizeHandle.svelte");
 
 const B = { min_width: 320, max_width: 960 };

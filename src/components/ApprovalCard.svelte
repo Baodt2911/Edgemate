@@ -1,8 +1,8 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { t, type Lang } from "$lib/i18n";
-  import { rowVerb, toolRow } from "$lib/toolRow";
-  import type { ToolKind } from "$lib/activity";
+  import { t, type Lang } from "#lib/i18n";
+  import { rowVerb, toolRow } from "#lib/toolRow";
+  import type { ToolKind } from "#lib/activity";
   /** A permission request waiting for the user, inside the running answer (never a dialog). */
   let { lang, agentName, kind, title, always, once = true, busy, folder = null, onanswer }: {
     lang: Lang; agentName: string; kind: ToolKind; title: string; always: boolean;

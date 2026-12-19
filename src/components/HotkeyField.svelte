@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import { t, type Lang, type MsgKey } from "$lib/i18n";
-  import { isValidSpec, specFromEvent } from "$lib/hotkeys";
+  import { t, type Lang, type MsgKey } from "#lib/i18n";
+  import { isValidSpec, specFromEvent } from "#lib/hotkeys";
 
   /** One shortcut row: click, press the combination, it is saved. Esc cancels the recording only. */
   let { lang, label, value, defaultValue, onsave, onrecording, resetTick = 0, recording }: {

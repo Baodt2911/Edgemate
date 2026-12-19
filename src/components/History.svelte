@@ -1,10 +1,10 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { t, type Lang } from "$lib/i18n";
-  import { agentMeta } from "$lib/agents";
-  import { relativeTime, groupByDay } from "$lib/conversations";
-  import { AGENTS } from "$lib/agents";
-  import type { ConvSummary } from "$lib/api";
+  import { t, type Lang } from "#lib/i18n";
+  import { agentMeta } from "#lib/agents";
+  import { relativeTime, groupByDay } from "#lib/conversations";
+  import { AGENTS } from "#lib/agents";
+  import type { ConvSummary } from "#lib/api";
 
   let { lang, items, current, query, onquery, onopen, ondelete, ondeleteall, onmore, hasMore = false }: {
     lang: Lang; items: ConvSummary[]; current: string; query: string; hasMore?: boolean;

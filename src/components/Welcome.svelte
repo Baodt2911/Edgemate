@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { t, type Lang } from "$lib/i18n";
-  import { agentMeta } from "$lib/agents";
-  import type { AgentKind, InstallHint } from "$lib/api";
+  import { t, type Lang } from "#lib/i18n";
+  import { agentMeta } from "#lib/agents";
+  import type { AgentKind, InstallHint } from "#lib/api";
 
   /** The empty chat's install card: every agent on a first launch with no CLI (`agents` holds all
    *  three), or the chosen agent when only its CLI is missing. */

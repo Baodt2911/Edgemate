@@ -1,5 +1,5 @@
 <script lang="ts">
-  export type SuggestItem = { name: string; label: string; description?: string; insert: string; mark?: string; cmd?: import("$lib/slashCommands").SlashCommand };
+  export type SuggestItem = { name: string; label: string; description?: string; insert: string; mark?: string; cmd?: import("#lib/slashCommands").SlashCommand };
   let { head, items, sel, empty = "", onpick }: { head: string; items: SuggestItem[]; sel: number; empty?: string; onpick: (i: number) => void } = $props();
   let list: HTMLDivElement;
   $effect(() => {

@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { t, type Lang } from "$lib/i18n";
-  import { AGENTS, agentMeta } from "$lib/agents";
-  import type { AgentKind, ProviderStatus, QuotaState } from "$lib/api";
-  import { agentSummary, bestWindow, clock, weeklyWindow, planLabel, resetText, ringLevel, settleQuota, statusText, windowGroups, windowLabel } from "$lib/quota";
+  import { t, type Lang } from "#lib/i18n";
+  import { AGENTS, agentMeta } from "#lib/agents";
+  import type { AgentKind, ProviderStatus, QuotaState } from "#lib/api";
+  import { agentSummary, bestWindow, clock, weeklyWindow, planLabel, resetText, ringLevel, settleQuota, statusText, windowGroups, windowLabel } from "#lib/quota";
   import RingGauge from "./RingGauge.svelte";
 
   let { lang, agent, quotas, providers, now, show, onrefresh, open, ontoggle }: {

@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { t, type Lang } from "$lib/i18n";
-  import { installUpdate, type UpdateState } from "$lib/api";
+  import { t, type Lang } from "#lib/i18n";
+  import { installUpdate, type UpdateState } from "#lib/api";
 
   let { lang, update, dismissed, ondismiss, install = installUpdate }: {
     lang: Lang; update: UpdateState;

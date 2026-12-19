@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { t, type Lang } from "$lib/i18n";
-  import type { ContextState } from "$lib/api";
-  import { clock, contextLeft, contextPercent, fmtTokens, ringLevel } from "$lib/quota";
+  import { t, type Lang } from "#lib/i18n";
+  import type { ContextState } from "#lib/api";
+  import { clock, contextLeft, contextPercent, fmtTokens, ringLevel } from "#lib/quota";
   import RingGauge from "./RingGauge.svelte";
 
   let { lang, agentName, model, state: ctx, onnew, open, ontoggle }: {

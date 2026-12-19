@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { mount, unmount, flushSync, tick } from "svelte";
-import type { UpdateState } from "$lib/api";
+import type { UpdateState } from "#lib/api";
 
 const api = vi.hoisted(() => ({ installUpdate: vi.fn() }));
-vi.mock("$lib/api", () => api);
+vi.mock("#lib/api", () => api);
 const { default: UpdateBar } = await import("./UpdateBar.svelte");
 
 let app: ReturnType<typeof mount> | null = null;

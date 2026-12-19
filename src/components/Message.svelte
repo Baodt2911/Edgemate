@@ -1,14 +1,14 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { renderMarkdown } from "$lib/markdown";
-  import type { ActivitySummary } from "$lib/activity";
-  import { rowHidesSomething, rowsSummary, rowVerb, toolRow } from "$lib/toolRow";
-  import { noticeText, t, type Lang } from "$lib/i18n";
-  import { plainText, splitTokens } from "$lib/attachments";
-  import { agentMeta } from "$lib/agents";
-  import type { AgentKind, MsgStatus } from "$lib/api";
-  import type { AgentStatus, PlanStep, TaskInfo, ToolCall } from "$lib/chatStore";
-  import { liveActivity, planProgress, turnTimeLabel } from "$lib/turnStatus";
+  import { renderMarkdown } from "#lib/markdown";
+  import type { ActivitySummary } from "#lib/activity";
+  import { rowHidesSomething, rowsSummary, rowVerb, toolRow } from "#lib/toolRow";
+  import { noticeText, t, type Lang } from "#lib/i18n";
+  import { plainText, splitTokens } from "#lib/attachments";
+  import { agentMeta } from "#lib/agents";
+  import type { AgentKind, MsgStatus } from "#lib/api";
+  import type { AgentStatus, PlanStep, TaskInfo, ToolCall } from "#lib/chatStore";
+  import { liveActivity, planProgress, turnTimeLabel } from "#lib/turnStatus";
 
   let { role, text, agentName = "", agent = null, modelName = "", status = "done", activity = { commands: 0, files: 0, others: 0 }, running = false, lang, images = [], paths = [], onimage, tools = [], startedAt, elapsedMs, thinking = false, now = Date.now(), tasks = [], plan, agentStatus, from = null, folder = null }: {
     role: "user" | "assistant" | "notice"; text: string; agentName?: string; agent?: AgentKind | null; modelName?: string; status?: MsgStatus; activity?: ActivitySummary; running?: boolean; lang: Lang;

@@ -24,7 +24,7 @@ const fake = {
   login: vi.fn(),
   cancelLogin: vi.fn(),
 };
-vi.mock("$lib/api", async () => {
+vi.mock("#lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
   return {
     recoveryReady: async () => {},

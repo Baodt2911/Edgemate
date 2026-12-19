@@ -1,16 +1,16 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { mentionFor } from "$lib/mentions";
+  import { mentionFor } from "#lib/mentions";
   import { tick, untrack } from "svelte";
-  import { t, type Lang, type MsgKey } from "$lib/i18n";
-  import { composerHeight } from "$lib/composerSize";
-  import { checkImage, fill, hasPlace, hasPlaces, removeImage, reserve, syncTokens, MAX_IMAGES, type Att } from "$lib/attachments";
-  import * as api from "$lib/api";
-  import { acceptAt, rank, trigger, type Trigger } from "$lib/autocomplete";
-  import { classify, commandsFor, dockCommands, type SlashCommand } from "$lib/slashCommands";
+  import { t, type Lang, type MsgKey } from "#lib/i18n";
+  import { composerHeight } from "#lib/composerSize";
+  import { checkImage, fill, hasPlace, hasPlaces, removeImage, reserve, syncTokens, MAX_IMAGES, type Att } from "#lib/attachments";
+  import * as api from "#lib/api";
+  import { acceptAt, rank, trigger, type Trigger } from "#lib/autocomplete";
+  import { classify, commandsFor, dockCommands, type SlashCommand } from "#lib/slashCommands";
   import UnknownCommandBar from "./UnknownCommandBar.svelte";
-  import { browse, IDLE, type Browse } from "$lib/inputHistory";
-  import { submitDraft } from "$lib/draft";
+  import { browse, IDLE, type Browse } from "#lib/inputHistory";
+  import { submitDraft } from "#lib/draft";
   import Suggest, { type SuggestItem } from "./Suggest.svelte";
 
   let { sent = [], onDraftChange = () => {}, onneed = () => {}, onorphan = () => {}, dragging = false, lang, agent, agentName, chip = "", chipLocked = false, onchip = () => {}, folderLabel, folderLocked = false, running = false, commands = [], skills = null, cwd = "", onsend, onstop, onfolder, onerror, onimage, oncommand, rings, onqueue = () => false, onsendnow = () => false, onsendfirst = () => {} }: {

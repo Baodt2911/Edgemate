@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { canDismiss } from "$lib/focusReturn";
-  import { t, type Lang } from "$lib/i18n";
+  import { canDismiss } from "#lib/focusReturn";
+  import { t, type Lang } from "#lib/i18n";
   let { url, label = "", lang, onclose }: { url: string | null; label?: string; lang: Lang; onclose: () => void } = $props();
 
   // Esc closes the image, not the dock: handled in the capture phase before the dock's own Esc.

@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { t, type Lang, type MsgKey } from "$lib/i18n";
-  import { AGENTS, agentMeta } from "$lib/agents";
+  import { t, type Lang, type MsgKey } from "#lib/i18n";
+  import { AGENTS, agentMeta } from "#lib/agents";
   import HotkeyField from "./HotkeyField.svelte";
-  import * as api from "$lib/api";
-  import { planLabel } from "$lib/quota";
-  import { checkCliCmd } from "$lib/install";
-  import { isMac } from "$lib/browserChrome";
-  import { MODE_LABEL, modesFor } from "$lib/permissions";
-  import type { AgentKind, AppConfig, InstallHint, PermissionMode, ProviderStatus } from "$lib/api";
+  import * as api from "#lib/api";
+  import { planLabel } from "#lib/quota";
+  import { checkCliCmd } from "#lib/install";
+  import { isMac } from "#lib/browserChrome";
+  import { MODE_LABEL, modesFor } from "#lib/permissions";
+  import type { AgentKind, AppConfig, InstallHint, PermissionMode, ProviderStatus } from "#lib/api";
 
   /** The settings panel (over the chat). Every change is saved at once; the page shows the config Rust returns. */
   let { initialTab = "general", lang, cfg, providers, bounds, glassAvailable, confirming = $bindable(null), resetTick = 0, onrecording, onglasspreview, onclose, onconfig, onprovider, onlogin, oncancel, ontoast, hints = {} }: {
