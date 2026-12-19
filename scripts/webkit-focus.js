@@ -391,6 +391,13 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     // Antigravity is missing (the long install URL), Claude needs a manual sign-in, Codex works. Every place
     // that prints an install or sign-in command keeps it inside its box: the empty chat's card, the picker's
     // note, the sign-in prompt, Settings -> Provider and the chat's error box.
+    // A new chat starts on an installed agent (Codex here), so choose Antigravity to get its card.
+    await press("picker first", q(".chipbtn"), () => q(".picker .ag"));
+    const agy = [...all(".picker .ag")].find((b) => /Antigravity/.test(b.textContent));
+    if (!agy) throw Error("no Antigravity in the picker");
+    await press("antigravity", agy, () => q(".picker .pnote .hintcmd code"));
+    key("Escape");
+    await until("picker closed first", () => !q(".picker") && document.activeElement === box);
     await until("agent card", () => q(".welcome .hintcmd code"));
     assertInstallBoxes(q(".welcome"), [AGY_URL], "agent card");
     await press("picker", q(".chipbtn"), () => q(".picker .pnote .hintcmd code"));
