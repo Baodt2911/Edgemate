@@ -60,7 +60,7 @@
         // `welcome`: a first launch with no agent CLI. Like Rust, the snapshot is "loading" and the
         // start-up reads arrive as events (sent by the case); "Check again" then finds Codex. `startfallback` uses the same loading snapshot.
         case "provider_status": return ["welcome", "startfallback"].includes(window.focusCase)
-          ? ["agy", "codex", "claude"].map(agent => ({ agent, auth_status: "loading", version: null, plan: null, login: "idle" })) : [];
+          ? ["agy", "codex", "claude"].map(agent => ({ agent, auth_status: "loading", version: null, plan: null, login: "idle" })) : ["agy", "codex", "claude"].map(agent => ({ agent, auth_status: "signed_in", version: "1.0", plan: null, login: "idle" }));
         case "list_conversations": return strict && !deleted && !args.offset && "A".includes(args.query)
           ? [{id:"a",title:"A",agent:"codex",updated_at:Date.now()}] : [];
         case "delete_conversation": deleted = true; emit("conversation-deleted",args.id); return;
