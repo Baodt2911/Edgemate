@@ -4,6 +4,8 @@ pub mod geometry;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "macos")]
+pub mod macos_ax;
 pub mod platform;
 pub mod push;
 pub mod stub;

@@ -116,6 +116,8 @@ pub struct AppConfig {
     pub permissions: Permissions,
     /// Look for a newer Edgemate release on GitHub at start and once a day.
     pub auto_update_check: bool,
+    /// macOS: move other windows out of the dock's strip while it shows (needs Accessibility).
+    pub mac_push_windows: bool,
 }
 
 /// Default keyboard shortcuts for an operating system.
@@ -161,6 +163,7 @@ impl Default for AppConfig {
             autostart: false,
             permissions: Permissions::default(),
             auto_update_check: true,
+            mac_push_windows: true,
         }
     }
 }
@@ -174,6 +177,7 @@ pub struct ConfigPatch {
     pub glass_opacity: Option<u8>,
     pub show_quota: Option<bool>,
     pub auto_update_check: Option<bool>,
+    pub mac_push_windows: Option<bool>,
 }
 
 /// `current` with the patch applied; everything the patch does not name is kept.
@@ -184,6 +188,7 @@ pub fn apply_patch(current: &AppConfig, p: ConfigPatch) -> AppConfig {
     if let Some(v) = p.glass_opacity { c.glass_opacity = v.min(100); }
     if let Some(v) = p.show_quota { c.show_quota = v; }
     if let Some(v) = p.auto_update_check { c.auto_update_check = v; }
+    if let Some(v) = p.mac_push_windows { c.mac_push_windows = v; }
     c
 }
 
@@ -358,6 +363,20 @@ mod tests {
         let n = apply_patch(&cur, ConfigPatch { auto_update_check: Some(false), ..Default::default() });
         assert!(!n.auto_update_check);
         assert_eq!(AppConfig { auto_update_check: true, ..n }, cur);
+    }
+
+    #[test]
+    fn old_config_without_the_push_switch_loads_it_on() {
+        let c: AppConfig = serde_json::from_str(r#"{"show_quota":false}"#).unwrap();
+        assert!(c.mac_push_windows);
+    }
+
+    #[test]
+    fn patch_sets_the_push_switch() {
+        let cur = AppConfig::default();
+        let n = apply_patch(&cur, ConfigPatch { mac_push_windows: Some(false), ..Default::default() });
+        assert!(!n.mac_push_windows);
+        assert_eq!(AppConfig { mac_push_windows: true, ..n }, cur);
     }
 
     #[test]

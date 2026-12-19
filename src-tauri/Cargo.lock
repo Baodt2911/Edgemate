@@ -1015,6 +1015,8 @@ dependencies = [
  "arboard",
  "async-trait",
  "base64 0.22.1",
+ "core-foundation",
+ "core-foundation-sys",
  "dirs 6.0.0",
  "gtk",
  "ignore",

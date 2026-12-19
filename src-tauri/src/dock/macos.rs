@@ -6,7 +6,9 @@
 #![cfg(target_os = "macos")]
 
 use super::geometry::{Rect, Step};
+use super::macos_ax;
 use super::platform::{DockPlatform, GlassMode};
+use super::push::Frame;
 use super::stub::monitor_work_area;
 use super::{
     logical_screen_width, min_width_for, physical_width, plan_resize, work_area_dock_rect, Placement, CURRENT, LIVE, PENDING,
@@ -17,14 +19,60 @@ use objc2_app_kit::{
     NSApplication, NSFloatingWindowLevel, NSNormalWindowLevel, NSResponder, NSWindow,
     NSWindowCollectionBehavior,
 };
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Emitter, LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow};
 use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectState};
 
 pub struct MacDock;
 
 pub static MACOS: MacDock = MacDock;
+
+/// The Accessibility prompt is shown at most once per run, so a refused permission never loops.
+static PROMPTED: AtomicBool = AtomicBool::new(false);
+
+fn push_enabled(app: &AppHandle) -> bool {
+    app.state::<crate::AppState>().config.lock().unwrap().mac_push_windows
+}
+
+/// The dock's screen (visible frame) and strip width in points, from physical pixels.
+fn points(work: Rect, rect: Rect, scale: f64) -> (Frame, f64) {
+    let s = scale.max(0.1);
+    let screen = Frame { x: work.x as f64 / s, y: work.y as f64 / s, w: work.w as f64 / s, h: work.h as f64 / s };
+    (screen, rect.w as f64 / s)
+}
+
+/// Move other windows out of the strip when the switch is on and Accessibility allows it.
+/// True when it ran (the edge counts as reserved then).
+fn make_room(app: &AppHandle, work: Rect, rect: Rect, scale: f64) -> bool {
+    if !push_enabled(app) {
+        return false;
+    }
+    let prompt = !PROMPTED.swap(true, Ordering::SeqCst);
+    if !macos_ax::trusted(prompt) {
+        return false;
+    }
+    let (screen, dock_w) = points(work, rect, scale);
+    macos_ax::push_aside(screen, dock_w);
+    true
+}
+
+/// The Settings switch changed while the dock may be showing: put the windows back, or push them now.
+pub fn set_push_enabled(app: &AppHandle, on: bool) {
+    let Some(rect) = (*CURRENT.lock().unwrap()).map(|p| p.rect) else { return };
+    let reserved = if on {
+        match MACOS.work_area(app) {
+            Some((work, _, scale)) => make_room(app, work, rect, scale),
+            None => false,
+        }
+    } else {
+        macos_ax::put_back();
+        false
+    };
+    if let Some(p) = CURRENT.lock().unwrap().as_mut() {
+        p.reserved = reserved;
+    }
+}
 
 fn ns_window(win: &WebviewWindow) -> Option<&NSWindow> {
     let ptr = win.ns_window().ok()?;
@@ -110,6 +158,11 @@ impl DockPlatform for MacDock {
         *LIVE.lock().unwrap() = Some(rect);
         let screen = (monitor.x.max(0) as u32 + monitor.w, monitor.y.max(0) as u32 + monitor.h);
         *CURRENT.lock().unwrap() = Some(Placement { rect, monitor, screen, reserved: false });
+        // Others are moved before the dock appears, so nothing is seen under it.
+        let reserved = make_room(app, work, rect, scale);
+        if let Some(p) = CURRENT.lock().unwrap().as_mut() {
+            p.reserved = reserved;
+        }
 
         let _ = win.show();
         make_panel(win);
@@ -122,6 +175,7 @@ impl DockPlatform for MacDock {
     }
 
     fn hide(&self, _app: &AppHandle, win: &WebviewWindow) {
+        macos_ax::put_back();
         *CURRENT.lock().unwrap() = None;
         *LIVE.lock().unwrap() = None;
         PENDING.store(0, Ordering::SeqCst);
@@ -141,7 +195,7 @@ impl DockPlatform for MacDock {
     }
 
     fn resize(&self, app: &AppHandle, win: &WebviewWindow, width_logical: u32, final_commit: bool) -> Option<Rect> {
-        let (_, monitor, scale) = self.work_area(app)?;
+        let (work, monitor, scale) = self.work_area(app)?;
         let phys_w = physical_width(width_logical, scale, monitor.w);
         let bounds = dock_bounds_for(logical_screen_width(monitor.w, scale));
         let _ = win.set_min_size(Some(LogicalSize::new(min_width_for(width_logical, &bounds) as f64, 200.0)));
@@ -163,14 +217,24 @@ impl DockPlatform for MacDock {
         if !final_commit {
             return Some(new);
         }
-        if let Some(p) = CURRENT.lock().unwrap().as_mut() {
-            p.rect = new;
+        let reserved = {
+            let mut cur = CURRENT.lock().unwrap();
+            cur.as_mut().map(|p| {
+                p.rect = new;
+                p.reserved
+            })
+        };
+        if reserved == Some(true) {
+            let (screen, dock_w) = points(work, new, scale);
+            macos_ax::refit_all(screen, dock_w);
         }
         let _ = app.emit("dock-resized", ());
         Some(new)
     }
 
-    fn quit(&self, _app: &AppHandle, _win: &WebviewWindow) {}
+    fn quit(&self, _app: &AppHandle, _win: &WebviewWindow) {
+        macos_ax::put_back();
+    }
 
     fn work_area(&self, app: &AppHandle) -> Option<(Rect, Rect, f64)> {
         monitor_work_area(app)
