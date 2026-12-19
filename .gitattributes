@@ -1,0 +1,5 @@
+# Shell scripts and git hooks run under Bash on every OS (Git Bash, WSL, Linux, macOS): keep LF.
+*.sh text eol=lf
+.githooks/* text eol=lf
+# Signed test packages: their bytes are what the signatures cover, never convert them.
+scripts/fixtures/** -text

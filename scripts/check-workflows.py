@@ -37,43 +37,106 @@ def check_uses_and_secrets(data: dict, text: str, name: str, allowed: tuple = ("
                 assert SHA_RE.match(uses.strip()), f"{name} job {jname}: uses not pinned to 40-hex SHA: {uses!r}"
 
 
-def check_ci() -> None:
-    ci, text = load_yaml(CI_PATH)
+STEPS_PATH = ROOT / "scripts" / "ci-steps.sh"
+LOCAL_PATH = ROOT / "scripts" / "ci-local.sh"
+LINUX_IF = "matrix.os == 'ubuntu-22.04'"
+STEP_RUN = re.compile(r"^bash scripts/ci-steps\.sh ([a-z][a-z0-9-]*)$")
+# Keys a ci-steps step may have: anything else (env, working-directory, continue-on-error, ...)
+# would make CI run the step differently from ci-local.sh.
+STEP_KEYS = {"name", "if", "shell", "run"}
+
+
+def step_lists(steps_text: str) -> tuple[list, list]:
+    def words(var: str) -> list:
+        m = re.search(rf'^{var}="([a-z0-9 -]*)"$', steps_text, re.M)
+        assert m, f"ci-steps.sh lacks {var}"
+        return m.group(1).split()
+
+    return words("ALL_STEPS"), words("LINUX_STEPS")
+
+
+def check_ci(ci_path=CI_PATH, steps_path=STEPS_PATH, local_path=LOCAL_PATH) -> None:
+    ci, text = load_yaml(ci_path)
     assert ci.get("permissions") == {"contents": "read"}, f"ci.yml permissions: {ci.get('permissions')}"
     check_uses_and_secrets(ci, text, "ci.yml")
 
     jobs = ci.get("jobs", {})
-    assert jobs, "ci.yml has no jobs"
-    all_runs = []
-    os_set = set()
-    for job in jobs.values():
-        matrix = job.get("strategy", {}).get("matrix", {})
-        for entry in matrix.get("os", []) + [x.get("os") for x in matrix.get("include", []) if isinstance(x, dict)]:
-            if entry:
-                os_set.add(entry)
-        for step in job.get("steps", []):
-            if "run" in step:
-                all_runs.append(step["run"])
+    assert len(jobs) == 1, f"ci.yml must have one job, has {list(jobs)}"
+    job = next(iter(jobs.values()))
+    os_set = set(job.get("strategy", {}).get("matrix", {}).get("os", []))
+    assert os_set == {"ubuntu-22.04", "windows-latest", "macos-latest"}, f"CI matrix OSes: {os_set}"
 
-    assert {"ubuntu-22.04", "windows-latest", "macos-latest"}.issubset(os_set), f"CI matrix OSes: {os_set}"
-    joined = "\n".join(all_runs)
-    for required in ["npm ci", "npm run check", "cargo test", "cargo build", "check-release-version.sh"]:
-        assert required in joined, f"ci.yml missing required command: {required}"
-    assert "npm run test -- --maxWorkers=50%" in joined
-    assert "npx vitest run" not in joined
-    assert "npm run test:webkit" in joined
-    assert "EDGE_CASE=preview" in joined
-    assert "live_cli" in joined, "ci.yml must explicitly exclude live_cli from cargo test"
-    assert "--test live_cli" not in joined, "ci.yml must never run --test live_cli"
-    # The WebKitGTK fixture only describes Linux: no other OS may claim it.
-    for job in jobs.values():
-        for step in job.get("steps", []):
-            if "webkit" in str(step.get("run", "")).lower() or "EDGE_CASE" in str(step.get("run", "")):
-                assert "ubuntu" in str(step.get("if", "")), f"WebKitGTK step must be Linux only: {step.get('name')}"
+    steps_raw = steps_path.read_bytes()
+    assert b"\r" not in steps_raw, "ci-steps.sh must have LF line endings"
+    steps_text = steps_raw.decode("utf-8")
+    all_steps, linux_steps = step_lists(steps_text)
+    for name in all_steps + linux_steps:
+        assert re.search(rf"^    {re.escape(name)}\)", steps_text, re.M), f"ci-steps.sh has no case for step {name}"
+    assert len(set(all_steps + linux_steps)) == len(all_steps + linux_steps), "ci-steps.sh lists a step twice"
+
+    # ci.yml runs exactly ALL_STEPS on every OS, then LINUX_STEPS on Ubuntu only, one per step, in order.
+    ran = []
+    for step in job.get("steps", []):
+        if "run" not in step:
+            continue
+        if step.get("name") == "Install Linux dependencies":
+            assert step.get("if") == LINUX_IF, "the apt step must be Linux only"
+            continue
+        extra = set(step) - STEP_KEYS
+        assert not extra, f"ci.yml step {step.get('name')!r} has {sorted(extra)}: ci-local.sh would run it differently"
+        assert step.get("shell") == "bash", f"ci.yml step {step.get('name')!r} must use shell: bash"
+        m = STEP_RUN.match(str(step["run"]).strip())
+        assert m, f"ci.yml step {step.get('name')!r} must run one ci-steps.sh step, runs {step['run']!r}"
+        ran.append((m.group(1), step.get("if")))
+    expected = [(s, None) for s in all_steps] + [(s, LINUX_IF) for s in linux_steps]
+    assert ran == expected, f"ci.yml steps {ran} differ from ci-steps.sh {expected}"
+
+    # The commands themselves.
+    for required in ["npm ci", "npm run check", "cargo test --locked", "cargo build --locked", "check-release-version.sh",
+                     "npm run test -- --maxWorkers=50%", "npm run test:webkit", "/usr/bin/python3 scripts/check-workflows.py"]:
+        assert required in steps_text, f"ci-steps.sh missing required command: {required}"
+    assert "npx vitest run" not in steps_text
+    for case in ("preview", "approval", "welcome"):
+        assert f"focus-{case}" in linux_steps, f"ci-steps.sh missing the {case} focus case"
+    # Each focus-<case>[-<width>] step runs exactly that case (at that width).
+    for name in linux_steps:
+        m = re.fullmatch(r"focus-([a-z]+)(?:-(\d+))?", name)
+        if not m:
+            continue
+        body = re.search(rf"^    {re.escape(name)}\)(.*?);;", steps_text, re.M | re.S).group(1).strip()
+        want = (f"EDGE_WIDTH={m.group(2)} " if m.group(2) else "") + f"EDGE_CASE={m.group(1)} npm run test:focus"
+        assert body == want, f"ci-steps.sh step {name} runs {body!r}, expected {want!r}"
+    assert '"$name" = "live_cli"' in steps_text, "ci-steps.sh must explicitly exclude live_cli from cargo test"
+    assert "--test live_cli" not in steps_text, "ci-steps.sh must never run --test live_cli"
+    # WebKitGTK and anything run through EDGE_CASE only describe Linux.
+    for name in all_steps:
+        body = re.search(rf"^    {re.escape(name)}\)(.*?);;", steps_text, re.M | re.S).group(1)
+        assert "webkit" not in body.lower() and "EDGE_CASE" not in body, f"WebKitGTK step {name} must be in LINUX_STEPS"
+
+    # ci-local.sh runs the lists of the tested commit's ci-steps.sh, the Linux one only on Linux.
+    local_raw = local_path.read_bytes()
+    assert b"\r" not in local_raw, "ci-local.sh must have LF line endings"
+    # Indentation does not matter: compare the lines stripped.
+    local = "\n".join(line.strip() for line in local_raw.decode("utf-8").splitlines()) + "\n"
+    for needed in ['bash "$WT/scripts/ci-steps.sh" --list', 'bash "$WT/scripts/ci-steps.sh" $all_steps',
+                   'bash "$WT/scripts/ci-steps.sh" $linux_steps', "SKIPPED (Linux only): %s"]:
+        assert needed in local, f"ci-local.sh lacks {needed!r}"
+    gate = 'if [ "$LINUX" = 1 ]; then\n# shellcheck disable=SC2086\nbash "$WT/scripts/ci-steps.sh" $linux_steps'
+    common = 'bash "$WT/scripts/ci-steps.sh" $all_steps\n'
+    assert gate in local and common in local and local.index(common) < local.index(gate), \
+        "ci-local.sh must run ALL_STEPS, then LINUX_STEPS inside the Linux gate"
+
     qa = (ROOT / "docs/testing/hardware-checklist.md").read_text(encoding="utf-8")
     for runtime in ["WebKitGTK", "WebView2", "WKWebView"]:
         assert any(runtime in line and "NOT RUN" in line for line in qa.splitlines()), f"checklist lacks NOT RUN row for {runtime}"
     assert "SIMULATED PASS" in qa
+
+
+def check_line_endings() -> None:
+    """Bash refuses CRLF scripts on Linux: every tracked shell script and hook is LF."""
+    paths = list((ROOT / "scripts").glob("*.sh")) + list((ROOT / ".githooks").glob("*"))
+    for path in paths:
+        assert b"\r" not in path.read_bytes(), f"{path.relative_to(ROOT)} has CRLF line endings"
 
 
 def check_release() -> None:
@@ -164,11 +227,13 @@ def check_release() -> None:
 
 def main() -> int:
     check_ci()
+    check_line_endings()
     check_release()
     # The release verifier's own tests.
     import subprocess, sys
-    subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "test_verify_updater_release.py")], check=True)
-    print("PASS: ci.yml and release.yml validated")
+    for tests in ("test_verify_updater_release.py", "test_check_workflows.py"):
+        subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / tests)], check=True)
+    print("PASS: ci.yml, ci-steps.sh, ci-local.sh and release.yml validated")
     return 0
 
 

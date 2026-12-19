@@ -13,3 +13,4 @@ vite.config.ts.timestamp-*
 
 # Impeccable design-tool local state
 .impeccable/
+__pycache__/

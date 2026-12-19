@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# edgemate-ci-local-hook
+# Lets a push out only when every commit it sends as a branch or tag tip passed scripts/ci-local.sh
+# in this repository (any of its worktrees). Install it with: bash scripts/ci-local.sh --install-hook
+# A pre-push hook that was there before is kept as pre-push.local and runs after this check.
+set -euo pipefail
+
+ledger="$(git rev-parse --git-common-dir)/ci-local-passed"
+zero="0000000000000000000000000000000000000000"
+updates="$(cat)"
+missing=""
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -n "${local_sha:-}" ] || continue
+  [ "$local_sha" = "$zero" ] && continue # a deletion sends no code
+  if ! sha="$(git rev-parse --verify --quiet "$local_sha^{commit}" 2>/dev/null)"; then
+    printf 'pre-push: %s points to a %s, not a commit; not pushed\n' "$remote_ref" "$(git cat-file -t "$local_sha")" >&2
+    exit 1
+  fi
+  if ! { [ -f "$ledger" ] && grep -q "^$sha " "$ledger"; }; then
+    missing="$missing  $remote_ref <- $sha\n"
+  fi
+done <<EOF
+$updates
+EOF
+
+if [ -n "$missing" ]; then
+  printf 'pre-push: local CI has not passed on:\n%b' "$missing" >&2
+  printf 'Run: bash scripts/ci-local.sh <commit> (CLAUDE.md, "Pushing").\n' >&2
+  exit 1
+fi
+
+chained="$(dirname "$0")/pre-push.local"
+if [ -x "$chained" ]; then
+  printf '%s\n' "$updates" | "$chained" "$@"
+fi

@@ -29,7 +29,7 @@ jobs:
           sudo apt-get install -y \
             build-essential curl wget file libxdo-dev libssl-dev \
             libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils \
-            xvfb xauth dbus dbus-daemon python3-gi python3-xlib gir1.2-atspi-2.0 at-spi2-core \
+            xvfb xauth dbus dbus-daemon python3-gi python3-xlib python3-yaml gir1.2-atspi-2.0 at-spi2-core \
             gir1.2-gtk-3.0 gir1.2-webkit2-4.1
 
       - name: Setup Node.js
@@ -46,69 +46,77 @@ jobs:
         with:
           workspaces: src-tauri
 
+      # Every command lives in scripts/ci-steps.sh, which scripts/ci-local.sh runs too.
       - name: Check package versions
         shell: bash
-        run: bash scripts/check-release-version.sh
+        run: bash scripts/ci-steps.sh versions
 
       - name: Install npm dependencies
-        run: npm ci
+        shell: bash
+        run: bash scripts/ci-steps.sh npm-ci
 
       - name: Svelte check
-        run: npm run check
+        shell: bash
+        run: bash scripts/ci-steps.sh svelte-check
 
       - name: Frontend tests
         shell: bash
-        run: npm run test -- --maxWorkers=50%
+        run: bash scripts/ci-steps.sh frontend-tests
 
       - name: Rust tests (excluding live_cli)
         shell: bash
-        run: |
-          set -euo pipefail
-          cargo test --manifest-path src-tauri/Cargo.toml --lib
-          for f in src-tauri/tests/*.rs; do
-            name="$(basename "$f" .rs)"
-            if [ "$name" = "live_cli" ]; then
-              continue
-            fi
-            cargo test --manifest-path src-tauri/Cargo.toml --test "$name"
-          done
+        run: bash scripts/ci-steps.sh rust-tests
 
       - name: Rust build
-        run: cargo build --manifest-path src-tauri/Cargo.toml
+        shell: bash
+        run: bash scripts/ci-steps.sh rust-build
 
-      # WebKitGTK on Xvfb with mocked IPC. It says nothing about WebView2 or WKWebView.
+      - name: Workflow checks (Linux)
+        if: matrix.os == 'ubuntu-22.04'
+        shell: bash
+        run: bash scripts/ci-steps.sh workflow-checks
+
       - name: Build frontend for WebKitGTK checks
         if: matrix.os == 'ubuntu-22.04'
-        run: npm run build
+        shell: bash
+        run: bash scripts/ci-steps.sh frontend-build
 
       - name: WebKitGTK smoke (Linux, simulated IPC)
         if: matrix.os == 'ubuntu-22.04'
-        run: npm run test:webkit
+        shell: bash
+        run: bash scripts/ci-steps.sh webkit-smoke
 
       - name: WebKitGTK image preview focus (Linux, simulated IPC)
         if: matrix.os == 'ubuntu-22.04'
-        run: EDGE_CASE=preview npm run test:focus
+        shell: bash
+        run: bash scripts/ci-steps.sh focus-preview
 
       - name: WebKitGTK permission card focus (Linux, simulated IPC)
         if: matrix.os == 'ubuntu-22.04'
-        run: EDGE_CASE=approval npm run test:focus
+        shell: bash
+        run: bash scripts/ci-steps.sh focus-approval
 
       - name: WebKitGTK first-launch welcome focus (Linux, simulated IPC)
         if: matrix.os == 'ubuntu-22.04'
-        run: EDGE_CASE=welcome npm run test:focus
+        shell: bash
+        run: bash scripts/ci-steps.sh focus-welcome
 
       - name: WebKitGTK first-launch welcome wraps install commands at 320 px (Linux, simulated IPC)
         if: matrix.os == 'ubuntu-22.04'
-        run: EDGE_WIDTH=320 EDGE_CASE=welcome npm run test:focus
+        shell: bash
+        run: bash scripts/ci-steps.sh focus-welcome-320
 
       - name: WebKitGTK install and sign-in boxes (Linux, simulated IPC)
         if: matrix.os == 'ubuntu-22.04'
-        run: EDGE_CASE=install npm run test:focus
+        shell: bash
+        run: bash scripts/ci-steps.sh focus-install
 
       - name: WebKitGTK install and sign-in boxes at 320 px (Linux, simulated IPC)
         if: matrix.os == 'ubuntu-22.04'
-        run: EDGE_WIDTH=320 EDGE_CASE=install npm run test:focus
+        shell: bash
+        run: bash scripts/ci-steps.sh focus-install-320
 
       - name: WebKitGTK late start-agent fallback with the picker open (Linux, simulated IPC)
         if: matrix.os == 'ubuntu-22.04'
-        run: EDGE_CASE=startfallback npm run test:focus
+        shell: bash
+        run: bash scripts/ci-steps.sh focus-startfallback

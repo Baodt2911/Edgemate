@@ -1,0 +1,142 @@
+name: Bug report
+description: Something in Edgemate does not work as it should.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. One bug per issue, please. Search the [open issues](https://github.com/Baodt2911/Edgemate/issues) first; if yours is there, add what is new to it instead.
+        Do not paste API keys, tokens or private chat content.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What goes wrong, in one or two sentences.
+      placeholder: Every new chat opens on Antigravity although only Claude is installed.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Edgemate version
+      description: The version in the file name of the package you installed (or `apt show edgemate` on Linux, Apps and features on Windows). For a build from source, give the commit (`git rev-parse --short HEAD`).
+      placeholder: 0.2.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux (X11)
+        - Linux (Wayland)
+        - Windows
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+    validations:
+      required: true
+
+  - type: input
+    id: os-details
+    attributes:
+      label: OS version and desktop
+      description: Distribution and version, and on Linux the desktop or window manager.
+      placeholder: Ubuntu 24.04, GNOME 46 / Windows 11 23H2 / macOS 15.2
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: How Edgemate was installed
+      options:
+        - .deb
+        - .AppImage
+        - Windows .msi
+        - Windows .exe (NSIS)
+        - macOS .dmg
+        - Built from source (npm run tauri dev or tauri build)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: agents
+    attributes:
+      label: Agent involved
+      description: The agent the chat was on when it happened.
+      multiple: true
+      options:
+        - Claude (claude)
+        - Codex (codex)
+        - Antigravity (agy)
+        - None / not agent-related
+    validations:
+      required: true
+
+  - type: textarea
+    id: cli-versions
+    attributes:
+      label: Agent CLIs on this machine
+      description: For each CLI, say whether it is installed, its version, and whether you are signed in. Run `claude --version`, `codex --version`, `agy --version` in a terminal.
+      placeholder: |
+        claude 2.3.1, signed in (~/.local/bin/claude)
+        codex: not installed
+        agy: not installed
+      render: text
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start from launching Edgemate. Say whether it happens every time.
+      placeholder: |
+        1. Launch Edgemate from the app menu.
+        2. Click New chat.
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happens
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots or recording
+      description: Drag images or a short video here. Crop out anything private.
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and app files
+      description: |
+        Terminal output if you started Edgemate from a terminal, and the relevant parts of `config.json` or `catalog.json` if they matter. They live in Edgemate's app folders (identifier `io.github.baodt2911.edgemate`):
+        Linux `~/.config/` and `~/.local/share/`, Windows `%APPDATA%`, macOS `~/Library/Application Support/`.
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues and this is not a duplicate.
+          required: true
+        - label: I reproduced it on the latest release (or say in the summary why not).
+          required: false
+        - label: I removed keys, tokens and private content from everything above.
+          required: true
