@@ -377,12 +377,7 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     assertNoCodeOverflow(q(".welcome"), "welcome");
     for (const code of all(".welcome .hintcmd code")) if (code.textContent === "npm install -g @openai/codex" && code.getBoundingClientRect().height > ONE_LINE) throw Error("a short command wraps");
     if (q(".welcome .wl-check").getBoundingClientRect().height > 30) throw Error("Check again wraps");
-    // The same boxes in Settings -> Provider and in the picker's note (every agent is "not found").
-    emit("open-settings");
-    await until("settings", () => q(".settings"));
-    await press("provider", all(".stabs button")[1], () => all(".pcard .hintcmd").length >= 3);
-    for (const card of all(".pcard")) assertNoCodeOverflow(card, "settings");
-    await press("back", q(".sback"), () => !q(".settings") && document.activeElement === box);
+    // The same boxes in the picker's note (the chosen agent is "not found").
     await press("picker", q(".chipbtn"), () => q(".picker .pnote .hintcmd"));
     assertNoCodeOverflow(q(".picker"), "picker");
     key("Escape");
@@ -398,6 +393,12 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     if (document.activeElement !== box) throw Error("focus was lost when the welcome went away");
     const anchor = getSelection().anchorNode;
     if (anchor && !anchor.isConnected) throw Error("a caret was left in the removed welcome");
+    // Settings -> Provider: opening it re-reads every CLI, so Codex is found now; the other two still show their install box.
+    emit("open-settings");
+    await until("settings", () => q(".settings"));
+    await press("provider", all(".stabs button")[1], () => all(".pcard .hintcmd").length >= 2);
+    for (const card of all(".pcard")) assertNoCodeOverflow(card, "settings");
+    await press("back", q(".sback"), () => !q(".settings") && document.activeElement === box);
     document.title = "WEBKIT PASS welcome";
     return;
   }
