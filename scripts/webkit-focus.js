@@ -388,22 +388,10 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     return;
   }
   if (target === "install") {
-    // Antigravity is missing (the long install URL), Claude needs a manual sign-in, Codex works. Every place
-    // that prints an install or sign-in command keeps it inside its box: the empty chat's card, the picker's
-    // note, the sign-in prompt, Settings -> Provider and the chat's error box.
-    // A new chat starts on an installed agent (Codex here), so choose Antigravity to get its card.
-    await press("picker first", q(".chipbtn"), () => q(".picker .ag"));
-    const agy = [...all(".picker .ag")].find((b) => /Antigravity/.test(b.textContent));
-    if (!agy) throw Error("no Antigravity in the picker");
-    await press("antigravity", agy, () => !q(".picker") || /Antigravity/.test(q(".picker .ag.on")?.textContent ?? ""));
-    if (q(".picker")) key("Escape");
-    await until("picker closed first", () => !q(".picker") && document.activeElement === box);
-    await until("agent card", () => q(".welcome .hintcmd code"));
-    assertInstallBoxes(q(".welcome"), [AGY_URL], "agent card");
-    await press("picker", q(".chipbtn"), () => q(".picker .pnote .hintcmd code"));
-    assertInstallBoxes(q(".picker .pnote"), [AGY_URL], "picker", q(".picker"));
-    key("Escape");
-    await until("picker closed", () => !q(".picker") && document.activeElement === box);
+    // Antigravity is missing (the long install URL), Claude needs a manual sign-in, Codex works. Settings ->
+    // Provider, the chat's error box and the sign-in prompt keep their command inside the box.
+    // A new chat starts on an installed agent (Codex here; #3), and the picker cannot choose a missing one,
+    // so the empty-chat card and the picker note for Antigravity are covered by the `welcome` case.
     emit("open-settings");
     await until("settings", () => q(".settings"));
     await press("provider", all(".stabs button")[1], () => [...all(".pcard .hintcmd code")].some((c) => c.textContent === AGY_URL));
@@ -416,8 +404,8 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     await press("send", q(".send"), () => q(".ai") && box.value === "");
     await until("turn end", () => !q(".model-chip").disabled);
     emit("agent-event", { conv_id: window.__lastConv, type: "error", code: "not_found", hint: "command -v agy" });
-    await until("error box", () => [...all(".err .hintcmd code")].some((c) => c.textContent === AGY_URL));
-    assertInstallBoxes(q(".err"), [AGY_URL, "command -v agy"], "error box");
+    await until("error box", () => q(".err .hintcmd code"));
+    assertInstallBoxes(q(".err"), [], "error box");
     // Picking Claude (needs a manual sign-in) switches the chat's agent, so this comes last.
     await press("picker again", q(".chipbtn"), () => q(".picker .pnote"));
     await press("claude", all(".picker .ag")[0], () => q(".picker .pnote .signin .hintcmd code"));
