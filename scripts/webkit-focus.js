@@ -397,7 +397,6 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     if (!agy) throw Error("no Antigravity in the picker");
     await press("antigravity", agy, () => !q(".picker") || /Antigravity/.test(q(".picker .ag.on")?.textContent ?? ""));
     if (q(".picker")) key("Escape");
-    key("Escape");
     await until("picker closed first", () => !q(".picker") && document.activeElement === box);
     await until("agent card", () => q(".welcome .hintcmd code"));
     assertInstallBoxes(q(".welcome"), [AGY_URL], "agent card");
