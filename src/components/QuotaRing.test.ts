@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { mount, unmount, flushSync } from "svelte";
 import QuotaRing from "./QuotaRing.svelte";
-import type { AgentKind, ProviderStatus, QuotaState, QuotaWindow } from "$lib/api";
+import type { AgentKind, ProviderStatus, QuotaState, QuotaWindow } from "#lib/api";
 
 const NOW = 1_800_000_000;
 const win = (o: Partial<QuotaWindow> = {}): QuotaWindow => ({ id: "w", kind: "five_hour", window_mins: 300, bucket_name: null, used_percent: 40, resets_at: NOW + 3600, status: "ok", expired: false, ...o });

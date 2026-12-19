@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { mount, unmount, flushSync } from "svelte";
 import History from "./History.svelte";
 import Recent from "./Recent.svelte";
-import type { ConvSummary } from "$lib/api";
+import type { ConvSummary } from "#lib/api";
 
 const now = Date.now();
 const c = (id: string, agent: ConvSummary["agent"], ago = 0): ConvSummary => ({ id, title: "chat " + id, updated_at: now - ago, agent, running: false, unread: false });

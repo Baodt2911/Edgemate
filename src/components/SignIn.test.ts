@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { mount, unmount, flushSync } from "svelte";
 import SignIn from "./SignIn.svelte";
-import type { ProviderStatus } from "$lib/api";
+import type { ProviderStatus } from "#lib/api";
 
 let app: ReturnType<typeof mount> | null = null;
 const status = (o: Partial<ProviderStatus> = {}): ProviderStatus => ({ agent: "claude", auth_status: "signed_out", version: null, plan: null, login: "manual_required", ...o });

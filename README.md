@@ -223,7 +223,7 @@ Antigravity supports **Ask for approval** and **Full access**. When an agent ask
 
 > For developers and contributors who want to run or package Edgemate locally. Regular users can grab prebuilt installers from [Releases](https://github.com/Baodt2911/Edgemate/releases).
 
-**Prerequisites:** **Rust stable ≥ 1.88**, **Node.js 22+**, and the Tauri v2 system libraries for your OS.
+**Prerequisites:** **Rust stable ≥ 1.90**, **Node.js 22+**, and the Tauri v2 system libraries for your OS.
 
 On Debian/Ubuntu:
 

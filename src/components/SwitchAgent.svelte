@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { t, type Lang } from "$lib/i18n";
+  import { t, type Lang } from "#lib/i18n";
 
   /** "Use another agent": opens the dock's own model picker (agents, models, levels) in one place. */
   let { lang, running, onopen }: { lang: Lang; running: boolean; onopen: () => void } = $props();

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { mount, unmount, flushSync, tick } from "svelte";
-import type { AppConfig, ProviderStatus } from "$lib/api";
+import type { AppConfig, ProviderStatus } from "#lib/api";
 
 const api = vi.hoisted(() => ({
   setConfig: vi.fn(),
@@ -14,7 +14,7 @@ const api = vi.hoisted(() => ({
   setPermission: vi.fn(),
   checkUpdate: vi.fn(),
 }));
-vi.mock("$lib/api", () => api);
+vi.mock("#lib/api", () => api);
 const { default: Settings } = await import("./Settings.svelte");
 
 const cfg = (o: Partial<AppConfig> = {}): AppConfig => ({
@@ -68,7 +68,7 @@ describe("Settings general tab", () => {
     await flush();
     expect(api.setConfig).toHaveBeenCalledWith({ language: "system" });
     // the page works out the actual language from the browser one
-    const { detectLanguage } = await import("$lib/i18n");
+    const { detectLanguage } = await import("#lib/i18n");
     expect(detectLanguage(navigator.language)).toBe("vi");
     nav.mockRestore();
   });

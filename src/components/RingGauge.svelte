@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { RingLevel } from "$lib/quota";
+  import type { RingLevel } from "#lib/quota";
 
   /** A small ring with a label in the middle; the fill follows `pct` (null: empty grey ring). */
   let { pct, level, label, title, expanded = false, onclick }: {

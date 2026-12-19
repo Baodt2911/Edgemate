@@ -1,4 +1,4 @@
-import type { Lease } from "$lib/recovery"
+import type { Lease } from "#lib/recovery"
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
 import { mount, unmount, flushSync, tick } from "svelte";
 import catalogs from "./fixtures/catalogs.json";
@@ -18,7 +18,7 @@ const fake = {
   glassGate: null as null | ReturnType<typeof deferred<string | null>>,
   collapse: vi.fn(async (on: boolean) => (on ? 52 : 420)),
   leaseGate: null as null | ReturnType<typeof deferred<void>>,
-  lease: {epoch:1,snapshot:null} as Lease, saveRecovery: vi.fn(async (_epoch:number, _seq:number, _snapshot:import("$lib/recovery").Snapshot) => true),
+  lease: {epoch:1,snapshot:null} as Lease, saveRecovery: vi.fn(async (_epoch:number, _seq:number, _snapshot:import("#lib/recovery").Snapshot) => true),
   list: [] as unknown[],
   sends: [] as ReturnType<typeof deferred<number>>[],
   sendPrompt: vi.fn(),
@@ -64,7 +64,7 @@ function stored(id: string, running: boolean, answer: string) {
     { seq: 2, role: "assistant", text: answer, agent: "codex", model: "gpt-6.2-sol", status: running ? "running" : "done", images: [], tools: [] },
   ] };
 }
-vi.mock("$lib/api", async () => {
+vi.mock("#lib/api", async () => {
   // Several parts may listen to one event (the dock and its resize handle): each hears it.
   const listen = (name: string) => (f: (p: unknown) => void) => {
     (listeners[name] ??= []).push(f);

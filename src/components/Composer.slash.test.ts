@@ -1,11 +1,11 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { mount, unmount, flushSync, tick } from "svelte";
 
-vi.mock("$lib/api", () => ({ searchFiles: async () => [], importDrop: () => new Promise(() => {}) }));
+vi.mock("#lib/api", () => ({ searchFiles: async () => [], importDrop: () => new Promise(() => {}) }));
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 Element.prototype.scrollIntoView ??= function () {};
 import Composer from "./Composer.svelte";
-import { token } from "$lib/attachments";
+import { token } from "#lib/attachments";
 
 let app: ReturnType<typeof mount> | null = null;
 type Spies = { onsend: ReturnType<typeof vi.fn>; oncommand: ReturnType<typeof vi.fn>; onqueue: ReturnType<typeof vi.fn>; onsendnow: ReturnType<typeof vi.fn> };
