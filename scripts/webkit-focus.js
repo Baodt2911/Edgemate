@@ -395,7 +395,8 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     await press("picker first", q(".chipbtn"), () => q(".picker .ag"));
     const agy = [...all(".picker .ag")].find((b) => /Antigravity/.test(b.textContent));
     if (!agy) throw Error("no Antigravity in the picker");
-    await press("antigravity", agy, () => q(".picker .pnote .hintcmd code"));
+    await press("antigravity", agy, () => !q(".picker") || /Antigravity/.test(q(".picker .ag.on")?.textContent ?? ""));
+    if (q(".picker")) key("Escape");
     key("Escape");
     await until("picker closed first", () => !q(".picker") && document.activeElement === box);
     await until("agent card", () => q(".welcome .hintcmd code"));
