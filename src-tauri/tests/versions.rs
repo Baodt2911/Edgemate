@@ -36,13 +36,13 @@ fn json_version(text: &str) -> String {
 }
 
 #[test]
-fn rust_version_is_1_88_or_newer() {
+fn rust_version_is_1_94_or_newer() {
     let toml = read("Cargo.toml");
     let v = package_field(&toml, "rust-version").expect("rust-version is set in [package]");
     let mut parts = v.split('.').map(|p| p.parse::<u32>().expect("numeric part"));
     let major = parts.next().unwrap();
     let minor = parts.next().unwrap_or(0);
-    assert!((major, minor) >= (1, 88), "rust-version {v} is below 1.88");
+    assert!((major, minor) >= (1, 94), "rust-version {v} is below 1.94");
 }
 
 #[test]

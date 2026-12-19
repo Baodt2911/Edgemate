@@ -32,7 +32,7 @@ const fake = {
   /** Saved chats: the list and what each loads. */
   convs: [] as { id: string; agent: string }[],
 };
-vi.mock("$lib/api", async () => {
+vi.mock("#lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
   return {
     recoveryReady: async () => {},
@@ -54,6 +54,8 @@ vi.mock("$lib/api", async () => {
     onUpdateState: listen("update"),
     updateState: () => Promise.resolve({ state: "idle" }),
     checkUpdate: () => Promise.resolve({ state: "up_to_date" }),
+    macPushStatus: () => Promise.resolve("unsupported"),
+    openAccessibilitySettings: () => Promise.resolve(),
     installUpdate: () => Promise.resolve(),
     providerStatus: () => {
       const list = fake.providers.map((p) => ({ version: null, plan: null, login: "idle", ...p }));

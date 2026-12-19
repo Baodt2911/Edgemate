@@ -47,7 +47,7 @@ Linux WebKitGTK aborts when focus or a document caret moves at the wrong time (c
 
 ## Testing notes
 
-- Every `src/components/Dock.*.test.ts` mocks `$lib/api` with `vi.mock`, and Vitest throws on any export missing from that mock. A new `api.ts` function must be added to each of those mocks.
+- Every `src/components/Dock.*.test.ts` mocks `#lib/api` with `vi.mock`, and Vitest throws on any export missing from that mock. A new `api.ts` function must be added to each of those mocks.
 - jsdom has no layout or CSS: geometry, visibility and focus-ring behaviour are only verified by the WebKit scripts. Add the check there, and make it fail on the old code first.
 - The harness (`scripts/webkit-smoke.js` + `webkit-focus.js`, driven by `webkit-smoke.py`) mocks IPC per command; commands it does not mock fail the strict cases (`actions`, `stream`) by name.
 - Tracked documents are in `docs/` (structure and naming rules: `docs/README.md`): `docs/testing/linux-test-runner.md` is the source for case names and what each script covers.

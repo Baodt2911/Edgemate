@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { t, type Lang } from "$lib/i18n";
+  import { t, type Lang } from "#lib/i18n";
   /** A `/token` that is no command of the agent: never sent by itself; the user says what it is. */
   let { token, agentName, lang, onsend, onterminal, onescape }: { token: string; agentName: string; lang: Lang; onsend: () => void; onterminal: () => void; onescape: () => void } = $props();
   /** A very long token is shortened (its whole text stays in the editor). */

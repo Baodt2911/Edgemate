@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { t, type Lang } from "$lib/i18n";
-  import { preview, type Queue } from "$lib/queue";
+  import { t, type Lang } from "#lib/i18n";
+  import { preview, type Queue } from "#lib/queue";
 
   let { queue, lang, onsendnow, onedit, onremove, onresume, onclear, onleave }: {
     queue: Queue; lang: Lang;

@@ -29,7 +29,7 @@ const fake = {
   saved: [] as unknown[],
   answerApproval: vi.fn(),
 };
-vi.mock("$lib/api", async () => {
+vi.mock("#lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
   return {
     recoveryReady: async () => {},
@@ -51,6 +51,8 @@ vi.mock("$lib/api", async () => {
     onUpdateState: listen("update"),
     updateState: () => Promise.resolve({ state: "idle" }),
     checkUpdate: () => Promise.resolve({ state: "up_to_date" }),
+    macPushStatus: () => Promise.resolve("unsupported"),
+    openAccessibilitySettings: () => Promise.resolve(),
     installUpdate: () => Promise.resolve(),
     // Rust always reports every agent; the ones a test leaves out read as signed in.
     providerStatus: () => Promise.resolve(fake.unread ? [] : ["agy", "codex", "claude"].map((agent) => ({ agent, auth_status: "signed_in", version: null, plan: null, login: "idle" }))),

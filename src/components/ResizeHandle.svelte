@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import * as api from "$lib/api";
-  import { widthFromDrag, DEFAULT_DOCK_WIDTH, type WidthBounds } from "$lib/dockWidth";
-  import type { Lang } from "$lib/i18n";
+  import * as api from "#lib/api";
+  import { widthFromDrag, DEFAULT_DOCK_WIDTH, type WidthBounds } from "#lib/dockWidth";
+  import type { Lang } from "#lib/i18n";
 
   /** A 10 px strip on the dock's left edge: drag it to change the width (preview while dragging, commit on release). */
   let { lang, bounds, nativeDrag = null, width, onpreview, oncommit }: {

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { mount, unmount, flushSync } from "svelte";
 import ContextRing from "./ContextRing.svelte";
-import type { ContextState } from "$lib/api";
+import type { ContextState } from "#lib/api";
 
 const state = (o: Partial<ContextState> = {}): ContextState => ({ conv_id: "c", agent: "claude", used: 1299, window: 2000, compact_threshold: null, compacted: false, at: 0, ...o });
 let app: ReturnType<typeof mount> | null = null;

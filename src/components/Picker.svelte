@@ -1,10 +1,10 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { t, type Lang } from "$lib/i18n";
-  import { AGENTS, agentMeta } from "$lib/agents";
-  import { effortsFor, type Choice } from "$lib/picker";
-  import { checkCliCmd } from "$lib/install";
-  import type { AgentKind, Catalog, InstallHint, ProviderStatus } from "$lib/api";
+  import { t, type Lang } from "#lib/i18n";
+  import { AGENTS, agentMeta } from "#lib/agents";
+  import { effortsFor, type Choice } from "#lib/picker";
+  import { checkCliCmd } from "#lib/install";
+  import type { AgentKind, Catalog, InstallHint, ProviderStatus } from "#lib/api";
   import SignIn from "./SignIn.svelte";
 
   let { lang, agent, catalogs, choice, onagent, onmodel, oneffort, providers = [], tried = null, onlogin = () => {}, oncancel = () => {}, oncopy, hints = {} }: {

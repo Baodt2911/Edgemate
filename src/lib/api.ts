@@ -19,6 +19,8 @@ export interface AppConfig {
   permissions: Record<AgentKind, PermissionMode>;
   /** Look for a newer release on GitHub at start and once a day. */
   auto_update_check: boolean;
+  /** macOS: move other windows out of the dock's strip while it shows. */
+  mac_push_windows: boolean;
 }
 export type PermissionMode = "ask" | "accept_edits" | "approve_for_me" | "full";
 /** The part of the settings the page may write; everything else has its own command. */
@@ -28,6 +30,7 @@ export interface ConfigPatch {
   glass_opacity?: number;
   show_quota?: boolean;
   auto_update_check?: boolean;
+  mac_push_windows?: boolean;
 }
 
 export const getConfig = () => invoke<AppConfig>("get_config");
@@ -51,6 +54,10 @@ export const glassBackground = () => invoke<string | null>("glass_background");
 export type GlassMode = "image" | "native" | "solid";
 export const glassMode = () => invoke<GlassMode>("glass_mode");
 export interface InstallHint { command: string | null; url: string | null }
+/** Whether the dock makes room by moving windows: "unsupported" (not macOS), "off", "needs_permission", "on". */
+export type MacPushStatus = "unsupported" | "off" | "needs_permission" | "on";
+export const macPushStatus = () => invoke<MacPushStatus>("mac_push_status");
+export const openAccessibilitySettings = () => invoke<void>("open_accessibility_settings");
 export const installHint = (agent: AgentKind) => invoke<InstallHint>("install_hint", { agent });
 
 export interface SendOptions {

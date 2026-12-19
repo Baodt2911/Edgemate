@@ -24,7 +24,7 @@ const fake = {
   login: vi.fn(),
   cancelLogin: vi.fn(),
 };
-vi.mock("$lib/api", async () => {
+vi.mock("#lib/api", async () => {
   const listen = (name: string) => (f: (p: unknown) => void) => { handlers[name] = f; return Promise.resolve(() => {}); };
   return {
     recoveryReady: async () => {},
@@ -71,6 +71,8 @@ vi.mock("$lib/api", async () => {
     onUpdateState: listen("update"),
     updateState: () => Promise.resolve({ state: "idle" }),
     checkUpdate: () => Promise.resolve({ state: "up_to_date" }),
+    macPushStatus: () => Promise.resolve("unsupported"),
+    openAccessibilitySettings: () => Promise.resolve(),
     installUpdate: () => Promise.resolve(),
     onProviderUpdated: listen("provider"),
     contextOf: (...a: unknown[]) => fake.contextOf(...a),

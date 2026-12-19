@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { t, type Lang } from "$lib/i18n";
-  import { agentMeta } from "$lib/agents";
-  import type { ConvSummary } from "$lib/api";
+  import { t, type Lang } from "#lib/i18n";
+  import { agentMeta } from "#lib/agents";
+  import type { ConvSummary } from "#lib/api";
 
   let { lang, items, current, onopen }: { lang: Lang; items: ConvSummary[]; current: string; onopen: (id: string) => void } = $props();
   const shown = $derived(items.slice(0, 4));

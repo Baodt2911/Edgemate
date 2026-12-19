@@ -1,9 +1,9 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-  import { t, type Lang } from "$lib/i18n";
-  import { agentMeta } from "$lib/agents";
-  import type { AgentKind, QuotaState } from "$lib/api";
-  import { bannerState, dismissKey, resetText, windowLabel } from "$lib/quota";
+  import { t, type Lang } from "#lib/i18n";
+  import { agentMeta } from "#lib/agents";
+  import type { AgentKind, QuotaState } from "#lib/api";
+  import { bannerState, dismissKey, resetText, windowLabel } from "#lib/quota";
   import SwitchAgent from "./SwitchAgent.svelte";
 
   let { lang, agent, quotas, now, show, running, dismissed, ondismiss, onopen }: {
