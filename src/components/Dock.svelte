@@ -35,7 +35,7 @@
   import SwitchAgent from "./SwitchAgent.svelte";
   import SignIn from "./SignIn.svelte";
   import Welcome from "./Welcome.svelte";
-  import { settleStatuses, welcomeAgents, type Known } from "$lib/welcome";
+  import { settleStatuses, welcomeAgents, startAgent, type Known } from "$lib/welcome";
   import { bannerState, isSignedOut, settleQuota } from "$lib/quota";
   import { createTicker } from "$lib/ticker";
   import Recent from "./Recent.svelte";
@@ -357,6 +357,21 @@
   let knownPrev: Known = {};
   const known = $derived.by(() => (knownPrev = settleStatuses(knownPrev, providers)));
   const welcome = $derived(welcomeAgents(known, agent));
+  // The agent a new dock starts on: the default, unless its CLI is missing and another one is installed.
+  // Re-settled as the start-up reads arrive, until the user chooses an agent or the chat has content;
+  // the saved config is never touched.
+  let startCfg = $state<{ def: api.AgentKind; last: api.AgentKind | null } | null>(null);
+  let agentChosen = false;
+  $effect(() => {
+    const cfgNow = startCfg;
+    const next = cfgNow ? startAgent(cfgNow.def, cfgNow.last, known) : null;
+    untrack(() => {
+      if (!next || next === agent || agentChosen || chat.messages.length || chat.running || switching) return;
+      if (composer?.draft().text || composer?.draft().atts.length) return;
+      agent = next;
+      convChoice = null;
+    });
+  });
   let installHints = $state<Partial<Record<api.AgentKind, api.InstallHint | null>>>({});
   let checking = $state(false);
   let welcomeEl = $state<HTMLElement | null>(null);
@@ -505,7 +520,7 @@
     unsavedId = chat.convId; // the chat shown at start is the unsent new one
     const un: Promise<() => void>[] = [];
     // The default agent decides the start; the last one used only matters inside a running session.
-    const configured = api.getConfig().then((c) => { applyCfg(c); agent = c.default_agent ?? c.last_agent ?? "agy"; }).catch(() => {});
+    const configured = api.getConfig().then((c) => { applyCfg(c); startCfg = { def: c.default_agent ?? c.last_agent ?? "agy", last: c.last_agent ?? null }; agent = startAgent(startCfg.def, startCfg.last, known); }).catch(() => {});
     un.push(api.onConfigUpdated(applyCfg));
     un.push(api.onDockDrag((drag) => {
       nativeDrag = Array.isArray(drag) ? drag : null;
@@ -966,6 +981,7 @@
     if (c.running) { follow(id); loadApprovals(id); }
     turns.reset();
     agent = c.choice.agent;
+    agentChosen = true;
     convChoice = c.choice.model ? { model: c.choice.model, effort: c.choice.effort } : null;
     folder = c.folder === cfg?.default_cwd ? null : c.folder;
     savedFolder = c.folder;
@@ -1215,6 +1231,7 @@
       return false;
     }
     closeCard(); // only a send that goes ahead takes the card away
+    agentChosen = true;
     chat = userMessage(chat, raw, atts.map((a) => a.url), { agent, model: choice?.model ?? null });
     // Whoever sends wants to see the message and its answer, wherever they were reading.
     const readingAt = chatEl?.scrollTop ?? null;
@@ -1304,6 +1321,7 @@
   /** Another agent continues the same chat: nothing is sent or shown now; the next message carries
    *  the earlier conversation to it (handoff, in Rust) and brings the switch line. */
   async function pickAgent(k: api.AgentKind): Promise<boolean> {
+    if (k === agent) agentChosen = true; // picking the agent on screen is a choice too
     if (k === agent || switching) return false; // one change at a time
     if (!canSwitchAgent(chat)) { showToast(t("err_busy", lang), 3000); return false; }
     clearDocumentCaret();
@@ -1319,6 +1337,7 @@
       // No line yet: "Claude → Codex" is drawn with the next message sent (userMessage).
     }
     agent = k;
+    agentChosen = true;
     convChoice = null;
     // The quota card offered this very switch ("Use another agent"): it has done its job.
     if (chat.error?.code === "quota_exceeded") chat = { ...chat, error: undefined };

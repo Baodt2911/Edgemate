@@ -347,6 +347,14 @@ describe("chip", () => {
   });
 });
 
+/** The user picks an agent in the picker (even the one already shown), so the dock keeps it. */
+async function chooseAgent(name: string) {
+  openPicker();
+  [...document.querySelectorAll<HTMLButtonElement>("button.ag")].find((b) => b.textContent!.includes(name))!.click();
+  await settle();
+  if (document.querySelector(".crow .chipbtn[aria-expanded=true]")) openPicker();
+}
+
 describe("first launch without any agent CLI", () => {
   const none = () => ["claude", "codex", "agy"].map((agent) => ({ agent, auth_status: "not_found" }));
 
@@ -389,6 +397,7 @@ describe("first launch without any agent CLI", () => {
   it("another agent installed: the chosen agent's missing CLI gets its own card; a found one gets none", async () => {
     fake.providers = [{ agent: "claude", auth_status: "signed_in" }, { agent: "codex", auth_status: "not_found" }, { agent: "agy", auth_status: "not_found" }];
     await firstLaunch("codex");
+    await chooseAgent("Codex");
     expect(document.querySelector(".welcome h2")!.textContent).toBe("Codex was not found on this computer");
     expect(document.querySelector(".empty .agico.big")).not.toBeNull();
     expect(document.querySelector(".welcome code")!.textContent).toBe("npm install -g codex-cli");
@@ -426,6 +435,7 @@ describe("first launch without any agent CLI", () => {
   it("a focused install row that goes (its CLI found) hands the focus to the composer; the card stays for the chosen agent", async () => {
     fake.providers = none();
     await firstLaunch("codex");
+    await chooseAgent("Codex");
     const claudeCopy = document.querySelector<HTMLButtonElement>('.wl-agent[data-agent="claude"] button.hintcmd')!;
     claudeCopy.focus();
     fake.reread = { claude: "signed_in", codex: "not_found", agy: "not_found" };
@@ -438,6 +448,7 @@ describe("first launch without any agent CLI", () => {
   it("a focused Check again keeps the focus while the card stays", async () => {
     fake.providers = none();
     await firstLaunch("codex");
+    await chooseAgent("Codex");
     const check = document.querySelector<HTMLButtonElement>("button.wl-check")!;
     check.focus();
     fake.reread = { claude: "signed_in", codex: "not_found", agy: "not_found" };
@@ -461,5 +472,86 @@ describe("first launch without any agent CLI", () => {
     fake.holdReads.resolve();
     await settle();
     expect(document.querySelector(".welcome")).toBeNull();
+  });
+});
+
+describe("start agent", () => {
+  const prov = (agent: string, auth_status: string) => ({ agent, auth_status, version: null, plan: null, login: "idle" });
+  const loading = () => ["agy", "codex", "claude"].map((agent) => ({ agent, auth_status: "loading" }));
+  const emptyText = () => document.querySelector(".empty")!.textContent!;
+
+  it("starts on the installed agent once the start-up reads say the default is missing", async () => {
+    fake.providers = loading();
+    await firstLaunch("agy");
+    expect(chip()).toContain("Gemini");
+    handlers.provider(prov("agy", "not_found"));
+    handlers.provider(prov("codex", "not_found"));
+    handlers.provider(prov("claude", "signed_in"));
+    await settle();
+    expect(document.querySelector(".welcome")).toBeNull();
+    expect(emptyText()).toContain("Claude");
+    expect(config.default_agent).toBe("agy");
+    expect(config.last_agent).toBe("agy");
+  });
+  it("a missing agent the user picked stays picked", async () => {
+    fake.providers = loading();
+    await firstLaunch("claude");
+    openPicker();
+    [...document.querySelectorAll<HTMLButtonElement>("button.ag")].find((b) => b.textContent!.includes("Antigravity"))!.click();
+    await settle();
+    expect(chip()).toContain("Gemini");
+    handlers.provider(prov("agy", "not_found"));
+    handlers.provider(prov("codex", "not_found"));
+    handlers.provider(prov("claude", "signed_in"));
+    await settle();
+    expect(chip()).toContain("Gemini");
+    expect(document.querySelector(".welcome h2")!.textContent).toBe("Antigravity was not found on this computer");
+  });
+  it("never changes the agent of a typed draft", async () => {
+    fake.providers = loading();
+    await firstLaunch("agy");
+    type("half a thought");
+    handlers.provider(prov("agy", "not_found"));
+    handlers.provider(prov("codex", "not_found"));
+    handlers.provider(prov("claude", "signed_in"));
+    await settle();
+    expect(chip()).toContain("Gemini");
+  });
+  it("never changes the agent of a chat with messages", async () => {
+    fake.providers = loading();
+    await firstLaunch("agy");
+    type("hello");
+    enter();
+    await settle();
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+    handlers.provider(prov("agy", "not_found"));
+    handlers.provider(prov("codex", "not_found"));
+    handlers.provider(prov("claude", "signed_in"));
+    await settle();
+    expect(chip()).toContain("Gemini");
+  });
+  it("no CLI installed: stays on the default with the three-agent welcome", async () => {
+    fake.providers = loading();
+    await firstLaunch("agy");
+    for (const a of ["agy", "codex", "claude"]) handlers.provider(prov(a, "not_found"));
+    await settle();
+    expect(document.querySelector(".welcome h2")!.textContent).toBe("Welcome to Edgemate");
+    expect(chip()).toContain("Gemini");
+  });
+  it("a missing default gives way to the last agent when it is installed", async () => {
+    fake.providers = loading();
+    await firstLaunch("agy");
+    // last_agent differs from the default (read at mount)
+    unmount(dock!); dock = null; document.body.innerHTML = "";
+    for (const k of Object.keys(handlers)) delete handlers[k];
+    config = { ...config, last_agent: "codex" };
+    dock = mount(Dock, { target: document.body });
+    await settle();
+    for (const c of catalogs) handlers.catalog(c);
+    handlers.provider(prov("agy", "not_found"));
+    handlers.provider(prov("claude", "signed_in"));
+    handlers.provider(prov("codex", "signed_in"));
+    await settle();
+    expect(chip()).toContain("GPT");
   });
 });
