@@ -402,9 +402,9 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     await until("picker closed", () => !q(".picker") && document.activeElement === box);
     emit("open-settings");
     await until("settings", () => q(".settings"));
-    await press("provider", all(".stabs button")[1], () => all(".pcard .hintcmd code").some((c) => c.textContent === AGY_URL));
+    await press("provider", all(".stabs button")[1], () => [...all(".pcard .hintcmd code")].some((c) => c.textContent === AGY_URL));
     for (const card of all(".pcard")) assertInstallBoxes(card, [], "settings", q(".settings"));
-    const texts = all(".pcard .hintcmd code").map((c) => c.textContent);
+    const texts = [...all(".pcard .hintcmd code")].map((c) => c.textContent);
     for (const want of [AGY_URL, "claude auth login"]) if (!texts.includes(want)) throw Error("Settings shows no box for " + want);
     await press("back", q(".sback"), () => !q(".settings") && document.activeElement === box);
     // The error box after a send to an agent that is gone.
@@ -412,7 +412,7 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     await press("send", q(".send"), () => q(".ai") && box.value === "");
     await until("turn end", () => !q(".model-chip").disabled);
     emit("agent-event", { conv_id: window.__lastConv, type: "error", code: "not_found", hint: "command -v agy" });
-    await until("error box", () => all(".err .hintcmd code").some((c) => c.textContent === AGY_URL));
+    await until("error box", () => [...all(".err .hintcmd code")].some((c) => c.textContent === AGY_URL));
     assertInstallBoxes(q(".err"), [AGY_URL, "command -v agy"], "error box");
     document.title = "WEBKIT PASS install";
     return;
@@ -450,7 +450,7 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     // Settings -> Provider: opening it re-reads every CLI, so Codex is found now; the other two still show their install box.
     emit("open-settings");
     await until("settings", () => q(".settings"));
-    await press("provider", all(".stabs button")[1], () => all(".pcard .hintcmd code").some((c) => c.textContent === AGY_URL) && all(".pcard .hintcmd code").some((c) => c.textContent === CLAUDE_CMD));
+    await press("provider", all(".stabs button")[1], () => [...all(".pcard .hintcmd code")].some((c) => c.textContent === AGY_URL) && [...all(".pcard .hintcmd code")].some((c) => c.textContent === CLAUDE_CMD));
     for (const card of all(".pcard")) assertInstallBoxes(card, [], "settings", q(".settings"));
     await press("back", q(".sback"), () => !q(".settings") && document.activeElement === box);
     document.title = "WEBKIT PASS welcome";
