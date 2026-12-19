@@ -407,8 +407,8 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     await until("error box", () => q(".err .hintcmd code"));
     assertInstallBoxes(q(".err"), [], "error box");
     // Picking Claude (needs a manual sign-in) switches the chat's agent, so this comes last.
-    await press("picker again", q(".chipbtn"), () => q(".picker .pnote"));
-    await press("claude", all(".picker .ag")[0], () => q(".picker .pnote .signin .hintcmd code"));
+    await press("picker again", q(".chipbtn"), () => q(".picker .ag"));
+    await press("claude", [...all(".picker .ag")].find((b) => /Claude/.test(b.textContent)), () => q(".picker .pnote .signin .hintcmd code"));
     assertInstallBoxes(q(".picker .pnote"), ["claude auth login"], "sign-in prompt", q(".picker"));
     key("Escape");
     await until("picker closed again", () => !q(".picker") && document.activeElement === box);
