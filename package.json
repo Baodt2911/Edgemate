@@ -21,6 +21,7 @@
     "test:resize": "xvfb-run -a -s \"-screen 0 1920x1080x24\" dbus-run-session --config-file=scripts/test-resize-dbus.conf -- env EDGE_TEST_DISPLAY=Xvfb WEBKIT_DISABLE_COMPOSITING_MODE=1 /usr/bin/python3 scripts/test-resize.py",
     "test:renderer": "cd src-tauri && xvfb-run -a dbus-run-session -- cargo test --locked -j 1 --lib dock::linux::tests::renderer_recovers_then_waits_for_remap -- --ignored --test-threads=1",
     "test": "vitest run",
+    "ci:local": "bash scripts/ci-local.sh",
     "test:report": "python3 scripts/renderer-report.test.py",
     "test:recovery": "cargo test --locked --manifest-path src-tauri/Cargo.toml -j 1 --lib recovery:: -- --test-threads=1",
     "build:recovery": "cargo build --locked --manifest-path src-tauri/Cargo.toml -j 1",

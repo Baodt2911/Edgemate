@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/Baodt2911/Edgemate/security/advisories/new
+    about: Report security problems privately here, not in a public issue.
+  - name: Install guide and agent setup
+    url: https://github.com/Baodt2911/Edgemate#install
+    about: Installing Edgemate and signing in to the agent CLIs.

@@ -1,0 +1,76 @@
+name: Feature request
+description: Suggest a new feature or a change to how Edgemate works.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the problem first, then the idea. A clear problem helps even if a different solution ends up being built.
+        Search the [open issues](https://github.com/Baodt2911/Edgemate/issues) first.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way today?
+      placeholder: When I switch between two projects I have to retype the working folder for every new chat.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What should Edgemate do? Describe what you would see and click.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+      description: Other ways to solve it, workarounds you use now.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Chat and transcript
+        - Agents (Claude, Codex, Antigravity)
+        - Models and picker
+        - Dock window (position, width, rail, show/hide)
+        - Settings
+        - History
+        - Attachments
+        - Updates and installation
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platforms
+    attributes:
+      label: Platforms it matters on
+      multiple: true
+      options:
+        - All
+        - Linux
+        - Windows
+        - macOS
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Mockups, screenshots, links to similar features in other apps.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues and this has not been requested.
+          required: true
