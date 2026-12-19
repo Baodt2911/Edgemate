@@ -3,10 +3,13 @@
   const callbacks = [], events = {}, widths = [], switches = [];
   const keys = { toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" };
   const config = {
-    language: "vi", default_agent: "codex", last_agent: "codex", default_cwd: "/mock",
-    dock_width: 420, choices: {}, show_quota: true, glass_opacity: 100, autostart: false, auto_update_check: true, permissions: { claude: "full", codex: "full", agy: "full" },
+    language: "vi", default_agent: window.focusCase === "install" ? "agy" : "codex", last_agent: window.focusCase === "install" ? "agy" : "codex", default_cwd: "/mock",
+    dock_width: 420, choices: {}, show_quota: true, glass_opacity: 100, autostart: false, auto_update_check: true, mac_push_windows: true, permissions: { claude: "full", codex: "full", agy: "full" },
     hotkey_toggle: keys.toggle, hotkey_new_chat: keys.new_chat, hotkey_model: keys.model,
   };
+  // `install`: Antigravity is not installed (its install page is a long URL), Claude needs a manual sign-in, Codex works.
+  const installProvider = agent => ({ agent, auth_status: agent === "agy" ? "not_found" : agent === "claude" ? "signed_out" : "signed_in",
+    version: agent === "agy" ? null : "1.0.0", plan: null, login: agent === "claude" ? "manual_required" : "idle" });
   const efforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
   const models = [
     { id: "mock", name: "Sonnet 4.6", default_effort: "medium", efforts },
@@ -59,7 +62,7 @@
         case "dock_bounds": return { min_width: 320, max_width: 960 };
         // `welcome`: a first launch with no agent CLI. Like Rust, the snapshot is "loading" and the
         // start-up reads arrive as events (sent by the case); "Check again" then finds Codex.
-        case "provider_status": return window.focusCase === "welcome"
+        case "provider_status": return window.focusCase === "install" ? ["agy", "codex", "claude"].map(installProvider) : window.focusCase === "welcome"
           ? ["agy", "codex", "claude"].map(agent => ({ agent, auth_status: "loading", version: null, plan: null, login: "idle" })) : [];
         case "list_conversations": return strict && !deleted && !args.offset && "A".includes(args.query)
           ? [{id:"a",title:"A",agent:"codex",updated_at:Date.now()}] : [];
@@ -86,9 +89,11 @@
         case "quota_states": return quotas;
         case "update_state": return { state: "idle" };
         case "check_update": return { state: "up_to_date" };
+        case "mac_push_status": return "unsupported";
+        case "open_accessibility_settings": return null;
         case "install_update": return;
         case "refresh_quota": return quotas.find(q => q.agent === args.agent);
-        case "refresh_provider": return window.focusCase === "welcome"
+        case "refresh_provider": return window.focusCase === "install" ? installProvider(args.agent) : window.focusCase === "welcome"
           ? { agent: args.agent, auth_status: args.agent === "codex" ? "signed_in" : "not_found", version: args.agent === "codex" ? "0.50.0" : null, plan: null, login: "idle" }
           : { agent: args.agent, auth_status: "signed_in", login: "idle" };
         case "refresh_catalog":
@@ -96,7 +101,10 @@
             setTimeout(() => emit("catalog-updated", { agent: "codex", status: "ready", models, skills: [], commands: [], cwd: args.cwd, fetched_at: 2 }), 0);
           return;
         case "context_of": return { used: 142000, window: 272000, compacted: false, at: Date.now(), agent: args.agent };
-        case "agent_catalog": return window.focusCase === "welcome" ? {
+        case "agent_catalog": if (window.focusCase === "install" && args.agent !== "codex") return {
+          agent: args.agent, status: args.agent === "agy" ? "not_found" : "signed_out", models: [], skills: [], commands: [], cwd: config.default_cwd, fetched_at: 1,
+        };
+        return window.focusCase === "welcome" ? {
           agent: args.agent, status: "not_found", models: [], skills: [], commands: [], cwd: config.default_cwd, fetched_at: 1,
         } : {
           agent: args.agent, status: "ready", models,

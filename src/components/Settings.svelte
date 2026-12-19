@@ -6,6 +6,7 @@
   import * as api from "#lib/api";
   import { planLabel } from "#lib/quota";
   import { checkCliCmd } from "#lib/install";
+  import { isMac } from "#lib/browserChrome";
   import { MODE_LABEL, modesFor } from "#lib/permissions";
   import type { AgentKind, AppConfig, InstallHint, PermissionMode, ProviderStatus } from "#lib/api";
 
@@ -72,6 +73,26 @@
         : s.state === "up_to_date" ? t("updateUpToDate", lang) : t("updateCheckFailed", lang);
     }, () => { updateNote = t("updateCheckFailed", lang); }).finally(() => { checking = false; });
   }
+  // macOS only: whether moving windows aside works (Accessibility permission), re-read when the user comes back from System Settings.
+  const mac = isMac();
+  let pushStatus = $state<api.MacPushStatus | null>(null);
+  const readPushStatus = () => {
+    api.macPushStatus().then((s) => {
+      // The hint (and its button) is about to go: keep the keyboard focus on the panel, not in the void.
+      if (s !== "needs_permission" && panelEl?.querySelector(".pushhint")?.contains(document.activeElement)) panelEl.focus();
+      pushStatus = s;
+    }, () => {});
+  };
+  onMount(() => {
+    if (!mac) return;
+    readPushStatus();
+    window.addEventListener("focus", readPushStatus);
+    return () => window.removeEventListener("focus", readPushStatus);
+  });
+  function toggleMacPush(on: boolean, input: HTMLInputElement) {
+    api.setConfig({ mac_push_windows: on }).then((c) => { onconfig(c); readPushStatus(); }, () => { input.checked = cfg.mac_push_windows; failed("saveFailed"); });
+  }
+  const openAccessibility = () => { api.openAccessibilitySettings().catch(() => failed("macPushOpenFailed")); };
   const clampGlass = (v: number) => (Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v))) : 100);
 
   const statusOf = (a: AgentKind) => providers.find((p) => p.agent === a);
@@ -210,6 +231,17 @@
           <span class="swtrack" aria-hidden="true"></span>
         </span>
       </label>
+      {#if mac}
+        <label class="srow srow-toggle"><span>{t("setMacPush", lang)}</span>
+          <span class="swctl">
+            <input type="checkbox" role="switch" class="sw macpush" checked={cfg.mac_push_windows} onchange={(e) => toggleMacPush(e.currentTarget.checked, e.currentTarget)} />
+            <span class="swtrack" aria-hidden="true"></span>
+          </span>
+        </label>
+        {#if pushStatus === "needs_permission"}
+          <div class="srow pushhint"><span>{t("macPushNeedsPermission", lang)}</span><button type="button" class="qa openax" onclick={openAccessibility}>{t("macPushOpenSettings", lang)}</button></div>
+        {/if}
+      {/if}
       <div class="srow col">
         <div class="sfolder"><span class="updnote" role="status">{updateNote ?? ""}</span><button type="button" class="qa checknow" disabled={checking} onclick={checkNow}>{t("updateCheckNow", lang)}</button></div>
       </div>

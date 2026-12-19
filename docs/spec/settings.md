@@ -11,3 +11,4 @@
 | SETTINGS-7 | Esc MUST close the topmost layer first (suggestions > key recording > lightbox/confirm > popover > Settings > hide dock). | Pass | `src/lib/escChain.test.ts` |
 | SETTINGS-8 | Changing the language MUST apply at once to both the tray menu and the UI. | Pass | `cargo test --test tray_icon`, `src/lib/i18n.test.ts` |
 | SETTINGS-9 | Start-at-login MUST be synced from the OS at startup, and if saving the config fails the OS setting MUST be put back. | Pass | `cargo test --lib commands::` (`autostart_*`, `set_autostart_*`) |
+| SETTINGS-10 | macOS only: General MUST offer a switch (default on) for moving other windows aside when the dock shows, and while Accessibility permission is missing MUST say so and offer a button that opens the Accessibility pane. | Not run | `src/components/Settings.test.ts` (`macos_push_windows`), `cargo test --lib commands::` (`push_status_*`), `docs/testing/hardware-checklist.md` |
