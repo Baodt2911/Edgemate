@@ -395,7 +395,8 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     if (!q(".picker .ag.on")?.textContent.includes("Codex")) throw Error("the agent changed under the open picker");
     if (!model.isConnected || document.activeElement !== model) throw Error("the focused model option was replaced by the late fallback");
     if (q(".welcome")) throw Error("an install card showed under the open picker");
-    click(q(".pickback"));
+    // Escape, not a click: the middle of the backdrop is under the picker and would pick a model.
+    key("Escape");
     await until("picker closed", () => !q(".picker"));
     await until("moved to Claude", () => q(".empty")?.textContent.includes("Claude"));
     if (q(".welcome")) throw Error("an install card showed after the switch");
