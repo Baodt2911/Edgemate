@@ -92,7 +92,8 @@ vi.mock("$lib/api", async () => {
     updateState: () => Promise.resolve({ state: "idle" }),
     checkUpdate: () => Promise.resolve({ state: "up_to_date" }),
     installUpdate: () => { fake.calls.push("install"); return fake.install?.promise ?? Promise.resolve(); },
-    providerStatus: () => Promise.resolve([]),
+    // Rust always reports every agent; the ones a test leaves out read as signed in.
+    providerStatus: () => Promise.resolve((["agy", "codex", "claude"] as const).map((agent) => ([] as { agent: string }[]).find((p) => p.agent === agent) ?? { agent, auth_status: "signed_in", version: null, plan: null, login: "idle" })),
     refreshProvider: (agent: string) => Promise.resolve({ agent, auth_status: "unknown", version: null, plan: null, login: "idle" }),
     onProviderUpdated: listen("provider"),
     login: () => Promise.resolve(),
