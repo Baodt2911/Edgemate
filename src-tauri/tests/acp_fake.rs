@@ -133,7 +133,7 @@ async fn reaped_conversation_warns_that_context_was_lost() {
 async fn hung_start_times_out_and_the_process_is_gone() {
     let log = tmp();
     let m = SessionManager::new(factory(vec![("FAKE_HANG_INIT", "1".into()), ("FAKE_LOG", log.path().display().to_string())]))
-        .with_start_timeout(Duration::from_millis(500));
+        .with_start_timeout(HANG_LIMIT);
     let (tx, mut rx) = mpsc::unbounded_channel();
     m.send("c1", AgentKind::Agy, std::env::temp_dir(), "hi".into(), tx).await;
     let pid = pid_from(log.path()).await;
@@ -1080,6 +1080,11 @@ async fn a_deleted_chat_leaves_no_lost_session_marker() {
 // ---- plan 4: context numbers
 
 use edgemate_lib::agent::telemetry::{ContextSample, Telemetry};
+
+/// The limit for a CLI that hangs on purpose. It must leave the fake CLI time to start and log its
+/// pid (and a non-hanging call time to answer) on a loaded machine, where starting a fresh .exe
+/// can take more than 500 ms; the tests then fail with "no pid logged" or a wrong status.
+const HANG_LIMIT: Duration = Duration::from_secs(2);
 
 fn used(n: u64) -> Telemetry {
     Telemetry::Context(ContextSample { used: n, window: Some(1048576), compact_threshold: None, model: None })

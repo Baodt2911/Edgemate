@@ -11,6 +11,11 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// The limit for a CLI that hangs on purpose. It must leave the fake CLI time to start and log its
+/// pid (and a non-hanging call time to answer) on a loaded machine, where starting a fresh .exe
+/// can take more than 500 ms; the tests then fail with "no pid logged" or a wrong status.
+const HANG_LIMIT: Duration = Duration::from_secs(2);
+
 fn fixture() -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-cli.mjs").display().to_string()
 }
@@ -98,7 +103,7 @@ async fn agy_plan_comes_from_the_catalog() {
 
 #[tokio::test]
 async fn version_timeout_does_not_block_status() {
-    let (pm, _) = manager(fake(&[("FAKE_HANG_VERSION", "1".into())]), Duration::from_millis(500));
+    let (pm, _) = manager(fake(&[("FAKE_HANG_VERSION", "1".into())]), HANG_LIMIT);
     let t = Instant::now();
     let st = pm.refresh_now(AgentKind::Claude).await;
     assert!(t.elapsed() < Duration::from_secs(4), "took {:?}", t.elapsed());
@@ -107,7 +112,7 @@ async fn version_timeout_does_not_block_status() {
 
 #[tokio::test]
 async fn hung_status_is_unknown_not_blocking() {
-    let (pm, _) = manager(fake(&[("FAKE_HANG_STATUS", "1".into())]), Duration::from_millis(500));
+    let (pm, _) = manager(fake(&[("FAKE_HANG_STATUS", "1".into())]), HANG_LIMIT);
     let st = pm.refresh_now(AgentKind::Claude).await;
     assert_eq!((st.auth_status, st.version.as_deref()), (AuthStatus::Unknown, Some("2.1.346")));
 }

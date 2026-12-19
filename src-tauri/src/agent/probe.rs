@@ -350,7 +350,7 @@ mod tests {
         let log = tempfile::NamedTempFile::new().unwrap();
         let (cat, got, _d) = catalogs();
         let held = Arc::new(AtomicUsize::new(0));
-        let hub = ProbeHub::with_timeout(counting_gate(4, held.clone()), cat, Duration::from_millis(500));
+        let hub = ProbeHub::with_timeout(counting_gate(4, held.clone()), cat, Duration::from_secs(2));
         hub.request_codex(spec(&[("FAKE_HANG_INIT", "1".into()), ("FAKE_LOG", log.path().display().to_string())]), std::env::temp_dir());
         let pid = first_pid(log.path()).await;
         assert!(gone(pid).await, "hung probe {pid} still running after the limit");

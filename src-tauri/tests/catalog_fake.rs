@@ -5,6 +5,11 @@ use edgemate_lib::config::AgentKind;
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// The limit for a CLI that hangs on purpose. It must leave the fake CLI time to start and log its
+/// pid (and a non-hanging call time to answer) on a loaded machine, where starting a fresh .exe
+/// can take more than 500 ms; the tests then fail with "no pid logged" or a wrong status.
+const HANG_LIMIT: Duration = Duration::from_secs(2);
+
 fn fixture(name: &str) -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name).display().to_string()
 }
@@ -85,7 +90,7 @@ async fn hung_probe_times_out_and_is_killed() {
     for kind in [AgentKind::Codex, AgentKind::Claude, AgentKind::Agy] {
         std::fs::write(log.path(), "").unwrap();
         let s = spec(kind, &[("FAKE_HANG_INIT", "1".into()), ("FAKE_LOG", log.path().display().to_string())]);
-        let c = fetch(&s, &std::env::temp_dir(), Duration::from_millis(500)).await;
+        let c = fetch(&s, &std::env::temp_dir(), HANG_LIMIT).await;
         assert_eq!(c.status, CatalogStatus::Failed, "{kind:?}");
         let pid: u32 = std::fs::read_to_string(log.path()).unwrap().lines().find(|l| l.starts_with("pid:")).unwrap()[4..].trim().parse().unwrap();
         let mut gone = false;

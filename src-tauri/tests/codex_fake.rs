@@ -230,7 +230,7 @@ async fn missing_codex_is_not_found() {
 async fn hung_start_times_out_and_the_process_is_gone() {
     let log = tmp();
     let (_c, rx) = oneshot::channel();
-    let opts = SpawnOpts { start_timeout: Duration::from_millis(500), ..SpawnOpts::default() };
+    let opts = SpawnOpts { start_timeout: HANG_LIMIT, ..SpawnOpts::default() };
     let r = CodexBackend::spawn(spec(&[("FAKE_HANG_INIT", "1".into()), ("FAKE_LOG", log.path().display().to_string())]), "c1".into(), std::env::temp_dir(), opts, rx).await;
     assert_eq!(r.err(), Some(StartError::TimedOut));
     assert!(gone_soon(pid_from(log.path()).await));
@@ -469,6 +469,11 @@ async fn a_refused_turn_start_is_not_accepted() {
 }
 
 use edgemate_lib::agent::telemetry::{ContextSample, RateSource, Telemetry};
+
+/// The limit for a CLI that hangs on purpose. It must leave the fake CLI time to start and log its
+/// pid (and a non-hanging call time to answer) on a loaded machine, where starting a fresh .exe
+/// can take more than 500 ms; the tests then fail with "no pid logged" or a wrong status.
+const HANG_LIMIT: Duration = Duration::from_secs(2);
 
 async fn start_tel(envs: &[(&str, String)]) -> (CodexBackend, mpsc::UnboundedReceiver<Telemetry>) {
     let (_c, rx) = oneshot::channel();
