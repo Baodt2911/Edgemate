@@ -53,6 +53,7 @@ Record per run: OS version, runtime version, whether the accessibility tool was 
 - [ ] Sign-in opens Terminal through the `.command` file with no Automation permission prompt; the file is gone afterwards.
 - [ ] `⌃⌥A` shows the dock and typing works at once; no Dock icon, not in `Cmd+Tab`, after 20 show/hide cycles.
 - [ ] The dock covers the right edge of the visible frame (below the menu bar, beside the Dock) of the primary screen.
+- [ ] Moving windows aside (Accessibility): with a maximized Chrome, showing the dock narrows Chrome to the strip's left edge (same top and height) and hiding the dock restores it; a 300 pt wide window at the right edge moves left instead of shrinking; a window dragged by hand while the dock shows stays where it was put when the dock hides (the others go back); the permission prompt appears once per run and refusing it leaves the dock floating with the Settings hint and a working **Open Settings** button; turning the switch off restores at once; resizing the dock refits the windows without compounding; Quit puts them back.
 - [ ] Vibrancy stays blurred when the dock is not the active app; menu-bar icon is a monochrome template and follows light/dark.
 - [ ] Paste text and a PNG-only clipboard image (screenshot to clipboard) with `Cmd+V` in the input.
 - [ ] Folder picker appears in front of the dock and the dock returns to floating afterwards.

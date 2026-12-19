@@ -91,6 +91,8 @@ vi.mock("$lib/api", async () => {
     onUpdateState: listen("update"),
     updateState: () => Promise.resolve({ state: "idle" }),
     checkUpdate: () => Promise.resolve({ state: "up_to_date" }),
+    macPushStatus: () => Promise.resolve("unsupported"),
+    openAccessibilitySettings: () => Promise.resolve(),
     installUpdate: () => { fake.calls.push("install"); return fake.install?.promise ?? Promise.resolve(); },
     providerStatus: () => Promise.resolve([]),
     refreshProvider: (agent: string) => Promise.resolve({ agent, auth_status: "unknown", version: null, plan: null, login: "idle" }),

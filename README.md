@@ -196,6 +196,7 @@ Antigravity supports **Ask for approval** and **Full access**. When an agent ask
 
 - **No proxy or backend server:** Edgemate invokes your local CLIs directly.
 - **No credential reading:** Edgemate never reads your API keys, OAuth tokens, or credential files.
+- **macOS Accessibility:** Edgemate asks for the Accessibility permission only to move other windows out of the dock's strip. It reads no window content or titles. Turn it off in **Settings → General**.
 - **Local history:** Conversation history and pasted/dropped images stay on your machine.
 - **Update check:** Edgemate asks GitHub once at start and once a day whether a newer release exists (one request for `latest.json`, nothing about you is sent). Turn it off in **Settings → General → Check for updates automatically**. The package is downloaded only when you click **Update**.
 - **Switching agents mid-chat:** When you hand an existing conversation to another agent, Edgemate sends the earlier turns — including **previous command lines verbatim and the last 2,000 characters of command output** — to the new agent's provider so it can continue the thread. Earlier chat text is sent only to the agent you switch to.

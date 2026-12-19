@@ -13,13 +13,15 @@ const api = vi.hoisted(() => ({
   defaultHotkeys: vi.fn(),
   setPermission: vi.fn(),
   checkUpdate: vi.fn(),
+  macPushStatus: vi.fn(),
+  openAccessibilitySettings: vi.fn(),
 }));
 vi.mock("$lib/api", () => api);
 const { default: Settings } = await import("./Settings.svelte");
 
 const cfg = (o: Partial<AppConfig> = {}): AppConfig => ({
   hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "vi", default_agent: "agy", default_cwd: "/home/u", last_agent: "claude",
-  choices: {}, hotkey_new_chat: "Ctrl+N", hotkey_model: "Ctrl+Shift+M", glass_opacity: 100, show_quota: true, autostart: false, auto_update_check: true,
+  choices: {}, hotkey_new_chat: "Ctrl+N", hotkey_model: "Ctrl+Shift+M", glass_opacity: 100, show_quota: true, autostart: false, auto_update_check: true, mac_push_windows: true,
   permissions: { claude: "full", codex: "full", agy: "full" }, ...o,
 });
 const prov = (agent: ProviderStatus["agent"], o: Partial<ProviderStatus> = {}): ProviderStatus => ({ agent, auth_status: "signed_in", version: "1.2.3", plan: null, login: "idle", ...o });
@@ -124,6 +126,40 @@ describe("Settings general tab", () => {
     change(sw, false);
     await flush();
     expect(api.setConfig).toHaveBeenCalledWith({ auto_update_check: false });
+  });
+  describe("macos_push_windows", () => {
+    const asMac = () => vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15");
+    afterEach(() => vi.restoreAllMocks());
+    it("is_hidden_off_macos", async () => {
+      render();
+      await flush();
+      expect(document.body.querySelector("input.macpush")).toBeNull();
+      expect(api.macPushStatus).not.toHaveBeenCalled();
+    });
+    it("shows_the_switch_on_a_mac_and_saves_it", async () => {
+      asMac();
+      api.macPushStatus.mockResolvedValue("on");
+      render();
+      await flush();
+      const sw = q<HTMLInputElement>("input.macpush");
+      expect(sw.getAttribute("role")).toBe("switch");
+      expect(sw.checked).toBe(true);
+      expect(document.body.querySelector(".pushhint")).toBeNull();
+      change(sw, false);
+      await flush();
+      expect(api.setConfig).toHaveBeenCalledWith({ mac_push_windows: false });
+    });
+    it("explains_the_missing_permission_and_opens_the_pane", async () => {
+      asMac();
+      api.macPushStatus.mockResolvedValue("needs_permission");
+      api.openAccessibilitySettings.mockResolvedValue(null);
+      render({ lang: "en" });
+      await flush();
+      expect(q(".pushhint").textContent).toContain("Needs Accessibility permission.");
+      q<HTMLButtonElement>("button.openax").click();
+      await flush();
+      expect(api.openAccessibilitySettings).toHaveBeenCalledTimes(1);
+    });
   });
   it("check_now_shows_up_to_date", async () => {
     api.checkUpdate.mockResolvedValue({ state: "up_to_date" });

@@ -1609,6 +1609,47 @@ pub fn start_reaper(mgr: Arc<SessionManager>) {
     });
 }
 
+/// What Settings shows about moving other windows aside: "unsupported" (not macOS), "off" (switch
+/// off), "needs_permission" (no Accessibility), "on". `trusted` is only asked when it matters.
+pub(crate) fn push_status(supported: bool, enabled: bool, trusted: impl FnOnce() -> bool) -> &'static str {
+    if !supported {
+        "unsupported"
+    } else if !enabled {
+        "off"
+    } else if !trusted() {
+        "needs_permission"
+    } else {
+        "on"
+    }
+}
+
+#[tauri::command]
+pub fn mac_push_status(app: tauri::AppHandle) -> &'static str {
+    let enabled = app.state::<crate::AppState>().config.lock().unwrap().mac_push_windows;
+    #[cfg(target_os = "macos")]
+    let trusted = || crate::dock::macos_ax::trusted(false);
+    #[cfg(not(target_os = "macos"))]
+    let trusted = || false;
+    push_status(cfg!(target_os = "macos"), enabled, trusted)
+}
+
+/// Open System Settings at Privacy > Accessibility (macOS), so the user can allow Edgemate.
+#[tauri::command]
+pub fn open_accessibility_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("unsupported".into())
+    }
+}
+
 #[tauri::command]
 pub fn install_hint(agent: AgentKind) -> crate::agent::InstallHint {
     crate::agent::install_hint(agent)
@@ -2603,6 +2644,21 @@ mod tests {
         assert!(choose_folder_with(async { Some(file.join("sub")) }).await.is_err());
         // A relative path is not a place Edgemate can trust.
         assert!(choose_folder_with(async { Some(PathBuf::from("relative/dir")) }).await.is_err());
+    }
+
+    #[test]
+    fn push_status_names_what_settings_should_show() {
+        assert_eq!(push_status(false, true, || panic!("not asked off macOS")), "unsupported");
+        assert_eq!(push_status(true, false, || panic!("not asked when off")), "off");
+        assert_eq!(push_status(true, true, || false), "needs_permission");
+        assert_eq!(push_status(true, true, || true), "on");
+    }
+
+    #[test]
+    fn open_accessibility_settings_is_unsupported_off_macos() {
+        if !cfg!(target_os = "macos") {
+            assert_eq!(open_accessibility_settings(), Err("unsupported".to_string()));
+        }
     }
 
     #[test]

@@ -61,7 +61,16 @@ pub(crate) fn commit_config(app: &tauri::AppHandle, f: impl FnOnce(&mut AppConfi
 
 #[tauri::command]
 fn set_config(app: tauri::AppHandle, cfg: config::ConfigPatch) -> Result<AppConfig, String> {
-    commit_config(&app, |c| *c = config::apply_patch(c, cfg))
+    #[cfg(target_os = "macos")]
+    let push = cfg.mac_push_windows;
+    let new = commit_config(&app, |c| *c = config::apply_patch(c, cfg))?;
+    // The switch acts at once on a dock that is showing (windows are put back, or pushed aside).
+    #[cfg(target_os = "macos")]
+    if let Some(on) = push {
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || dock::macos::set_push_enabled(&h, on));
+    }
+    Ok(new)
 }
 
 /// The agent used last (the dock opens with it unless a default agent is set).
@@ -263,7 +272,7 @@ pub fn run() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![recovery::recovery_ready, recovery::begin_recovery, recovery::save_recovery, get_config, default_hotkeys, set_config, set_last_agent, set_agent_choice, set_permission, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, glass::glass_mode, commands::send_prompt, commands::steer_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::rename_conversation, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quota_state, commands::quota_states, commands::refresh_quota, commands::provider_status, commands::refresh_provider, commands::login, commands::cancel_login, commands::logout, commands::open_cli_terminal, commands::answer_approval, commands::pending_approvals, commands::set_hotkey, commands::set_autostart, commands::choose_default_folder, commands::quit_app, commands::install_hint, dock::dock_bounds, dock::set_dock_width, dock::set_dock_collapsed, dock::dock_collapsed, updater::update_state, updater::check_update, updater::install_update])
+        .invoke_handler(tauri::generate_handler![recovery::recovery_ready, recovery::begin_recovery, recovery::save_recovery, get_config, default_hotkeys, set_config, set_last_agent, set_agent_choice, set_permission, shell::hide_dock, shell::focus_dock, shell::dock_visible, shell::hotkey_error, glass::glass_background, glass::glass_mode, commands::send_prompt, commands::steer_prompt, commands::cancel_prompt, commands::list_conversations, commands::load_conversation, commands::open_conversation, commands::switch_agent, commands::set_choice, commands::rename_conversation, commands::delete_conversation, commands::delete_all_conversations, commands::image_data, commands::agent_catalog, commands::refresh_catalog, commands::pick_folder, attachments::save_attachment, attachments::paste_image, attachments::import_drop, commands::search_files, commands::context_of, commands::quota_state, commands::quota_states, commands::refresh_quota, commands::provider_status, commands::refresh_provider, commands::login, commands::cancel_login, commands::logout, commands::open_cli_terminal, commands::answer_approval, commands::pending_approvals, commands::set_hotkey, commands::set_autostart, commands::choose_default_folder, commands::quit_app, commands::install_hint, commands::mac_push_status, commands::open_accessibility_settings, dock::dock_bounds, dock::set_dock_width, dock::set_dock_collapsed, dock::dock_collapsed, updater::update_state, updater::check_update, updater::install_update])
         .build(shell::release_context(tauri::generate_context!()))
         .expect("error while building tauri application")
         .run(|app, ev| {
