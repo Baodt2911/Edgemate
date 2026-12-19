@@ -360,6 +360,11 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     const w = q(".welcome").getBoundingClientRect();
     if (w.right > innerWidth + 1 || w.left < 0) throw Error("the welcome overflows the dock");
     for (const c of all(".welcome code")) if (c.getBoundingClientRect().right > w.right + 1) throw Error("a command overflows: " + c.textContent);
+    // Every install command wraps inside its box and the card (issue #4).
+    for (const code of all(".welcome .hintcmd code")) {
+      const box = code.getBoundingClientRect(), card = q(".welcome").getBoundingClientRect();
+      if (code.scrollWidth > code.clientWidth + 1 || box.right > card.right + 1) throw Error("an install command overflows: " + code.textContent);
+    }
     if (q(".welcome .wl-check").getBoundingClientRect().height > 30) throw Error("Check again wraps");
     // Keyboard "Check again": Codex is found, the welcome goes, the focus is back on the editor.
     const check = q(".welcome .wl-check");
