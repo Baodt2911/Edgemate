@@ -91,6 +91,13 @@ main() {
   # dependencies are built once per checkout and runs from different worktrees do not wait for each other.
   CACHE="${EDGEMATE_CI_LOCAL_CACHE:-$(dirname "$(dirname "$COMMON")")/.edgemate-ci-local/$(basename "$(dirname "$COMMON")")}"
   mkdir -p "$CACHE"
+  # A run that died (killed, out of time) leaves its worktree behind: remove the ones no live run owns.
+  for old in "$CACHE"/run-*; do
+    [ -d "$old" ] || continue
+    kill -0 "${old##*-}" 2>/dev/null && continue
+    git -C "$REPO" worktree remove --force "$old" >/dev/null 2>&1 || rm -rf "$old"
+  done
+  git -C "$REPO" worktree prune >/dev/null 2>&1 || true
   WT="$CACHE/run-$$"
   cleanup() {
     git -C "$REPO" worktree remove --force "$WT" >/dev/null 2>&1 || rm -rf "$WT"
