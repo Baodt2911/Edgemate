@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { parseLocalFileLink, visiblePath } from "./localFile";
+import { fileName, parseCodexCitation, parseLocalFileLink, visiblePath } from "./localFile";
 
 marked.setOptions({ gfm: true, breaks: true });
 
@@ -25,7 +25,35 @@ marked.use({
       return `<a href="https://local-file.invalid/${collector.nonce}/${collector.files.length - 1}"${t}>${this.parser.parseInline(tokens)}</a>`;
     },
   },
+  // Codex cites the files it made as `:codex-file-citation{path="..." ...}`: shown as the same
+  // local file link, labelled with the file's name. One that does not parse stays plain text;
+  // inside code spans and blocks the lexer never reaches it.
+  extensions: [
+    {
+      name: "codexFileCitation",
+      level: "inline",
+      start: (src: string) => {
+        const i = src.indexOf(":codex-file-citation{");
+        return i < 0 ? undefined : i;
+      },
+      tokenizer(src: string) {
+        const m = /^:codex-file-citation\{((?:[^{}"\\]|\\.|"(?:[^"\\]|\\.)*")*)\}/.exec(src);
+        const path = m ? parseCodexCitation(m[1]) : null;
+        if (!m || path === null) return undefined;
+        return { type: "codexFileCitation", raw: m[0], path };
+      },
+      renderer(token: { raw: string; path?: string }) {
+        if (!collector || !token.path) return escapeHtml(token.raw);
+        collector.files.push(token.path);
+        return `<a href="https://local-file.invalid/${collector.nonce}/${collector.files.length - 1}">${escapeHtml(visiblePath(fileName(token.path)))}</a>`;
+      },
+    },
+  ],
 });
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
 
 const ALLOWED_TAGS = ["p", "br", "strong", "b", "em", "i", "del", "code", "pre", "blockquote", "ul", "ol", "li", "a", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "table", "thead", "tbody", "tr", "th", "td"];
 

@@ -22,6 +22,37 @@ export function parseLocalFileLink(href: string): string | null {
   return null;
 }
 
+/** The file a Codex citation (`:codex-file-citation{path="..." purpose="..."}`) names, from the
+ *  text between its braces, or null when it has no usable path or does not parse. Attributes are
+ *  `key="value"` or `key=value`, separated by spaces; in a quoted value `\"` and `\\` are escapes
+ *  and any other backslash is kept (Windows paths). Attributes other than `path` are ignored. The
+ *  path is a drive path or `file:` URI (as in a link) or an absolute POSIX path; Rust decides. */
+export function parseCodexCitation(attrs: string): string | null {
+  const attr = /\s*([A-Za-z_][\w-]*)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s"]+))(?=\s|$)/y;
+  let path: string | null = null;
+  let seen = false;
+  let i = 0;
+  const end = attrs.trimEnd().length;
+  while (i < end) {
+    attr.lastIndex = i;
+    const m = attr.exec(attrs);
+    if (!m) return null;
+    i = attr.lastIndex;
+    if (m[1] !== "path") continue;
+    if (seen) return null;
+    seen = true;
+    path = m[2] !== undefined ? m[2].replace(/\\(["\\])/g, "$1") : m[3];
+  }
+  if (!path) return null;
+  if (/^\/(?![\/\\])/.test(path)) return path;
+  return parseLocalFileLink(path);
+}
+
+/** The last component of a path, for a link's text. */
+export function fileName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
 /** `C:/Work/a.html` and `C:\Work\a.html` shown (and sent) the same way: backslashes. */
 function normalizeDrivePath(p: string): string {
   return p[0].toUpperCase() + p.slice(1).replace(/\//g, "\\");
