@@ -72,6 +72,18 @@ describe("local file links", () => {
     expect(document.querySelector(".ferr .fcopy")).toBeNull(); // no second Copy path
     expect(document.querySelector(".fileref.haserr .fcopy")).not.toBeNull();
   });
+  it("a Codex citation opens nothing on render; Rust alone refuses a cited .docx, and its copy icon stays", async () => {
+    vi.mocked(openLocalFile).mockClear();
+    vi.mocked(openLocalFile).mockRejectedValue("unsupported_type");
+    render({ role: "assistant", text: 'Report\n\n:codex-file-citation{path="C:/Work/Báo cáo.docx" purpose="output"}', convId: "chat-1" });
+    expect(openLocalFile).not.toHaveBeenCalled();
+    const b = document.querySelector<HTMLButtonElement>(".flink")!;
+    expect(b.textContent).toBe("Báo cáo.docx");
+    b.click();
+    expect(openLocalFile).toHaveBeenCalledWith("chat-1", "C:\\Work\\Báo cáo.docx");
+    await vi.waitFor(() => expect(document.querySelector(".ferr")?.textContent).toContain("This file type cannot be opened"));
+    expect(document.querySelector(".fileref.haserr .fcopy")).not.toBeNull();
+  });
   it("Copy path copies the resolved path", async () => {
     const write = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: write } });
