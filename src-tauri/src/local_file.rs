@@ -1,6 +1,7 @@
-//! Opening a file named by an assistant's link: validated here, never by the page. The folder is
-//! the chat's own (looked up in Rust by conversation id); the target must be an existing file of
-//! an approved document type on a local drive inside it.
+//! Opening a file named by an assistant's link: validated here, never by the page. The chat must
+//! exist (looked up in Rust by conversation id); the target must be an existing file of an
+//! approved document type on a local drive, anywhere on it (the owner's choice: like other agent
+//! apps, a deliberate click opens any local document).
 use crate::history::History;
 use std::path::{Component, Path, PathBuf};
 
@@ -9,7 +10,6 @@ pub const APPROVED_EXTENSIONS: &[&str] = &["html", "htm", "pdf", "md", "txt", "p
 
 /// Error codes the page maps to a message.
 pub const INVALID_PATH: &str = "invalid_path";
-pub const OUTSIDE_FOLDER: &str = "outside_folder";
 pub const NOT_FOUND: &str = "not_found";
 pub const UNSUPPORTED_TYPE: &str = "unsupported_type";
 pub const UNKNOWN_CHAT: &str = "unknown_chat";
@@ -38,15 +38,6 @@ fn plain_drive_path(text: &str) -> bool {
     }
     let rest = &text[2..];
     !rest.contains(':') && !rest.split(['\\', '/']).any(|c| c.ends_with('.') || c.ends_with(' '))
-}
-
-/// `path` is under `root`; on Windows (case-insensitive file names) the comparison ignores case.
-fn inside(path: &Path, root: &Path, ignore_case: bool) -> bool {
-    if !ignore_case {
-        return path.starts_with(root);
-    }
-    let low = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
-    low(path).starts_with(&low(root))
 }
 
 /// Network drives and UNC targets are refused: a lookup there is slow and not ours to vouch for.
@@ -101,7 +92,7 @@ fn decode_target(target: &str) -> Result<String, &'static str> {
 }
 
 /// The canonical path of `target` when it may be opened; the error is a code (see above).
-pub fn resolve(root: &Path, target: &str) -> Result<PathBuf, &'static str> {
+pub fn resolve(_root: &Path, target: &str) -> Result<PathBuf, &'static str> {
     let text = decode_target(target)?;
     if text.is_empty() || text.chars().any(|c| c.is_control()) {
         return Err(INVALID_PATH);
@@ -115,12 +106,8 @@ pub fn resolve(root: &Path, target: &str) -> Result<PathBuf, &'static str> {
         return Err(INVALID_PATH);
     }
     let ok_type = path.extension().and_then(|e| e.to_str()).is_some_and(|e| APPROVED_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()));
-    // Symlinks and junctions are followed here, so the folder test is on the real location.
+    // Symlinks and junctions are followed here, so the type and drive tests are on the real file.
     let real = std::fs::canonicalize(&path).map_err(|_| if ok_type { NOT_FOUND } else { UNSUPPORTED_TYPE })?;
-    let root = std::fs::canonicalize(root).map_err(|_| INVALID_PATH)?;
-    if !inside(&real, &root, cfg!(windows)) {
-        return Err(OUTSIDE_FOLDER);
-    }
     if !is_local(&real) {
         return Err(INVALID_PATH);
     }
@@ -191,17 +178,14 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_file_outside_the_folder() {
+    fn opens_an_approved_file_outside_the_folder_too() {
         let root = tmp("in");
         let other = tmp("out");
         let f = other.join("a.html");
         std::fs::write(&f, "x").unwrap();
-        assert_eq!(resolve(&root, f.to_str().unwrap()), Err(OUTSIDE_FOLDER));
-        // A sibling whose name only starts like the folder's is still outside.
-        let sib = PathBuf::from(format!("{}-x", root.display()));
-        std::fs::create_dir_all(&sib).unwrap();
-        std::fs::write(sib.join("a.html"), "x").unwrap();
-        assert_eq!(resolve(&root, sib.join("a.html").to_str().unwrap()), Err(OUTSIDE_FOLDER));
+        assert!(resolve(&root, f.to_str().unwrap()).is_ok());
+        std::fs::write(other.join("a.ini"), "x").unwrap();
+        assert_eq!(resolve(&root, other.join("a.ini").to_str().unwrap()), Err(UNSUPPORTED_TYPE));
     }
 
     #[test]
@@ -230,23 +214,11 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn refuses_a_symlink_that_leaves_the_folder() {
+    fn a_symlink_is_judged_by_the_file_it_leads_to() {
         let root = tmp("link");
-        let other = tmp("target");
-        std::fs::write(other.join("secret.txt"), "x").unwrap();
-        std::os::unix::fs::symlink(other.join("secret.txt"), root.join("a.txt")).unwrap();
-        assert_eq!(resolve(&root, root.join("a.txt").to_str().unwrap()), Err(OUTSIDE_FOLDER));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn refuses_a_junction_that_leaves_the_folder() {
-        let root = tmp("junc");
-        let other = tmp("jtarget");
-        std::fs::write(other.join("secret.txt"), "x").unwrap();
-        let ok = std::process::Command::new("cmd").args(["/C", "mklink", "/J", root.join("j").to_str().unwrap(), other.to_str().unwrap()]).output().is_ok_and(|o| o.status.success());
-        assert!(ok, "mklink /J failed");
-        assert_eq!(resolve(&root, root.join("j").join("secret.txt").to_str().unwrap()), Err(OUTSIDE_FOLDER));
+        std::fs::write(root.join("run.sh"), "x").unwrap();
+        std::os::unix::fs::symlink(root.join("run.sh"), root.join("a.txt")).unwrap();
+        assert_eq!(resolve(&root, root.join("a.txt").to_str().unwrap()), Err(UNSUPPORTED_TYPE));
     }
 
     #[test]
@@ -265,12 +237,9 @@ mod tests {
         assert_eq!(chat_folder(&h, ""), Err(UNKNOWN_CHAT));
         assert_eq!(chat_folder(&h, "../chat-a"), Err(UNKNOWN_CHAT));
         assert_eq!(chat_folder(&h, "gone"), Err(INVALID_PATH));
-        // A file in chat B's folder is outside chat A's, even though both are known folders.
         let f = b.join("a.html");
         std::fs::write(&f, "x").unwrap();
-        let root = chat_folder(&h, "chat-a").unwrap();
-        assert_eq!(resolve_for_open(&root, f.to_str().unwrap()), Err(OUTSIDE_FOLDER));
-        assert!(resolve_for_open(&chat_folder(&h, "chat-b").unwrap(), f.to_str().unwrap()).is_ok());
+        assert!(resolve_for_open(&chat_folder(&h, "chat-a").unwrap(), f.to_str().unwrap()).is_ok());
     }
 
     // Windows path grammar: `\` is a separator and `C:` a drive only there.
@@ -298,19 +267,6 @@ mod tests {
         assert!(plain_drive_path(r"C:\Work\Báo cáo.html"));
         assert!(plain_drive_path("c:/Work/a.html"));
         assert!(!plain_drive_path("C:Work"));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn folder_comparison_ignores_case_where_the_file_system_does() {
-        assert!(inside(Path::new(r"C:\WORK\sub\a.html"), Path::new(r"c:\Work"), true));
-        assert!(!inside(Path::new(r"C:\WORKS\a.html"), Path::new(r"c:\Work"), true));
-    }
-
-    #[test]
-    fn folder_comparison_keeps_case_where_the_file_system_does() {
-        assert!(!inside(Path::new("/W/a.html"), Path::new("/w"), false));
-        assert!(inside(Path::new("/w/sub/a.html"), Path::new("/w"), false));
     }
 
     #[cfg(windows)]

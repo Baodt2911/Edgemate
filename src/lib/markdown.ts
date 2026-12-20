@@ -90,9 +90,22 @@ function fileRef(a: HTMLAnchorElement, path: string, labels: { open: string; cop
   copy.dataset.path = path;
   copy.title = labels.copy;
   copy.setAttribute("aria-label", labels.copy);
-  copy.textContent = "⧉";
+  copy.append(copyIcon());
   box.append(link, copy);
   return box;
+}
+
+/** The copy icon (two overlapping rounded squares), drawn in the text colour. */
+function copyIcon(): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  for (const [k, v] of [["viewBox", "0 0 16 16"], ["width", "13"], ["height", "13"], ["aria-hidden", "true"]]) svg.setAttribute(k, v);
+  for (const xy of ["5.5", "2.5"]) {
+    const r = document.createElementNS(ns, "rect");
+    for (const [k, v] of [["x", xy], ["y", xy], ["width", "8"], ["height", "8"], ["rx", "1.8"], ["fill", "none"], ["stroke", "currentColor"], ["stroke-width", "1.4"]]) r.setAttribute(k, v);
+    svg.append(r);
+  }
+  return svg;
 }
 
 /** Queue items and hand them to `apply` together, at most once per animation frame. */

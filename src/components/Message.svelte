@@ -99,29 +99,53 @@
       btn.dataset.busy = "1";
     }
     const box = btn.closest(".fileref");
-    box?.nextElementSibling?.classList.contains("ferr") && box.nextElementSibling.remove();
+    const oldErr = box?.nextElementSibling?.classList.contains("ferr") ? box.nextElementSibling : null;
+    if (oldErr) {
+      // Focus may be on its Copy path button: hand it to the link before the note goes (WebKitGTK).
+      if (oldErr.contains(document.activeElement)) box?.querySelector<HTMLElement>(".flink")?.focus({ preventScroll: true });
+      oldErr.remove();
+    }
     const path = btn.dataset.path ?? "";
     if (btn.classList.contains("fcopy")) {
-      const was = btn.textContent;
+      // The label to come back to is kept on the button, so a second click while "Copied" shows
+      // does not make "Copied" the label for good. The icon keeps its picture and changes its title.
+      const icon = !!btn.closest(".fileref");
+      btn.dataset.label ??= icon ? btn.getAttribute("aria-label") ?? "" : btn.textContent ?? "";
+      let shown: string;
       try {
         if (!navigator.clipboard) throw new Error("no clipboard");
         await navigator.clipboard.writeText(path);
-        btn.textContent = t("copied", lang);
+        shown = t("copied", lang);
       } catch {
-        btn.textContent = t("copyFailed", lang);
+        shown = t("copyFailed", lang);
       }
-      setTimeout(() => (btn.textContent = was), 1500);
+      if (icon) {
+        btn.title = shown;
+        btn.setAttribute("aria-label", shown);
+        btn.classList.add("done");
+      } else btn.textContent = shown;
+      clearTimeout(Number(btn.dataset.timer));
+      btn.dataset.timer = String(setTimeout(() => {
+        const label = btn.dataset.label ?? "";
+        if (icon) {
+          btn.title = label;
+          btn.setAttribute("aria-label", label);
+          btn.classList.remove("done");
+        } else btn.textContent = label;
+      }, 1500));
       return;
     }
     try {
       await openLocalFile(convId, path);
     } catch (err) {
       const code = String(err);
-      const known = ["unknown_chat", "outside_folder", "not_found", "unsupported_type", "invalid_path", "open_failed"].find((c) => code.includes(c));
+      const known = ["unknown_chat", "not_found", "unsupported_type", "invalid_path", "open_failed"].find((c) => code.includes(c));
       const note = document.createElement("span");
       note.className = "ferr";
-      note.setAttribute("role", "status");
-      note.textContent = t(("fileErr_" + (known ?? "open_failed")) as MsgKey, lang) + " ";
+      const msg = document.createElement("span");
+      msg.setAttribute("role", "status");
+      msg.textContent = t(("fileErr_" + (known ?? "open_failed")) as MsgKey, lang) + " ";
+      note.append(msg);
       const again = document.createElement("button");
       again.type = "button";
       again.className = "fcopy";

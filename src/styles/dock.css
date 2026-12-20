@@ -55,7 +55,7 @@ button{font:inherit;color:inherit}
 .md:focus{outline:none}
 .md .fileref{display:inline}
 .md .flink{font:inherit;background:none;border:0;padding:0;cursor:pointer;color:-webkit-link;color:LinkText;text-decoration:underline;text-align:left;word-break:break-word}
-.md .fcopy{font-size:12px;background:transparent;border:0;color:var(--mut);padding:0 4px;cursor:pointer;border-radius:5px}
+.md .fileref{display:inline-flex;align-items:center;gap:6px;max-width:100%}.md .fileref .fcopy{display:inline-flex;align-items:center;justify-content:center;flex:none;width:20px;height:20px;padding:0}.md .fileref .fcopy.done{color:var(--ok,#3fb950);opacity:1}.md .fcopy{font-size:12px;background:transparent;border:0;color:var(--mut);padding:0 4px;cursor:pointer;border-radius:5px}
 .md .fileref .fcopy{opacity:0}
 .md .fileref:hover .fcopy,.md .fileref:focus-within .fcopy{opacity:1}
 .md .fcopy:hover{background:var(--g3);color:var(--txt)}
