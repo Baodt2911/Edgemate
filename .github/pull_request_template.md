@@ -15,7 +15,7 @@ Fixes #
 
 ## How it was tested
 
-- Local CI (`bash scripts/ci-local.sh`) on the pushed commit: <!-- paste the last line, "ci-local: all steps passed on <sha>" -->
+- Checks run before pushing: <!-- e.g. npm run check, vitest of the touched files, cargo test --lib <module>:: -->
 - Ran on: <!-- Linux X11 / Linux Wayland / Windows / macOS; and whether the WebKitGTK steps ran (Linux only) -->
 - New or changed tests: <!-- name them; say which fail on the old code -->
 - Manual check: <!-- what you did in `npm run tauri dev`, if anything -->
@@ -26,7 +26,7 @@ Fixes #
 
 ## Checklist
 
-- [ ] `scripts/ci-local.sh` ended with `ci-local: all steps passed on <sha>` for the exact commit pushed.
+- [ ] The checks for what changed passed locally (CLAUDE.md, "Pushing"), and CI is green on all three systems.
 - [ ] New tests fail on the old code and pass on this branch.
 - [ ] Behaviour changed: its row in `docs/spec/` is updated in the same commit.
 - [ ] New UI strings have both `vi` and `en` in `src/lib/i18n.ts`.
