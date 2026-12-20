@@ -44,8 +44,17 @@ export function parseCodexCitation(attrs: string): string | null {
     path = m[2] !== undefined ? m[2].replace(/\\(["\\])/g, "$1") : m[3];
   }
   if (!path) return null;
-  if (/^\/(?![\/\\])/.test(path)) return path;
-  return parseLocalFileLink(path);
+  const posix = (p: string) => (/^\/(?![\/\\])/.test(p) ? p : null);
+  if (/^file:\/\/\//i.test(path)) {
+    const drive = parseLocalFileLink(path);
+    if (drive !== null) return drive;
+    try {
+      return posix(decodeURIComponent(path.slice("file://".length)));
+    } catch {
+      return null;
+    }
+  }
+  return posix(path) ?? parseLocalFileLink(path);
 }
 
 /** The last component of a path, for a link's text. */

@@ -15,6 +15,8 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
 
 /** The render in progress (rendering is synchronous): where the link renderer files local paths. */
 let collector: { nonce: string; files: string[] } | null = null;
+/** A Codex citation; group 1 is the text between the braces (quoted values may hold braces). */
+const CITATION = /:codex-file-citation\{((?:[^{}"\\]|\\.|"(?:[^"\\]|\\.)*")*)\}/;
 marked.use({
   renderer: {
     link(this: { parser: { parseInline(t: unknown): string } }, { href, title, tokens }: { href: string; title?: string | null; tokens: unknown }) {
@@ -36,8 +38,10 @@ marked.use({
         const i = src.indexOf(":codex-file-citation{");
         return i < 0 ? undefined : i;
       },
-      tokenizer(src: string) {
-        const m = /^:codex-file-citation\{((?:[^{}"\\]|\\.|"(?:[^"\\]|\\.)*")*)\}/.exec(src);
+      tokenizer(this: { lexer: { state: { inLink: boolean } } }, src: string) {
+        // Inside a link's text it stays literal: a button cannot sit inside a link.
+        if (this.lexer.state.inLink) return undefined;
+        const m = new RegExp(`^${CITATION.source}`).exec(src);
         const path = m ? parseCodexCitation(m[1]) : null;
         if (!m || path === null) return undefined;
         return { type: "codexFileCitation", raw: m[0], path };
@@ -49,6 +53,12 @@ marked.use({
       },
     },
   ],
+  hooks: {
+    // Emphasis looks ahead for its closing `*` or `_`; one inside a citation's path must not count.
+    emStrongMask(masked: string) {
+      return masked.replace(new RegExp(CITATION.source, "g"), (m, attrs: string) => (parseCodexCitation(attrs) === null ? m : "a".repeat(m.length)));
+    },
+  },
 });
 
 function escapeHtml(s: string): string {

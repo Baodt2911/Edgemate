@@ -70,3 +70,24 @@ test("a citation cannot smuggle markup", () => {
   expect(box.querySelector("img")).toBeNull();
   expect(box.querySelector(".flink")?.textContent).toBe("<img src=x onerror=alert(1)>.pdf");
 });
+
+test("a POSIX file URI is percent-decoded like a drive one", () => {
+  expect(parseCodexCitation('path="file:///home/me/B%C3%A1o%20c%C3%A1o.pdf"')).toBe("/home/me/Báo cáo.pdf");
+  expect(parseCodexCitation('path="file:////server/a.pdf"')).toBeNull();
+  expect(parseCodexCitation('path="file://server/a.pdf"')).toBeNull();
+});
+
+test("emphasis around a citation does not close on a * or _ inside its path", () => {
+  for (const src of ['*a :codex-file-citation{path="/x*y.pdf"} b*', '_a :codex-file-citation{path="/x_y.pdf"} b_']) {
+    const box = render(src);
+    expect(box.querySelector("em")?.textContent).toBe(`a ${src.includes("*") ? "x*y.pdf" : "x_y.pdf"} b`);
+    expect(box.querySelector("em .flink")).not.toBeNull();
+  }
+});
+
+test("a citation inside a web link's text stays literal and the link stays whole", () => {
+  const box = render('[see :codex-file-citation{path="/x.pdf"}](https://example.com)');
+  expect(box.querySelector("button")).toBeNull();
+  expect(box.querySelectorAll("a").length).toBe(1);
+  expect(box.querySelector("a")?.textContent).toBe('see :codex-file-citation{path="/x.pdf"}');
+});
