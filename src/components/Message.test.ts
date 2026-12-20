@@ -61,15 +61,16 @@ describe("local file links", () => {
     vi.mocked(openLocalFile).mockResolvedValue(undefined);
     render({ role: "assistant", text: link, folder: "C:\\Work", convId: "chat-1" });
     expect(openLocalFile).not.toHaveBeenCalled();
-    document.querySelector<HTMLButtonElement>(".fopen")!.click();
+    document.querySelector<HTMLButtonElement>(".flink")!.click();
     expect(openLocalFile).toHaveBeenCalledWith("chat-1", "C:\\Work\\report.html");
   });
-  it("a refusal is shown under the link and Copy path is still there", async () => {
-    vi.mocked(openLocalFile).mockRejectedValue("outside_folder");
+  it("a refusal is shown after the link and its copy icon stays, with no second Copy path", async () => {
+    vi.mocked(openLocalFile).mockRejectedValue("unsupported_type");
     render({ role: "assistant", text: link, folder: "C:\\Other" });
-    document.querySelector<HTMLButtonElement>(".fopen")!.click();
-    await vi.waitFor(() => expect(document.querySelector(".ferr")?.textContent).toContain("outside this chat's working folder"));
-    expect(document.querySelector(".fcopy")).not.toBeNull();
+    document.querySelector<HTMLButtonElement>(".flink")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".ferr")?.textContent).toContain("This file type cannot be opened"));
+    expect(document.querySelector(".ferr .fcopy")).toBeNull(); // no second Copy path
+    expect(document.querySelector(".fileref.haserr .fcopy")).not.toBeNull();
   });
   it("Copy path copies the resolved path", async () => {
     const write = vi.fn(async () => {});
@@ -78,11 +79,36 @@ describe("local file links", () => {
     document.querySelector<HTMLButtonElement>(".fcopy")!.click();
     await vi.waitFor(() => expect(write).toHaveBeenCalledWith("C:\\Work\\report.html"));
   });
+  it("copying after a refusal keeps the refusal and the visible icon", async () => {
+    vi.mocked(openLocalFile).mockRejectedValue("not_found");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn(async () => {}) } });
+    render({ role: "assistant", text: link, convId: "chat-1" });
+    document.querySelector<HTMLButtonElement>(".flink")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".ferr")).not.toBeNull());
+    document.querySelector<HTMLButtonElement>(".fileref .fcopy")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".fileref .fcopy")!.classList.contains("done")).toBe(true));
+    expect(document.querySelector(".ferr")).not.toBeNull();
+    expect(document.querySelector(".fileref.haserr")).not.toBeNull();
+  });
+  it("a failed copy shows as a failure, and only the latest press is shown", async () => {
+    let first!: (v?: unknown) => void;
+    const write = vi.fn().mockImplementationOnce(() => new Promise((r) => (first = r))).mockImplementationOnce(async () => { throw new Error("denied"); });
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: write } });
+    render({ role: "assistant", text: link });
+    const icon = document.querySelector<HTMLButtonElement>(".fileref .fcopy")!;
+    icon.click();
+    icon.click();
+    await vi.waitFor(() => expect(icon.classList.contains("fail")).toBe(true));
+    first();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(icon.classList.contains("done")).toBe(false); // the older press settled last and is ignored
+    expect(icon.getAttribute("aria-label")).toBe("Copy failed");
+  });
   it("a double click opens once", async () => {
     vi.mocked(openLocalFile).mockClear();
     vi.mocked(openLocalFile).mockResolvedValue(undefined);
     render({ role: "assistant", text: link, convId: "chat-1" });
-    const b = document.querySelector<HTMLButtonElement>(".fopen")!;
+    const b = document.querySelector<HTMLButtonElement>(".flink")!;
     b.click();
     b.click();
     b.click();
@@ -91,7 +117,7 @@ describe("local file links", () => {
   });
   it("a held Enter (repeating keydown) is cancelled", () => {
     render({ role: "assistant", text: link, convId: "chat-1" });
-    const b = document.querySelector<HTMLButtonElement>(".fopen")!;
+    const b = document.querySelector<HTMLButtonElement>(".flink")!;
     const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
     b.dispatchEvent(held);
     expect(held.defaultPrevented).toBe(true);

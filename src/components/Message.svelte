@@ -88,39 +88,71 @@
     setTimeout(() => (btn.textContent = t("copy", lang)), 1500);
   }
 
-  /** Open file / Copy path on a local file link: only a press acts; rendering never opens anything. */
+  /** The link and the copy icon of a local file link: only a press acts; rendering never opens anything. */
   async function fileAction(e: MouseEvent) {
-    const btn = (e.target as Element).closest<HTMLButtonElement>("button.fopen, button.fcopy");
+    const btn = (e.target as Element).closest<HTMLButtonElement>("button.flink, button.fcopy");
     if (!btn) return;
     e.preventDefault();
     // One press, one open: a double click, or a held Enter, while the first is pending is ignored.
-    if (btn.classList.contains("fopen")) {
+    if (btn.classList.contains("flink")) {
       if (btn.dataset.busy) return;
       btn.dataset.busy = "1";
     }
     const box = btn.closest(".fileref");
-    box?.nextElementSibling?.classList.contains("ferr") && box.nextElementSibling.remove();
     const path = btn.dataset.path ?? "";
     if (btn.classList.contains("fcopy")) {
+      // The label to come back to is kept on the button, so a second click while "Copied" shows
+      // does not make "Copied" the label for good. The icon keeps its picture and changes its title.
+      const icon = !!btn.closest(".fileref");
+      btn.dataset.label ??= icon ? btn.getAttribute("aria-label") ?? "" : btn.textContent ?? "";
+      // Only the latest copy press shows its result: an earlier write that settles later is ignored.
+      const attempt = String(Number(btn.dataset.attempt ?? 0) + 1);
+      btn.dataset.attempt = attempt;
+      let ok = false;
       try {
         if (!navigator.clipboard) throw new Error("no clipboard");
         await navigator.clipboard.writeText(path);
-        btn.textContent = t("copied", lang);
+        ok = true;
       } catch {
-        btn.textContent = t("copyFailed", lang);
+        ok = false;
       }
-      setTimeout(() => (btn.textContent = t("copyPath", lang)), 1500);
+      if (btn.dataset.attempt !== attempt) return;
+      const shown = t(ok ? "copied" : "copyFailed", lang);
+      if (icon) {
+        btn.title = shown;
+        btn.setAttribute("aria-label", shown);
+        btn.classList.toggle("done", ok);
+        btn.classList.toggle("fail", !ok);
+      } else btn.textContent = shown;
+      clearTimeout(Number(btn.dataset.timer));
+      btn.dataset.timer = String(setTimeout(() => {
+        const label = btn.dataset.label ?? "";
+        if (icon) {
+          btn.title = label;
+          btn.setAttribute("aria-label", label);
+          btn.classList.remove("done", "fail");
+        } else btn.textContent = label;
+      }, 1500));
       return;
+    }
+    // A new open replaces the last refusal (copying the path leaves it on screen).
+    const oldErr = box?.nextElementSibling?.classList.contains("ferr") ? box.nextElementSibling : null;
+    if (oldErr) {
+      oldErr.remove(); // the note holds no focusable element
+      box?.classList.remove("haserr");
     }
     try {
       await openLocalFile(convId, path);
     } catch (err) {
       const code = String(err);
-      const known = ["unknown_chat", "outside_folder", "not_found", "unsupported_type", "invalid_path", "open_failed"].find((c) => code.includes(c));
+      const known = ["unknown_chat", "not_found", "unsupported_type", "invalid_path", "open_failed"].find((c) => code.includes(c));
       const note = document.createElement("span");
       note.className = "ferr";
-      note.setAttribute("role", "status");
-      note.textContent = t(("fileErr_" + (known ?? "open_failed")) as MsgKey, lang);
+      const msg = document.createElement("span");
+      msg.setAttribute("role", "status");
+      msg.textContent = t(("fileErr_" + (known ?? "open_failed")) as MsgKey, lang) + " ";
+      note.append(msg);
+      box?.classList.add("haserr"); // the copy icon stays visible next to the error
       box?.after(note);
     } finally {
       // Held down, Enter repeats faster than the open settles; keep the button quiet briefly.
@@ -129,7 +161,7 @@
   }
   /** A held Enter on a button repeats click: the repeats are dropped, the first press counts. */
   function fileKey(e: KeyboardEvent) {
-    if (e.repeat && (e.target as Element).closest("button.fopen, button.fcopy")) e.preventDefault();
+    if (e.repeat && (e.target as Element).closest("button.flink, button.fcopy")) e.preventDefault();
   }
   /** A new render replaces the buttons: a focused one hands focus to the text block first (a
    *  removed focused button would crash WebKitGTK's accessibility layer). */
