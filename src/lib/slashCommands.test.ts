@@ -24,6 +24,13 @@ describe("slash command registry", () => {
     expect(tiers).toEqual([...tiers].sort((a, b) => ["dock", "agent", "terminal"].indexOf(a) - ["dock", "agent", "terminal"].indexOf(b)));
     expect(tiers.at(-1)).toBe("terminal");
   });
+  it("a command run in the chat is never also a terminal one", () => {
+    // Codex's catalog lists `compact` (run on the chat's thread) without a description.
+    expect(TERMINAL_COMMANDS.codex).not.toContain("compact");
+    const list = commandsFor("codex", [{ name: "compact", description: "" }], (n) => "text of " + n);
+    expect(list.filter((c) => c.name === "compact")).toEqual([{ name: "compact", description: "text of compact", tier: "agent" }]);
+    expect(sendableNow("/compact", "codex", [{ name: "compact", description: "" }])).toBe(true);
+  });
   it("agy usage is answered by the dock, also when agy lists its own", () => {
     expect(commandsFor("agy", [{ name: "usage", description: "u" }], id).filter((c) => c.name === "usage")).toEqual([{ name: "usage", description: "usage", tier: "dock" }]);
   });

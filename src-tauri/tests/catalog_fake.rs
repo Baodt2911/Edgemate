@@ -39,11 +39,18 @@ async fn codex_catalog_lists_visible_models_with_efforts() {
 }
 
 #[tokio::test]
+async fn codex_catalog_offers_compact_run_on_the_chats_thread() {
+    // Codex reports no commands in app-server mode: Edgemate offers the ones it runs itself.
+    let c = fetch(&spec(AgentKind::Codex, &[]), &std::env::temp_dir(), T).await;
+    let names: Vec<_> = c.commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["compact"]);
+}
+
+#[tokio::test]
 async fn codex_catalog_lists_enabled_skills() {
     let c = fetch(&spec(AgentKind::Codex, &[]), &std::env::temp_dir(), T).await;
     let names: Vec<_> = c.skills.iter().map(|s| (s.name.as_str(), s.path.as_str())).collect();
     assert_eq!(names, [("deploy", "/s/deploy/SKILL.md")]);
-    assert!(c.commands.is_empty());
 }
 
 #[tokio::test]

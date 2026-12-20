@@ -203,7 +203,10 @@ async fn codex(p: &mut Probe, cwd: &Path) -> Option<Catalog> {
         .map(|k| SkillInfo { name: s(&k, "name"), description: s(&k, "description"), path: s(&k, "path") })
         .filter(|k| seen.insert(k.name.clone()))
         .collect();
-    Some(Catalog { agent: AgentKind::Codex, status: CatalogStatus::Ready, models, commands: vec![], skills, fetched_at: now_secs(), cwd: String::new(), plan: None })
+    // Codex reports no commands in app-server mode: these are the ones Edgemate runs on the chat's
+    // own thread (`codex.rs`); the dock describes them.
+    let commands = vec![CommandInfo { name: "compact".into(), description: String::new() }];
+    Some(Catalog { agent: AgentKind::Codex, status: CatalogStatus::Ready, models, commands, skills, fetched_at: now_secs(), cwd: String::new(), plan: None })
 }
 
 async fn claude(p: &mut Probe) -> Option<Catalog> {

@@ -132,6 +132,7 @@ const MESSAGES = {
   cmd_status: { vi: "Trạng thái", en: "Status" },
   cmd_context: { vi: "Context đã dùng", en: "Context used" },
   cmd_login: { vi: "Đăng nhập", en: "Sign in" },
+  cmd_compact: { vi: "Tóm gọn context của chat để giải phóng chỗ", en: "Compact the chat's context to free up space" },
   cmd_logout: { vi: "Đăng xuất", en: "Sign out" },
   cmd_resume: { vi: "Mở lịch sử, tiếp tục hội thoại cũ", en: "Open history and resume a chat" },
   cmd_clear: { vi: "Xoá khung chat", en: "Clear chat" },
@@ -146,6 +147,7 @@ const MESSAGES = {
   imageUnsupported: { vi: "Chỉ nhận ảnh PNG, JPEG, GIF hoặc WebP.", en: "Only PNG, JPEG, GIF or WebP images can be attached." },
   tooManyImages: { vi: "Mỗi tin nhắn tối đa 10 ảnh.", en: "Up to 10 images per message." },
   notice_images_unsupported: { vi: "Agent này không nhận ảnh. Tin nhắn chưa được gửi.", en: "This agent doesn't accept images. The message was not sent." },
+  notice_nothing_to_compact: { vi: "Chưa có gì để tóm gọn: chat chưa gửi tin nào cho agent này.", en: "Nothing to compact yet: this chat has sent nothing to this agent." },
   notice_steer_refused: { vi: "Agent không nhận tin gửi chen vào câu trả lời này.", en: "The agent did not take the message sent into this answer." },
   notice_background_turn: { vi: "Agent làm tiếp sau khi một tác vụ nền xong", en: "The agent continued after a background task finished" },
   compacting: { vi: "Đang nén context…", en: "Compacting context…" },
@@ -306,6 +308,7 @@ export function noticeText(code: string, lang: Lang, agentName: (agent: string) 
   if (code === "effort_next_chat") return t("notice_effort_next_chat", lang);
   if (code === "background_turn") return t("notice_background_turn", lang);
   if (code === "steer_refused") return t("notice_steer_refused", lang);
+  if (code === "nothing_to_compact") return t("notice_nothing_to_compact", lang);
   return t("contextLost", lang);
 }
 
