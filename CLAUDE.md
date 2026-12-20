@@ -54,13 +54,18 @@ Linux WebKitGTK aborts when focus or a document caret moves at the wrong time (c
 
 ## Pushing
 
-Push only after local CI passes on the exact commit you push. This holds for every push, docs-only ones included. `main` takes no direct pushes: its ruleset requires a pull request and the three CI jobs (`ubuntu-22.04`, `windows-latest`, `macos-latest`) green before a merge, with no bypass.
+CI on GitHub is the gate: `main` takes no direct pushes, and its ruleset requires a pull request and the three CI jobs (`ubuntu-22.04`, `windows-latest`, `macos-latest`) green before a merge, with no bypass. Actions minutes are free for this public repository, so CI does the full run on all three systems; before a push, run only the checks for what you changed:
 
-- Commit, then run `bash scripts/ci-local.sh` (or `bash scripts/ci-local.sh <commit>`; on Windows from Git Bash, since `npm run ci:local` may start WSL's bash, which the script refuses on a Windows drive). It checks out that commit in a fresh worktree next to the main checkout and runs the CI steps there, so uncommitted, untracked or ignored files in your checkout never take part. It must end with `ci-local: all steps passed on <sha>`; anything else is a failure: fix it, commit, rerun. Never push to "let CI check it", never skip a step. Rebasing or amending makes a new commit that needs a new run. A full run takes about as long as CI (10 to 15 minutes; each checkout keeps its own Cargo target dir between runs in `../.edgemate-ci-local/` beside the main checkout, so runs from different worktrees go in parallel; `EDGEMATE_CI_LOCAL_CACHE` moves it).
-- A pass is recorded for that commit in the repository (all its worktrees). Once per clone, `bash scripts/ci-local.sh --install-hook` installs `.githooks/pre-push`, which rejects a branch or tag tip that has not passed; an existing `pre-push` hook is kept as `pre-push.local` and still runs, other hooks are untouched. Do not bypass it with `--no-verify`. It is a local safeguard; the ruleset on `main` is the enforcement.
-- One exception (the owner's rule): when CI fails only in a Linux-only step (workflow checks, WebKitGTK smoke or focus cases) that local CI cannot run on Windows or macOS, a fix that touches only what that step checks (CSS, Svelte markup, `scripts/webkit-*.js`, the step's test data) may be pushed without a new local run, provided local CI passed on the commit before; CI on GitHub checks it.
+| Changed | Run before pushing |
+|---|---|
+| Svelte, TypeScript, CSS | `npm run check` and the Vitest files of what you touched (`npm run test -- <files>`) |
+| Rust | `cargo test --locked --manifest-path src-tauri/Cargo.toml` for the module (`--lib <module>::`) or the integration suite (`--test <name>`) you touched |
+| Both | both rows |
+| Docs, `scripts/webkit-*.js`, workflow files | nothing locally; CI checks them (`npm run test:workflows` if you have PyYAML) |
+
+- A red CI on a PR branch is fixed on that branch and pushed again; never merge on red. Platform code (`dock/windows.rs`, `macos.rs`, `linux.rs`) and the WebKitGTK cases only run in CI: wait for all three jobs.
+- `bash scripts/ci-local.sh [<commit>]` still runs the whole CI for this OS on a commit in a fresh worktree beside the main checkout (Git Bash on Windows). It is optional: use it before a release or to try everything without pushing. `--install-hook` installs `.githooks/pre-push`, which then rejects tips that have not passed it; install it only if you want that.
 - The commands live in one place, `scripts/ci-steps.sh`: `ci.yml` runs its steps by name and `ci-local.sh` runs them all, so a new CI command goes there. `scripts/check-workflows.py` (run in CI, tested by `scripts/test_check_workflows.py`) fails when `ci.yml` runs anything else, another order, another condition, or extra keys such as `env`.
-- It covers this OS only. On Linux it runs everything (needs the apt packages of `ci.yml`'s "Install Linux dependencies" step for the system Python, Node 22.22.2+ and stable Rust); on Windows and macOS it skips the workflow checks, the frontend build and the WebKitGTK steps and names them. If the change touches UI, focus or layout and you are not on Linux, say in the PR that those steps were not run locally. Platform code (`dock/windows.rs`, `macos.rs`, `linux.rs`) is only compiled on its own OS: wait for CI on all three before merging.
 
 ## Language
 
