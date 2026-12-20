@@ -1656,9 +1656,10 @@ pub fn open_accessibility_settings(app: tauri::AppHandle) -> Result<(), String> 
 }
 
 /// Open a file an answer's link names, with the system handler (never in the dock webview).
-/// The page names only the chat: its folder comes from Rust's own state, never from the page.
-/// Only an existing file of an approved type inside that folder; a refusal is a code the page
-/// shows (`unknown_chat`, `not_found`, `unsupported_type`, `invalid_path`).
+/// The page names only the chat; whether it exists comes from Rust's own state.
+/// Only an existing file of an approved type on a local drive (anywhere on it); the chat must
+/// exist with its saved folder. A refusal is a code the page shows (`unknown_chat`, `not_found`,
+/// `unsupported_type`, `invalid_path`, `open_failed`).
 #[tauri::command]
 pub async fn open_local_file(app: AppHandle, conv: String, path: String) -> Result<(), String> {
     let h = app.state::<Hist>().history.clone();

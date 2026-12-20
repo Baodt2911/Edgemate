@@ -99,31 +99,30 @@
       btn.dataset.busy = "1";
     }
     const box = btn.closest(".fileref");
-    const oldErr = box?.nextElementSibling?.classList.contains("ferr") ? box.nextElementSibling : null;
-    if (oldErr) {
-      // Focus may be on its Copy path button: hand it to the link before the note goes (WebKitGTK).
-      if (oldErr.contains(document.activeElement)) box?.querySelector<HTMLElement>(".flink")?.focus({ preventScroll: true });
-      oldErr.remove();
-      box?.classList.remove("haserr");
-    }
     const path = btn.dataset.path ?? "";
     if (btn.classList.contains("fcopy")) {
       // The label to come back to is kept on the button, so a second click while "Copied" shows
       // does not make "Copied" the label for good. The icon keeps its picture and changes its title.
       const icon = !!btn.closest(".fileref");
       btn.dataset.label ??= icon ? btn.getAttribute("aria-label") ?? "" : btn.textContent ?? "";
-      let shown: string;
+      // Only the latest copy press shows its result: an earlier write that settles later is ignored.
+      const attempt = String(Number(btn.dataset.attempt ?? 0) + 1);
+      btn.dataset.attempt = attempt;
+      let ok = false;
       try {
         if (!navigator.clipboard) throw new Error("no clipboard");
         await navigator.clipboard.writeText(path);
-        shown = t("copied", lang);
+        ok = true;
       } catch {
-        shown = t("copyFailed", lang);
+        ok = false;
       }
+      if (btn.dataset.attempt !== attempt) return;
+      const shown = t(ok ? "copied" : "copyFailed", lang);
       if (icon) {
         btn.title = shown;
         btn.setAttribute("aria-label", shown);
-        btn.classList.add("done");
+        btn.classList.toggle("done", ok);
+        btn.classList.toggle("fail", !ok);
       } else btn.textContent = shown;
       clearTimeout(Number(btn.dataset.timer));
       btn.dataset.timer = String(setTimeout(() => {
@@ -131,10 +130,16 @@
         if (icon) {
           btn.title = label;
           btn.setAttribute("aria-label", label);
-          btn.classList.remove("done");
+          btn.classList.remove("done", "fail");
         } else btn.textContent = label;
       }, 1500));
       return;
+    }
+    // A new open replaces the last refusal (copying the path leaves it on screen).
+    const oldErr = box?.nextElementSibling?.classList.contains("ferr") ? box.nextElementSibling : null;
+    if (oldErr) {
+      oldErr.remove(); // the note holds no focusable element
+      box?.classList.remove("haserr");
     }
     try {
       await openLocalFile(convId, path);

@@ -41,26 +41,53 @@ fn plain_drive_path(text: &str) -> bool {
 }
 
 /// Network drives and UNC targets are refused: a lookup there is slow and not ours to vouch for.
+/// On Windows the drive letter's type decides (fixed, removable, CD and RAM disks are local).
 #[cfg(windows)]
-fn is_local(real: &Path) -> bool {
+fn drive_is_local(letter: char) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain([0]).collect();
+    // DRIVE_REMOTE = 4, DRIVE_UNKNOWN = 0, DRIVE_NO_ROOT_DIR = 1
+    !matches!(unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) }, 0 | 1 | 4)
+}
+#[cfg(windows)]
+fn is_local(real: &Path) -> bool {
     let s = for_shell(real);
     if s.starts_with("\\\\") || s.len() < 2 || s.as_bytes()[1] != b':' {
         return false;
     }
-    let root: Vec<u16> = format!("{}:\\", &s[..1]).encode_utf16().chain([0]).collect();
-    // DRIVE_REMOTE = 4, DRIVE_UNKNOWN = 0, DRIVE_NO_ROOT_DIR = 1
-    !matches!(unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) }, 0 | 1 | 4)
+    drive_is_local(s.chars().next().unwrap_or('?'))
 }
-#[cfg(not(windows))]
+/// Linux: the file system type of the file (network and FUSE mounts such as NFS, SMB/CIFS, sshfs,
+/// 9p, AFS and Ceph are refused).
+#[cfg(target_os = "linux")]
+fn is_local(real: &Path) -> bool {
+    const REMOTE: &[i64] = &[0x6969, 0x517B, 0xFF53_4D42, 0xFE53_4D42, 0x7375_7245, 0x5346_414F, 0x00C3_6400, 0x6573_5546, 0x0102_1997];
+    statfs(real).is_some_and(|st| !REMOTE.contains(&(st.f_type as i64)))
+}
+/// macOS: the mount must be flagged local.
+#[cfg(target_os = "macos")]
+fn is_local(real: &Path) -> bool {
+    statfs(real).is_some_and(|st| st.f_flags & (libc::MNT_LOCAL as u32) != 0)
+}
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn statfs(p: &Path) -> Option<libc::statfs> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statfs(c.as_ptr(), &mut st) } == 0).then_some(st)
+}
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn is_local(_: &Path) -> bool {
-    true
+    false
 }
 
 /// `file:` URI → path text (percent-decoded). Anything else is returned unchanged.
 fn decode_target(target: &str) -> Result<String, &'static str> {
-    let t = target.trim();
+    if target.trim() != target {
+        return Err(INVALID_PATH); // a direct call must not have spaces dropped for it
+    }
+    let t = target;
     let Some(rest) = t.get(..5).filter(|p| p.eq_ignore_ascii_case("file:")).map(|_| &t[5..]) else {
         return Ok(t.to_string());
     };
@@ -101,6 +128,10 @@ pub fn resolve(_root: &Path, target: &str) -> Result<PathBuf, &'static str> {
     if looks_windows && !plain_drive_path(&text) {
         return Err(INVALID_PATH);
     }
+    #[cfg(windows)]
+    if !drive_is_local(text.chars().next().unwrap_or('?')) {
+        return Err(INVALID_PATH); // a mapped network drive is refused before any lookup on it
+    }
     let path = PathBuf::from(&text);
     if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(INVALID_PATH);
@@ -109,6 +140,11 @@ pub fn resolve(_root: &Path, target: &str) -> Result<PathBuf, &'static str> {
     // Symlinks and junctions are followed here, so the type and drive tests are on the real file.
     let real = std::fs::canonicalize(&path).map_err(|_| if ok_type { NOT_FOUND } else { UNSUPPORTED_TYPE })?;
     if !is_local(&real) {
+        return Err(INVALID_PATH);
+    }
+    // The handler gets the ordinary Win32 spelling: a real name ending in a dot or space (reached
+    // through a link) would be read as another name there.
+    if cfg!(windows) && !plain_drive_path(&for_shell(&real)) {
         return Err(INVALID_PATH);
     }
     // The real file decides the type too: a link named `a.txt` that leads to `a.exe` is refused.
@@ -219,6 +255,37 @@ mod tests {
         std::fs::write(root.join("run.sh"), "x").unwrap();
         std::os::unix::fs::symlink(root.join("run.sh"), root.join("a.txt")).unwrap();
         assert_eq!(resolve(&root, root.join("a.txt").to_str().unwrap()), Err(UNSUPPORTED_TYPE));
+    }
+
+    #[test]
+    fn refuses_spaces_around_the_raw_target_and_an_encoded_parent() {
+        let root = tmp("raw");
+        std::fs::write(root.join("a.html"), "x").unwrap();
+        let p = root.join("a.html");
+        assert_eq!(resolve(&root, &format!("{} ", p.display())), Err(INVALID_PATH));
+        assert_eq!(resolve(&root, &format!(" {}", p.display())), Err(INVALID_PATH));
+        assert_eq!(resolve(&root, "file:///C:/Work/%2E%2E/a.html"), Err(INVALID_PATH));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_file_on_the_local_disk_counts_as_local() {
+        let root = tmp("local");
+        std::fs::write(root.join("a.txt"), "x").unwrap();
+        assert!(is_local(&std::fs::canonicalize(root.join("a.txt")).unwrap()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_is_judged_by_the_file_it_leads_to() {
+        let root = tmp("junc");
+        let other = tmp("jtarget");
+        std::fs::write(other.join("doc.txt"), "x").unwrap();
+        std::fs::write(other.join("run.exe"), "x").unwrap();
+        let ok = std::process::Command::new("cmd").args(["/C", "mklink", "/J", root.join("j").to_str().unwrap(), other.to_str().unwrap()]).output().is_ok_and(|o| o.status.success());
+        assert!(ok, "mklink /J failed");
+        assert!(resolve(&root, root.join("j").join("doc.txt").to_str().unwrap()).is_ok());
+        assert_eq!(resolve(&root, root.join("j").join("run.exe").to_str().unwrap()), Err(UNSUPPORTED_TYPE));
     }
 
     #[test]
