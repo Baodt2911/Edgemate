@@ -100,6 +100,7 @@ vi.mock("#lib/api", async () => {
     steerPrompt: () => Promise.resolve(),
     sendPrompt: (...a: unknown[]) => { fake.sendPrompt(...a); return Promise.resolve(1); },
     searchFiles: () => new Promise(() => {}),
+    openLocalFile: () => Promise.resolve(),
     cancelPrompt: () => Promise.resolve(),
   };
 });

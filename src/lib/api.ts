@@ -84,6 +84,9 @@ export const agentCatalog = (agent: AgentKind, cwd: string | null = null, cacheO
 export const refreshCatalog = (agent: AgentKind, cwd: string | null = null) => invoke<void>("refresh_catalog", { agent, cwd });
 /** A probe finished; the payload is the stored catalog (no need to ask again). */
 export const onCatalogUpdated = (f: (c: Catalog) => void): Promise<UnlistenFn> => listen<Catalog>("catalog-updated", (e) => f(e.payload));
+/** Open a file named by an answer's link with the system handler. Rejects with a code:
+ *  unknown_chat, outside_folder, not_found, unsupported_type, invalid_path or open_failed. */
+export const openLocalFile = (conv: string, path: string) => invoke<void>("open_local_file", { conv, path });
 export const searchFiles = (cwd: string, query: string) => invoke<{ path: string; dir: boolean }[]>("search_files", { cwd, query });
 export interface DroppedFile { path: string | null; url: string | null; error: string | null; reference?: { path: string; dir: boolean } | null }
 /** Files were dropped on the dock: nothing is copied until the page says how many images fit (importDrop). */

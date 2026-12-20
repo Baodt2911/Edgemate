@@ -1,5 +1,6 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
+import { parseLocalFileLink, visiblePath } from "./localFile";
 
 marked.setOptions({ gfm: true, breaks: true });
 
@@ -12,12 +13,38 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
+/** The render in progress (rendering is synchronous): where the link renderer files local paths. */
+let collector: { nonce: string; files: string[] } | null = null;
+marked.use({
+  renderer: {
+    link(this: { parser: { parseInline(t: unknown): string } }, { href, title, tokens }: { href: string; title?: string | null; tokens: unknown }) {
+      const path = collector ? parseLocalFileLink(href) : null;
+      if (!collector || path === null) return false; // the default renderer
+      collector.files.push(path);
+      const t = title ? ` title="${title.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"` : "";
+      return `<a href="https://local-file.invalid/${collector.nonce}/${collector.files.length - 1}"${t}>${this.parser.parseInline(tokens)}</a>`;
+    },
+  },
+});
+
 const ALLOWED_TAGS = ["p", "br", "strong", "b", "em", "i", "del", "code", "pre", "blockquote", "ul", "ol", "li", "a", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "table", "thead", "tbody", "tr", "th", "td"];
 
 /** Markdown → sanitized HTML: text formatting only. No images, forms, styles, classes or data
  * attributes; links limited to http(s) and plain mailto (no query). Copy buttons are added by the UI as real DOM nodes. */
-export function renderMarkdown(src: string): string {
-  const raw = marked.parse(src, { async: false }) as string;
+export function renderMarkdown(src: string, labels: { open: string; copy: string } = { open: "Open file", copy: "Copy path" }): string {
+  // Local file links carry a path that the sanitizer would strip. Each becomes a placeholder
+  // link (unguessable per render, so the answer's own HTML cannot forge one) and is replaced
+  // after sanitizing by trusted DOM: the label, the resolved path, and two buttons. Nothing
+  // here opens anything; the buttons only act when pressed (Message.svelte).
+  const nonce = Math.random().toString(36).slice(2);
+  const files: string[] = [];
+  collector = { nonce, files };
+  let raw: string;
+  try {
+    raw = marked.parse(src, { async: false }) as string;
+  } finally {
+    collector = null;
+  }
   const frag = DOMPurify.sanitize(raw, {
     ALLOWED_TAGS,
     ALLOWED_ATTR: ["href", "title"],
@@ -26,6 +53,15 @@ export function renderMarkdown(src: string): string {
     ALLOWED_URI_REGEXP: /^(?:https?:|mailto:[^?]*$)/i,
     RETURN_DOM_FRAGMENT: true,
   }) as DocumentFragment;
+  const prefix = `https://local-file.invalid/${nonce}/`;
+  for (const a of Array.from(frag.querySelectorAll("a"))) {
+    const href = a.getAttribute("href") ?? "";
+    // Only this render's own marker (nonce) is replaced; any other link is left as it is.
+    if (!href.startsWith(prefix)) continue;
+    const path = files[Number(href.slice(prefix.length))];
+    if (path === undefined) a.removeAttribute("href");
+    else a.replaceWith(fileRef(a, path, labels));
+  }
   // A link must never wrap a code block: its Copy button would sit inside the link.
   for (const a of Array.from(frag.querySelectorAll("a"))) {
     if (a.querySelector("pre")) a.replaceWith(...Array.from(a.childNodes));
@@ -33,6 +69,30 @@ export function renderMarkdown(src: string): string {
   const box = document.createElement("div");
   box.append(frag);
   return box.innerHTML;
+}
+
+/** The trusted replacement of a local file link: label, resolved path, Open file, Copy path. */
+function fileRef(a: HTMLAnchorElement, path: string, labels: { open: string; copy: string }): HTMLElement {
+  const box = document.createElement("span");
+  box.className = "fileref";
+  const name = document.createElement("span");
+  name.className = "fname";
+  name.textContent = a.textContent || path;
+  const where = document.createElement("code");
+  where.className = "fpath";
+  where.textContent = visiblePath(path);
+  const open = document.createElement("button");
+  open.type = "button";
+  open.className = "fopen";
+  open.dataset.path = path;
+  open.textContent = labels.open;
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "fcopy";
+  copy.dataset.path = path;
+  copy.textContent = labels.copy;
+  box.append(name, " ", where, " ", open, " ", copy);
+  return box;
 }
 
 /** Queue items and hand them to `apply` together, at most once per animation frame. */

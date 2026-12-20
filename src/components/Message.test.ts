@@ -1,6 +1,9 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { mount, unmount, flushSync } from "svelte";
 import Message from "./Message.svelte";
+import { openLocalFile } from "#lib/api";
+
+vi.mock("#lib/api", () => ({ openLocalFile: vi.fn() }));
 
 let app: ReturnType<typeof mount> | null = null;
 const render = (props: Record<string, unknown>) => {
@@ -48,5 +51,52 @@ describe("Message labels", () => {
     render({ role: "notice", text: "context_moved" });
     expect(document.querySelector(".notice")).not.toBeNull();
     expect(document.querySelector(".switchline")).toBeNull();
+  });
+});
+
+describe("local file links", () => {
+  const link = "[Open report](C:/Work/report.html)";
+  it("rendering a link opens nothing; pressing Open file asks Rust with the chat's folder", async () => {
+    vi.mocked(openLocalFile).mockClear();
+    vi.mocked(openLocalFile).mockResolvedValue(undefined);
+    render({ role: "assistant", text: link, folder: "C:\\Work", convId: "chat-1" });
+    expect(openLocalFile).not.toHaveBeenCalled();
+    document.querySelector<HTMLButtonElement>(".fopen")!.click();
+    expect(openLocalFile).toHaveBeenCalledWith("chat-1", "C:\\Work\\report.html");
+  });
+  it("a refusal is shown under the link and Copy path is still there", async () => {
+    vi.mocked(openLocalFile).mockRejectedValue("outside_folder");
+    render({ role: "assistant", text: link, folder: "C:\\Other" });
+    document.querySelector<HTMLButtonElement>(".fopen")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".ferr")?.textContent).toContain("outside this chat's working folder"));
+    expect(document.querySelector(".fcopy")).not.toBeNull();
+  });
+  it("Copy path copies the resolved path", async () => {
+    const write = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: write } });
+    render({ role: "assistant", text: link });
+    document.querySelector<HTMLButtonElement>(".fcopy")!.click();
+    await vi.waitFor(() => expect(write).toHaveBeenCalledWith("C:\\Work\\report.html"));
+  });
+  it("a double click opens once", async () => {
+    vi.mocked(openLocalFile).mockClear();
+    vi.mocked(openLocalFile).mockResolvedValue(undefined);
+    render({ role: "assistant", text: link, convId: "chat-1" });
+    const b = document.querySelector<HTMLButtonElement>(".fopen")!;
+    b.click();
+    b.click();
+    b.click();
+    await Promise.resolve();
+    expect(openLocalFile).toHaveBeenCalledTimes(1);
+  });
+  it("a held Enter (repeating keydown) is cancelled", () => {
+    render({ role: "assistant", text: link, convId: "chat-1" });
+    const b = document.querySelector<HTMLButtonElement>(".fopen")!;
+    const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    b.dispatchEvent(held);
+    expect(held.defaultPrevented).toBe(true);
+    const first = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    b.dispatchEvent(first);
+    expect(first.defaultPrevented).toBe(false);
   });
 });

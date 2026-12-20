@@ -156,6 +156,7 @@ vi.mock("#lib/api", async () => {
     },
     pasteImage: () => { const d = deferred<unknown>(); fake.pastes.push(d); return d.promise; },
     searchFiles: () => new Promise(() => {}),
+    openLocalFile: () => Promise.resolve(),
     onQuitBlocked: listen("quitBlocked"),
     quitApp: (...a: unknown[]) => { fake.quitApp(...a); return fake.quitBusy ? Promise.reject("busy") : Promise.resolve(); },
   };
