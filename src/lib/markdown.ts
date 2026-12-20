@@ -34,7 +34,7 @@ const ALLOWED_TAGS = ["p", "br", "strong", "b", "em", "i", "del", "code", "pre",
 export function renderMarkdown(src: string, labels: { open: string; copy: string } = { open: "Open file", copy: "Copy path" }): string {
   // Local file links carry a path that the sanitizer would strip. Each becomes a placeholder
   // link (unguessable per render, so the answer's own HTML cannot forge one) and is replaced
-  // after sanitizing by trusted DOM: the label, the resolved path, and two buttons. Nothing
+  // after sanitizing by trusted DOM: the label, the resolved path, and a link-styled button and a copy icon. Nothing
   // here opens anything; the buttons only act when pressed (Message.svelte).
   const nonce = Math.random().toString(36).slice(2);
   const files: string[] = [];
@@ -71,27 +71,27 @@ export function renderMarkdown(src: string, labels: { open: string; copy: string
   return box.innerHTML;
 }
 
-/** The trusted replacement of a local file link: label, resolved path, Open file, Copy path. */
+/** The trusted replacement of a local file link: the label as a link-styled button (the resolved
+ *  path in its tooltip and description) and a small Copy path icon shown on hover or focus. */
 function fileRef(a: HTMLAnchorElement, path: string, labels: { open: string; copy: string }): HTMLElement {
   const box = document.createElement("span");
   box.className = "fileref";
-  const name = document.createElement("span");
-  name.className = "fname";
-  name.textContent = a.textContent || path;
-  const where = document.createElement("code");
-  where.className = "fpath";
-  where.textContent = visiblePath(path);
-  const open = document.createElement("button");
-  open.type = "button";
-  open.className = "fopen";
-  open.dataset.path = path;
-  open.textContent = labels.open;
+  const shown = visiblePath(path);
+  const link = document.createElement("button");
+  link.type = "button";
+  link.className = "flink";
+  link.dataset.path = path;
+  link.title = shown;
+  link.setAttribute("aria-description", shown);
+  link.textContent = a.textContent || shown;
   const copy = document.createElement("button");
   copy.type = "button";
   copy.className = "fcopy";
   copy.dataset.path = path;
-  copy.textContent = labels.copy;
-  box.append(name, " ", where, " ", open, " ", copy);
+  copy.title = labels.copy;
+  copy.setAttribute("aria-label", labels.copy);
+  copy.textContent = "⧉";
+  box.append(link, copy);
   return box;
 }
 

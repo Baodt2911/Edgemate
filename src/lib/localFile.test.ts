@@ -19,23 +19,28 @@ test("web, mail, relative and network targets are not local files", () => {
   }
 });
 
-test("a local link renders as Open file and Copy path with the resolved path", () => {
+test("a local link renders as a link-styled button with the path in its tooltip and a copy icon", () => {
   for (const src of ["[Open report](C:/Work/report.html)", "[Open report](C:\\Work\\report.html)", "[Open report](file:///C:/Work/report.html)"]) {
     const box = document.createElement("div");
     box.innerHTML = renderMarkdown(src);
     expect(box.querySelector("a")).toBeNull();
-    expect(box.querySelector(".fname")?.textContent).toBe("Open report");
-    expect(box.querySelector(".fpath")?.textContent).toBe("C:\\Work\\report.html");
-    expect(box.querySelector<HTMLElement>(".fopen")?.dataset.path).toBe("C:\\Work\\report.html");
-    expect(box.querySelector(".fcopy")).not.toBeNull();
+    const l = box.querySelector<HTMLElement>("button.flink")!;
+    expect(l.textContent).toBe("Open report");
+    expect(l.title).toBe("C:\\Work\\report.html");
+    expect(l.getAttribute("aria-description")).toBe("C:\\Work\\report.html");
+    expect(l.dataset.path).toBe("C:\\Work\\report.html");
+    expect(box.querySelector(".fpath")).toBeNull();
+    expect(box.querySelector("button.fcopy")?.getAttribute("aria-label")).toBe("Copy path");
+    expect(box.querySelectorAll("button").length).toBe(2);
   }
 });
 
 test("spaces and Vietnamese characters survive, labels are configurable", () => {
   const box = document.createElement("div");
   box.innerHTML = renderMarkdown("[View](<C:/Work/Báo cáo.html>)", { open: "Mở tệp", copy: "Copy đường dẫn" });
-  expect(box.querySelector(".fpath")?.textContent).toBe("C:\\Work\\Báo cáo.html");
-  expect(box.querySelector(".fopen")?.textContent).toBe("Mở tệp");
+  expect(box.querySelector<HTMLElement>(".flink")?.title).toBe("C:\\Work\\Báo cáo.html");
+  expect(box.querySelector(".flink")?.textContent).toBe("View");
+  expect(box.querySelector(".fcopy")?.getAttribute("aria-label")).toBe("Copy đường dẫn");
 });
 
 test("web and mail links stay as before, and no web host is reserved", () => {
@@ -43,17 +48,17 @@ test("web and mail links stay as before, and no web host is reserved", () => {
   expect(h).toContain('href="https://example.com"');
   expect(h).toContain('href="mailto:a@b.c"');
   expect(h).toContain('href="https://local-file.invalid/x/0"'); // an ordinary web link, not a marker
-  expect(h).not.toMatch(/javascript:|fopen/);
+  expect(h).not.toMatch(/javascript:|flink/);
 });
 
 test("control and direction characters in a shown path are spelled out", () => {
   expect(visiblePath("C:\\a\u202Egpj.html")).toBe("C:\\a\\u{202E}gpj.html");
   const box = document.createElement("div");
   box.innerHTML = renderMarkdown("[x](<C:/a\u202Egpj.html>)");
-  expect(box.querySelector(".fpath")?.textContent).toBe("C:\\a\\u{202E}gpj.html");
+  expect(box.querySelector<HTMLElement>(".flink")?.title).toBe("C:\\a\\u{202E}gpj.html");
 });
 
-test("rendering never carries a path outside the buttons' data", () => {
+test("rendering never carries a path outside the link's data", () => {
   const h = renderMarkdown('<a href="C:/Work/x.html" onclick="x()">raw</a>');
-  expect(h).not.toMatch(/C:|onclick|fopen/);
+  expect(h).not.toMatch(/C:|onclick|flink/);
 });

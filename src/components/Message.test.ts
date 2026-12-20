@@ -61,15 +61,15 @@ describe("local file links", () => {
     vi.mocked(openLocalFile).mockResolvedValue(undefined);
     render({ role: "assistant", text: link, folder: "C:\\Work", convId: "chat-1" });
     expect(openLocalFile).not.toHaveBeenCalled();
-    document.querySelector<HTMLButtonElement>(".fopen")!.click();
+    document.querySelector<HTMLButtonElement>(".flink")!.click();
     expect(openLocalFile).toHaveBeenCalledWith("chat-1", "C:\\Work\\report.html");
   });
   it("a refusal is shown under the link and Copy path is still there", async () => {
     vi.mocked(openLocalFile).mockRejectedValue("outside_folder");
     render({ role: "assistant", text: link, folder: "C:\\Other" });
-    document.querySelector<HTMLButtonElement>(".fopen")!.click();
+    document.querySelector<HTMLButtonElement>(".flink")!.click();
     await vi.waitFor(() => expect(document.querySelector(".ferr")?.textContent).toContain("outside this chat's working folder"));
-    expect(document.querySelector(".fcopy")).not.toBeNull();
+    expect(document.querySelector(".ferr .fcopy")).not.toBeNull();
   });
   it("Copy path copies the resolved path", async () => {
     const write = vi.fn(async () => {});
@@ -82,7 +82,7 @@ describe("local file links", () => {
     vi.mocked(openLocalFile).mockClear();
     vi.mocked(openLocalFile).mockResolvedValue(undefined);
     render({ role: "assistant", text: link, convId: "chat-1" });
-    const b = document.querySelector<HTMLButtonElement>(".fopen")!;
+    const b = document.querySelector<HTMLButtonElement>(".flink")!;
     b.click();
     b.click();
     b.click();
@@ -91,7 +91,7 @@ describe("local file links", () => {
   });
   it("a held Enter (repeating keydown) is cancelled", () => {
     render({ role: "assistant", text: link, convId: "chat-1" });
-    const b = document.querySelector<HTMLButtonElement>(".fopen")!;
+    const b = document.querySelector<HTMLButtonElement>(".flink")!;
     const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
     b.dispatchEvent(held);
     expect(held.defaultPrevented).toBe(true);

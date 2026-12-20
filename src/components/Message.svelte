@@ -88,13 +88,13 @@
     setTimeout(() => (btn.textContent = t("copy", lang)), 1500);
   }
 
-  /** Open file / Copy path on a local file link: only a press acts; rendering never opens anything. */
+  /** The link and the copy icon of a local file link: only a press acts; rendering never opens anything. */
   async function fileAction(e: MouseEvent) {
-    const btn = (e.target as Element).closest<HTMLButtonElement>("button.fopen, button.fcopy");
+    const btn = (e.target as Element).closest<HTMLButtonElement>("button.flink, button.fcopy");
     if (!btn) return;
     e.preventDefault();
     // One press, one open: a double click, or a held Enter, while the first is pending is ignored.
-    if (btn.classList.contains("fopen")) {
+    if (btn.classList.contains("flink")) {
       if (btn.dataset.busy) return;
       btn.dataset.busy = "1";
     }
@@ -102,6 +102,7 @@
     box?.nextElementSibling?.classList.contains("ferr") && box.nextElementSibling.remove();
     const path = btn.dataset.path ?? "";
     if (btn.classList.contains("fcopy")) {
+      const was = btn.textContent;
       try {
         if (!navigator.clipboard) throw new Error("no clipboard");
         await navigator.clipboard.writeText(path);
@@ -109,7 +110,7 @@
       } catch {
         btn.textContent = t("copyFailed", lang);
       }
-      setTimeout(() => (btn.textContent = t("copyPath", lang)), 1500);
+      setTimeout(() => (btn.textContent = was), 1500);
       return;
     }
     try {
@@ -120,7 +121,13 @@
       const note = document.createElement("span");
       note.className = "ferr";
       note.setAttribute("role", "status");
-      note.textContent = t(("fileErr_" + (known ?? "open_failed")) as MsgKey, lang);
+      note.textContent = t(("fileErr_" + (known ?? "open_failed")) as MsgKey, lang) + " ";
+      const again = document.createElement("button");
+      again.type = "button";
+      again.className = "fcopy";
+      again.dataset.path = path;
+      again.textContent = t("copyPath", lang);
+      note.append(again);
       box?.after(note);
     } finally {
       // Held down, Enter repeats faster than the open settles; keep the button quiet briefly.
@@ -129,7 +136,7 @@
   }
   /** A held Enter on a button repeats click: the repeats are dropped, the first press counts. */
   function fileKey(e: KeyboardEvent) {
-    if (e.repeat && (e.target as Element).closest("button.fopen, button.fcopy")) e.preventDefault();
+    if (e.repeat && (e.target as Element).closest("button.flink, button.fcopy")) e.preventDefault();
   }
   /** A new render replaces the buttons: a focused one hands focus to the text block first (a
    *  removed focused button would crash WebKitGTK's accessibility layer). */
