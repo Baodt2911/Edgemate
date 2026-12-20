@@ -1,6 +1,6 @@
 [package]
 name = "edgemate"
-version = "0.2.0"
+version = "0.3.0"
 description = "A right-edge chat dock for official CLI agents"
 authors = ["Edgemate contributors"]
 license = "MIT"
