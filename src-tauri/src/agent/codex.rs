@@ -257,8 +257,8 @@ struct Conn {
     /// Subagents of the running turn, by their own thread id: the dock's key for it (never the
     /// thread id itself) and its title.
     subagents: std::collections::HashMap<String, (String, String)>,
-    /// The thread has a turn (it was resumed, or one started here): only then is there anything
-    /// to compact.
+    /// The thread has a turn (it was resumed, or the server took one here): only then is there
+    /// anything to compact.
     has_turns: bool,
 }
 
@@ -337,6 +337,7 @@ impl Conn {
                 }
                 if let Some(id) = v.pointer("/result/turn/id").and_then(Value::as_str) {
                     t.id = Some(id.to_string());
+                    self.has_turns = true;
                     if let Some(m) = t.model.clone() {
                         self.current_model = Some(m);
                     }
@@ -554,7 +555,6 @@ impl Conn {
                             let mode = *self.mode.lock().unwrap();
                             self.turn = Some(Turn { mode, model: None, events, done, flag, req, id: None, want_interrupt: false, deadline: None, compact: true });
                         } else {
-                            self.has_turns = true;
                             let req = self.next;
                             self.next += 1;
                             // The mode as set now goes with every turn (Settings may have changed it).

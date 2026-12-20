@@ -812,3 +812,34 @@ async fn compact_is_never_steered_into_a_running_answer() {
     assert!(!logged(log.path()).contains("steer:"), "{}", logged(log.path()));
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn stop_before_the_compaction_is_named_interrupts_it_once_it_is() {
+    let log = tmp();
+    let envs = [("FAKE_LOG", log.path().display().to_string()), ("FAKE_HANG_TURN", "1".into()), ("FAKE_COMPACT_LATE_START", "400".into())];
+    let b = resume(&envs, "th-9").await.expect("resumed");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let flag = Arc::new(AtomicBool::new(false));
+    let stop = async {
+        wait_for(log.path(), "compact:").await;
+        flag.store(true, SeqCst);
+        b.cancel(flag.clone()).await;
+    };
+    tokio::join!(b.prompt(Prompt::text("/compact"), tx, flag.clone()), stop);
+    assert_eq!(drain(&mut rx).last(), Some(&AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "cancelled".into() }));
+    assert!(logged(log.path()).contains("interrupt:tu-1"), "{}", logged(log.path()));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_turn_the_server_refused_leaves_nothing_to_compact() {
+    let log = tmp();
+    let b = start(&[("FAKE_LOG", log.path().display().to_string()), ("FAKE_TURN_START_ERR", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx.clone(), Arc::new(AtomicBool::new(false))).await;
+    drain(&mut rx);
+    b.prompt(Prompt::text("/compact"), tx, Arc::new(AtomicBool::new(false))).await;
+    assert_eq!(drain(&mut rx).first(), Some(&AgentEvent::Notice { conv_id: "c1".into(), code: "nothing_to_compact".into() }));
+    assert!(!logged(log.path()).contains("compact:"), "{}", logged(log.path()));
+    b.shutdown().await;
+}
