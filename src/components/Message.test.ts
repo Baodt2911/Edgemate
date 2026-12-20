@@ -64,12 +64,13 @@ describe("local file links", () => {
     document.querySelector<HTMLButtonElement>(".flink")!.click();
     expect(openLocalFile).toHaveBeenCalledWith("chat-1", "C:\\Work\\report.html");
   });
-  it("a refusal is shown under the link and Copy path is still there", async () => {
+  it("a refusal is shown after the link and its copy icon stays, with no second Copy path", async () => {
     vi.mocked(openLocalFile).mockRejectedValue("unsupported_type");
     render({ role: "assistant", text: link, folder: "C:\\Other" });
     document.querySelector<HTMLButtonElement>(".flink")!.click();
     await vi.waitFor(() => expect(document.querySelector(".ferr")?.textContent).toContain("This file type cannot be opened"));
-    expect(document.querySelector(".ferr .fcopy")).not.toBeNull();
+    expect(document.querySelector(".ferr .fcopy")).toBeNull(); // no second Copy path
+    expect(document.querySelector(".fileref.haserr .fcopy")).not.toBeNull();
   });
   it("Copy path copies the resolved path", async () => {
     const write = vi.fn(async () => {});

@@ -104,6 +104,7 @@
       // Focus may be on its Copy path button: hand it to the link before the note goes (WebKitGTK).
       if (oldErr.contains(document.activeElement)) box?.querySelector<HTMLElement>(".flink")?.focus({ preventScroll: true });
       oldErr.remove();
+      box?.classList.remove("haserr");
     }
     const path = btn.dataset.path ?? "";
     if (btn.classList.contains("fcopy")) {
@@ -146,12 +147,7 @@
       msg.setAttribute("role", "status");
       msg.textContent = t(("fileErr_" + (known ?? "open_failed")) as MsgKey, lang) + " ";
       note.append(msg);
-      const again = document.createElement("button");
-      again.type = "button";
-      again.className = "fcopy";
-      again.dataset.path = path;
-      again.textContent = t("copyPath", lang);
-      note.append(again);
+      box?.classList.add("haserr"); // the copy icon stays visible next to the error
       box?.after(note);
     } finally {
       // Held down, Enter repeats faster than the open settles; keep the button quiet briefly.
