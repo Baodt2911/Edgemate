@@ -193,6 +193,12 @@ fn approval_reply(method: &str, params: &Value, stopping: bool) -> Option<Value>
     }
 }
 
+/// Whether a message is the `/compact` command, which Edgemate runs on the thread itself
+/// (`thread/compact/start`): Codex reports no commands in app-server mode.
+pub fn is_compact(p: &Prompt) -> bool {
+    p.text.trim() == "/compact" && p.images.is_empty() && p.skills.is_empty()
+}
+
 fn turn_params(thread_id: &str, p: &Prompt) -> Value {
     let mut input = vec![json!({ "type": "text", "text": p.text, "text_elements": [] })];
     input.extend(p.images.iter().map(|i| json!({ "type": "localImage", "path": i.display().to_string() })));
@@ -219,6 +225,8 @@ struct Turn {
     id: Option<String>,
     want_interrupt: bool,
     deadline: Option<tokio::time::Instant>,
+    /// A `/compact`: its reply is empty, so its id comes with `turn/started`.
+    compact: bool,
 }
 
 impl Turn {
@@ -249,6 +257,9 @@ struct Conn {
     /// Subagents of the running turn, by their own thread id: the dock's key for it (never the
     /// thread id itself) and its title.
     subagents: std::collections::HashMap<String, (String, String)>,
+    /// The thread has a turn (it was resumed, or one started here): only then is there anything
+    /// to compact.
+    has_turns: bool,
 }
 
 impl Conn {
@@ -317,6 +328,11 @@ impl Conn {
                 if v.get("error").is_some() {
                     let ev = self.error(ErrorCode::RequestFailed);
                     self.finish(ev);
+                    return;
+                }
+                if t.compact {
+                    // Taken: the compaction runs as a turn, named by `turn/started`.
+                    let _ = t.events.send(AgentEvent::Accepted { conv_id: self.conv_id.clone() });
                     return;
                 }
                 if let Some(id) = v.pointer("/result/turn/id").and_then(Value::as_str) {
@@ -390,6 +406,16 @@ impl Conn {
                         let item = p.get("item").cloned().unwrap_or(Value::Null);
                         if let (Some((_, what)), Some(t)) = (tool_of(&item), self.turn.as_ref()) {
                             let _ = t.events.send(AgentEvent::Task { conv_id: self.conv_id.clone(), id: key, kind: super::TaskKind::Subagent, title, background: false, state: super::TaskState::Running, detail: Some(what) });
+                        }
+                        return;
+                    }
+                }
+                // A compaction's turn is only named here; Stop asked before that interrupts it now.
+                if m == "turn/started" && thread == Some(self.thread_id.as_str()) {
+                    if let (Some(t), Some(id)) = (self.turn.as_mut().filter(|t| t.compact && t.id.is_none()), tid.as_ref()) {
+                        t.id = Some(id.clone());
+                        if t.want_interrupt {
+                            self.interrupt().await;
                         }
                         return;
                     }
@@ -510,7 +536,25 @@ impl Conn {
                         } else if flag.load(SeqCst) {
                             let _ = events.send(self.end("cancelled"));
                             let _ = done.send(());
+                        } else if is_compact(&p) && !self.has_turns {
+                            // Nothing was ever said on this thread: no request is spent on it.
+                            let _ = events.send(AgentEvent::Notice { conv_id: self.conv_id.clone(), code: "nothing_to_compact".into() });
+                            let _ = events.send(self.end("end_turn"));
+                            let _ = done.send(());
+                        } else if is_compact(&p) {
+                            let req = self.next;
+                            self.next += 1;
+                            let msg = json!({ "id": req, "method": "thread/compact/start", "params": { "threadId": self.thread_id } });
+                            if self.child.send(&msg).await.is_err() {
+                                let _ = events.send(self.error(ErrorCode::Crashed));
+                                let _ = done.send(());
+                                return;
+                            }
+                            self.subagents.clear();
+                            let mode = *self.mode.lock().unwrap();
+                            self.turn = Some(Turn { mode, model: None, events, done, flag, req, id: None, want_interrupt: false, deadline: None, compact: true });
                         } else {
+                            self.has_turns = true;
                             let req = self.next;
                             self.next += 1;
                             // The mode as set now goes with every turn (Settings may have changed it).
@@ -527,7 +571,7 @@ impl Conn {
                                 return;
                             }
                             self.subagents.clear();
-                            self.turn = Some(Turn { mode, model, events, done, flag, req, id: None, want_interrupt: false, deadline: None });
+                            self.turn = Some(Turn { mode, model, events, done, flag, req, id: None, want_interrupt: false, deadline: None, compact: false });
                         }
                     }
                     Some(Cmd::Cancel(f)) => {
@@ -539,6 +583,10 @@ impl Conn {
                             }
                             self.interrupt().await;
                         }
+                    }
+                    // A `/compact` is never part of an answer: the dock sends it after this one.
+                    Some(Cmd::Steer(p, reply)) if is_compact(&p) => {
+                        let _ = reply.send(Err(super::manager::SteerError::NoTurn));
                     }
                     Some(Cmd::Steer(p, reply)) => {
                         // Only into a turn the server named and that is not being stopped.
@@ -655,7 +703,7 @@ impl CodexBackend {
         let (tx, cmds) = mpsc::unbounded_channel();
         let dead = Arc::new(AtomicBool::new(false));
         let mode: super::approval::ModeCell = Arc::new(Mutex::new(spec.permission));
-        let conn = Conn { mode: mode.clone(), telemetry, current_model, child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default(), reads: Default::default(), steers: Default::default(), subagents: Default::default() };
+        let conn = Conn { mode: mode.clone(), telemetry, current_model, child: child.clone(), conv_id: conv_id.clone(), thread_id: thread_id.clone(), next: 10, turn: None, done_ids: Default::default(), reads: Default::default(), steers: Default::default(), subagents: Default::default(), has_turns: resume.is_some() };
         let task = tokio::spawn({
             let (dead, child) = (dead.clone(), child.clone());
             async move {

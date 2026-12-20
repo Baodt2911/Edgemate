@@ -8,7 +8,8 @@ export type SlashCommand = { name: string; description: string; tier: Tier };
 
 /** TUI-only commands that make sense in a fresh session (a terminal opens a new CLI, never the
  *  chat's own session). Checked against Claude 2.1.348, Codex 0.178.0, agy 1.5.31 (2026-12-16).
- *  Commands that act on the conversation (compact, export, cost...) are left out on purpose. */
+ *  Commands that act on the conversation (compact, export, cost...) are left out on purpose; Codex's
+ *  `compact` runs in the chat (its catalog lists it), so it never appears here. */
 export const TERMINAL_COMMANDS: Record<AgentKind, readonly string[]> = {
   claude: ["config", "permissions", "doctor", "mcp", "agents", "hooks", "memory", "theme", "terminal-setup", "ide", "install-github-app", "release-notes", "help"],
   codex: ["config", "permissions", "mcp", "init", "review", "diff", "feedback"],
@@ -30,7 +31,8 @@ export function commandsFor(agent: AgentKind, catalog: { name: string; descripti
   const out: SlashCommand[] = [];
   const add = (c: SlashCommand) => { if (!seen.has(c.name)) { seen.add(c.name); out.push(c); } };
   for (const n of dockCommands(agent)) add({ name: n, description: describe(n), tier: "dock" });
-  for (const c of catalog) if (c.name) add({ name: c.name, description: c.description, tier: "agent" });
+  // A command Edgemate runs for the agent (Codex's `compact`) comes without a description.
+  for (const c of catalog) if (c.name) add({ name: c.name, description: c.description || describe(c.name), tier: "agent" });
   for (const n of TERMINAL_COMMANDS[agent]) add({ name: n, description: describe(n), tier: "terminal" });
   return out;
 }

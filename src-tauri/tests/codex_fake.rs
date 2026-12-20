@@ -713,3 +713,102 @@ async fn the_plan_and_a_compaction_are_reported() {
     assert_eq!(codes, vec![StatusCode::Compacting, StatusCode::Clear]);
     b.shutdown().await;
 }
+
+fn statuses(evs: &[AgentEvent]) -> Vec<edgemate_lib::agent::StatusCode> {
+    evs.iter().filter_map(|e| if let AgentEvent::Status { code, .. } = e { Some(*code) } else { None }).collect()
+}
+
+#[tokio::test]
+async fn compact_runs_on_the_chats_thread_and_shows_compacting() {
+    use edgemate_lib::agent::StatusCode;
+    let log = tmp();
+    let b = start(&[("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("hi"), tx.clone(), Arc::new(AtomicBool::new(false))).await;
+    drain(&mut rx);
+    b.prompt(Prompt::text(" /compact "), tx, Arc::new(AtomicBool::new(false))).await;
+    let evs = drain(&mut rx);
+    assert_eq!(evs.first(), Some(&AgentEvent::Accepted { conv_id: "c1".into() }), "{evs:?}");
+    assert_eq!(statuses(&evs), vec![StatusCode::Compacting, StatusCode::Clear]);
+    assert_eq!(evs.last(), Some(&AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "end_turn".into() }));
+    let l = logged(log.path());
+    assert!(l.contains(r#"compact:{"threadId":"th-1"}"#), "{l}");
+    assert_eq!(l.lines().filter(|x| x.starts_with("turn:")).count(), 1, "/compact is no turn/start: {l}");
+    // The thread takes questions again afterwards.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("again"), tx, Arc::new(AtomicBool::new(false))).await;
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { .. })));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn compact_on_a_thread_with_nothing_sent_is_refused_without_a_request() {
+    let log = tmp();
+    let b = start(&[("FAKE_LOG", log.path().display().to_string())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("/compact"), tx, Arc::new(AtomicBool::new(false))).await;
+    assert_eq!(
+        drain(&mut rx),
+        vec![AgentEvent::Notice { conv_id: "c1".into(), code: "nothing_to_compact".into() }, AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "end_turn".into() }]
+    );
+    assert!(!logged(log.path()).contains("compact:"), "{}", logged(log.path()));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn compact_on_a_resumed_thread_runs() {
+    let log = tmp();
+    let b = resume(&[("FAKE_LOG", log.path().display().to_string())], "th-9").await.expect("resumed");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("/compact"), tx, Arc::new(AtomicBool::new(false))).await;
+    assert!(matches!(drain(&mut rx).last(), Some(AgentEvent::TurnEnd { stop_reason, .. }) if stop_reason == "end_turn"));
+    assert!(logged(log.path()).contains(r#"compact:{"threadId":"th-9"}"#), "{}", logged(log.path()));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_compact_reports_its_error() {
+    let b = resume(&[("FAKE_TURN_ERR", "usageLimitExceeded".into())], "th-9").await.expect("resumed");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    b.prompt(Prompt::text("/compact"), tx, Arc::new(AtomicBool::new(false))).await;
+    assert_eq!(drain(&mut rx).last(), Some(&AgentEvent::Error { conv_id: "c1".into(), code: ErrorCode::QuotaExceeded, hint: None }));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_interrupts_a_running_compact() {
+    let log = tmp();
+    let b = resume(&[("FAKE_LOG", log.path().display().to_string()), ("FAKE_HANG_TURN", "1".into())], "th-9").await.expect("resumed");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let flag = Arc::new(AtomicBool::new(false));
+    let stop = async {
+        wait_for(log.path(), "compact:").await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        flag.store(true, SeqCst);
+        b.cancel(flag.clone()).await;
+    };
+    tokio::join!(b.prompt(Prompt::text("/compact"), tx, flag.clone()), stop);
+    assert_eq!(drain(&mut rx).last(), Some(&AgentEvent::TurnEnd { conv_id: "c1".into(), stop_reason: "cancelled".into() }));
+    assert!(logged(log.path()).contains("interrupt:tu-1"), "{}", logged(log.path()));
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn compact_is_never_steered_into_a_running_answer() {
+    let log = tmp();
+    let b = start(&[("FAKE_LOG", log.path().display().to_string()), ("FAKE_STEER_WAIT", "1".into())], SpawnOpts::default()).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let flag = Arc::new(AtomicBool::new(false));
+    let steer = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let r = b.steer(Prompt::text("/compact")).await;
+        // The dock queues it again: it runs once this answer ends.
+        flag.store(true, SeqCst);
+        b.cancel(flag.clone()).await;
+        r
+    };
+    let (_, r) = tokio::join!(b.prompt(Prompt::text("hi"), tx, flag.clone()), steer);
+    assert_eq!(r, Err(SteerError::NoTurn));
+    assert!(!logged(log.path()).contains("steer:"), "{}", logged(log.path()));
+    b.shutdown().await;
+}

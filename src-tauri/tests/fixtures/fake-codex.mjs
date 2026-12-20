@@ -152,6 +152,20 @@ rl.on("line", (line) => {
       if (current.steer) { const r = current.steer; current.steer = null; r(text); }
       return;
     }
+    case "thread/compact/start": {
+      // As recorded on codex 0.179.0: an empty reply, then the compaction runs as a turn.
+      log("compact:" + JSON.stringify(m.params));
+      if (m.params.threadId !== thread) return out({ id: m.id, error: { code: -32600, message: "thread not found" } });
+      const id = "tu-" + ++turnNo;
+      current = { id };
+      out({ id: m.id, result: {} });
+      out({ method: "turn/started", params: { threadId: thread, turn: { id, status: "inProgress" } } });
+      out({ method: "item/started", params: { threadId: thread, turnId: id, item: { type: "contextCompaction", id: "cc" } } });
+      if (env.FAKE_HANG_TURN === "1") return;
+      if (env.FAKE_TURN_ERR) return completeTurn("failed", { message: "raw cli text", codexErrorInfo: env.FAKE_TURN_ERR, additionalDetails: null });
+      out({ method: "item/completed", params: { threadId: thread, turnId: id, item: { type: "contextCompaction", id: "cc" } } });
+      return completeTurn("completed");
+    }
     case "turn/interrupt":
       log("interrupt:" + m.params.turnId);
       if (env.FAKE_APPROVAL_AFTER_STOP === "1") {

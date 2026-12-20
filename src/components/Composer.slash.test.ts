@@ -50,6 +50,17 @@ describe("composer / commands", () => {
     expect(s.onsend).toHaveBeenCalledWith("/compact", []);
     expect(s.oncommand).not.toHaveBeenCalled();
   });
+  it("Codex's compact is described by Edgemate and sent to the chat", async () => {
+    const s = render({ agent: "codex", agentName: "Codex", commands: [{ name: "compact", description: "" }] });
+    await type("/compa");
+    const row = [...document.querySelectorAll(".k")].find((k) => k.textContent === "/compact")?.parentElement;
+    expect(row?.textContent).toContain("Compact the chat's context");
+    expect(row?.textContent).not.toContain("Terminal");
+    await type("/compact");
+    await press("Escape");
+    await press("Enter");
+    expect(s.onsend).toHaveBeenCalledWith("/compact", []);
+  });
   it("an unknown token shows the bar and keeps the draft", async () => {
     const s = render();
     await type("/nope");
