@@ -273,6 +273,8 @@ mod tests {
         assert!(resolve_for_open(&chat_folder(&h, "chat-b").unwrap(), f.to_str().unwrap()).is_ok());
     }
 
+    // Windows path grammar: `\` is a separator and `C:` a drive only there.
+    #[cfg(windows)]
     #[test]
     fn refuses_unc_device_stream_and_trailing_dot_spellings() {
         let root = tmp("win");
@@ -298,11 +300,17 @@ mod tests {
         assert!(!plain_drive_path("C:Work"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn folder_comparison_ignores_case_where_the_file_system_does() {
         assert!(inside(Path::new(r"C:\WORK\sub\a.html"), Path::new(r"c:\Work"), true));
         assert!(!inside(Path::new(r"C:\WORKS\a.html"), Path::new(r"c:\Work"), true));
+    }
+
+    #[test]
+    fn folder_comparison_keeps_case_where_the_file_system_does() {
         assert!(!inside(Path::new("/W/a.html"), Path::new("/w"), false));
+        assert!(inside(Path::new("/w/sub/a.html"), Path::new("/w"), false));
     }
 
     #[cfg(windows)]
