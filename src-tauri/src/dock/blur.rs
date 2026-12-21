@@ -32,8 +32,10 @@ pub fn is_cinnamon(desktop: &str) -> bool {
 
 /// Name of the row that applies to windows no other row names.
 const DEFAULT_ROW: &str = "Default window settings";
-/// Blur Cinnamon background types that leave the window clear: None and Transparent.
-const NO_BLUR: [i64; 2] = [0, 3];
+/// Blur Cinnamon background types that blur: Simple, Gaussian, its dynamic form, Monte Carlo and
+/// its dynamic form, Dual Kawase and its dynamic form, Liquid Glass and its dynamic form. None (0),
+/// Transparent (3) and any type it adds later do not count.
+const BLURS: [i64; 9] = [1, 2, 4, 5, 6, 7, 8, 9, 10];
 
 /// Blur Cinnamon blurs the dock the way it picks a window's row: the first row whose application
 /// is the window's app id or its WM_CLASS, else the default row. Cinnamon maps the DOCK window to
@@ -54,7 +56,7 @@ pub fn blur_cinnamon_covers(enabled_extensions: &str, settings: &str) -> bool {
         return false;
     }
     let kind = if row["override"] == Value::Bool(true) { &row["blurtype"] } else { &v["blurType"]["value"] };
-    kind.as_i64().is_some_and(|k| !NO_BLUR.contains(&k))
+    kind.as_i64().is_some_and(|k| BLURS.contains(&k))
 }
 
 /// Read Blur Cinnamon's state (blocking: spawns `gsettings`, reads its settings file) and keep it
@@ -153,6 +155,8 @@ mod tests {
             (false, 0, 8, true),
             (false, 8, 0, false),
             (false, 8, 3, false),
+            (true, 11, 0, false),
+            (true, -1, 0, false),
         ] {
             let rows = format!("[{}]", row("Edgemate", true, custom, kind));
             assert_eq!(blur_cinnamon_covers(ON, &settings(true, generic, &rows)), blurs, "custom={custom} kind={kind} generic={generic}");
