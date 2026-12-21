@@ -18,6 +18,7 @@ const fake = {
   switchResult: "ok" as "ok" | "busy",
   hideDock: vi.fn(),
   glass: vi.fn(),
+  glassMode: (): Promise<string> => Promise.resolve("image"),
   dockWidth: vi.fn(),
   setHotkey: vi.fn(),
   contextOf: vi.fn((..._a: unknown[]): Promise<unknown> => Promise.resolve(null)),
@@ -48,7 +49,7 @@ vi.mock("#lib/api", async () => {
     hotkeyError: () => Promise.resolve(null),
     dockVisible: () => Promise.resolve(true),
     glassBackground: () => { fake.glass(); return Promise.resolve(null); },
-    glassMode: () => Promise.resolve("image"),
+    glassMode: () => fake.glassMode(),
     focusDock: () => Promise.resolve(),
     hideDock: () => { fake.hideDock(); return Promise.resolve(); },
     agentCatalog: (agent: string) => Promise.resolve(fake.catalogs.find((c) => c.agent === agent)),
@@ -134,6 +135,7 @@ beforeEach(() => {
   fake.providers = [];
   fake.catalogs = catalogs as typeof fake.catalogs;
   fake.switchResult = "ok";
+  fake.glassMode = () => Promise.resolve("image");
   fake.sendPrompt.mockClear(); fake.hideDock.mockClear(); fake.glass.mockClear(); fake.dockWidth.mockClear(); fake.setHotkey.mockClear(); fake.switchAgent.mockClear(); fake.login.mockClear(); fake.cancelLogin.mockClear();
 });
 
@@ -391,6 +393,28 @@ describe("dock width", () => {
     handlers.resized(undefined);
     await settle();
     expect(fake.glass.mock.calls.length).toBe(before + 1);
+  });
+  it("native_glass_never_builds_the_wallpaper_copy", async () => {
+    fake.glassMode = () => Promise.resolve("native");
+    await launch();
+    await settle();
+    handlers.resized(undefined);
+    handlers.shown(undefined);
+    handlers.wall(undefined);
+    await settle();
+    expect(fake.glass).not.toHaveBeenCalled();
+    expect(document.querySelector(".dock")?.classList.contains("native")).toBe(true);
+  });
+  it("image_glass_waits_for_the_mode_before_building_the_wallpaper_copy", async () => {
+    let answer: (m: string) => void = () => {};
+    fake.glassMode = () => new Promise((r) => (answer = r));
+    await launch();
+    handlers.resized(undefined);
+    await settle();
+    expect(fake.glass).not.toHaveBeenCalled();
+    answer("image");
+    await settle();
+    expect(fake.glass).toHaveBeenCalled();
   });
   it("settings_slider_gets_the_bounds_from_rust", async () => {
     await launch();

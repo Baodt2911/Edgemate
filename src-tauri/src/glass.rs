@@ -106,7 +106,7 @@ fn strut_honoured(p: &crate::dock::Placement) -> bool {
     }
 }
 
-fn gsettings(schema: &str, key: &str) -> Option<String> {
+pub(crate) fn gsettings(schema: &str, key: &str) -> Option<String> {
     let out = std::process::Command::new("gsettings").args(["get", schema, key]).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -217,6 +217,8 @@ pub fn build_from(uri: &str, mode: FitMode, dock: Rect, screen: (u32, u32), out_
 pub async fn glass_mode(app: tauri::AppHandle) -> crate::dock::platform::GlassMode {
     use crate::dock::platform::GlassMode;
     use tauri::Manager;
+    #[cfg(target_os = "linux")]
+    let _ = tokio::task::spawn_blocking(crate::dock::blur::probe_cinnamon).await;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let h = app.clone();
     if app

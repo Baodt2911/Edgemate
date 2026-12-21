@@ -493,7 +493,10 @@
     enqueue({ e, view });
   }
   function showToast(msg: string, ms = 6000) { toast = msg; setTimeout(() => (toast = null), ms); }
-  const glass = createGlass(api.glassBackground, (v) => (bg = v), api.dockVisible);
+  // The wallpaper copy is only built for image glass: wait for the mode, then skip it when native.
+  let modeKnown: (m: api.GlassMode) => void = () => {};
+  const glassReady = new Promise<api.GlassMode>((r) => (modeKnown = r));
+  const glass = createGlass(() => glassReady.then((m) => (m === "image" ? api.glassBackground() : null)), (v) => (bg = v), api.dockVisible);
   let dockEl: HTMLDivElement;
   // Explicit keyframes: a CSS transition does not start when the "away" style was set while the
   // window was hidden (WebKit never computed it), so the entrance is driven by the Web Animations API.
@@ -605,7 +608,9 @@
     // (config arrives asynchronously; the default folder is resolved in Rust when none is given)
     un.push(api.onOpenSettings(() => openSettings()));
     api.defaultHotkeys?.()?.then((d) => { if (d) defHotkeys = d; }).catch(() => {});
-    api.glassMode?.()?.then((m) => { if (m) glassKind = m; }).catch(() => {});
+    const asked = api.glassMode?.();
+    if (asked) asked.then((m) => { if (m) glassKind = m; modeKnown(m || "image"); }).catch(() => modeKnown("image"));
+    else modeKnown("image");
     api.dockCollapsed?.()?.then(async (c) => {
       if (!c) return;
       // A reloaded page finds the window already narrow: same order as collapsing it by hand.
