@@ -175,6 +175,14 @@ Running `edgemate --toggle` shows or hides the dock (and launches Edgemate immed
   /Applications/Edgemate.app/Contents/MacOS/edgemate --toggle
   ```
 
+### Glass on Linux
+
+The dock window is transparent. When a compositor blurs it, the glass shows the real desktop behind the dock, a live wallpaper included; otherwise Edgemate paints a blurred copy of the wallpaper image.
+
+- **KDE Plasma (KWin):** nothing to set up; Edgemate asks KWin for the blur.
+- **Cinnamon:** install the Blur Cinnamon extension (*System Settings → Extensions → Download*), turn on *Application windows* under *General setup*, and add a row named `Edgemate` (the window class, not `Edgemate.desktop`) to the window list under *Component specific settings → Windows*, with a *dynamic* background. Restart Edgemate afterwards. If the dock stays clear without blur, restart Cinnamon (`Ctrl+Alt+Esc`).
+- `EDGEMATE_GLASS=native` or `EDGEMATE_GLASS=image` forces either mode.
+
 ---
 
 ## Agent permissions

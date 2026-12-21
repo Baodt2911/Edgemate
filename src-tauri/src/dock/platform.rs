@@ -7,9 +7,10 @@ use tauri::{AppHandle, WebviewWindow};
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum GlassMode {
-    /// Blurred wallpaper image cropped behind the dock (Linux X11).
+    /// Blurred wallpaper image cropped behind the dock (Linux without a compositor blur).
     Image,
-    /// Native OS vibrancy / Acrylic over a transparent window (Windows 11 22H2+, macOS).
+    /// Native OS vibrancy / Acrylic over a transparent window (Windows 11 22H2+, macOS), or a
+    /// Linux compositor blurring the transparent window (KWin, Blur Cinnamon; see `dock::blur`).
     Native,
     /// Solid dark background (fallback when native glass is unavailable).
     Solid,

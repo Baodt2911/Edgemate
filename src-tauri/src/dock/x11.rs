@@ -57,6 +57,14 @@ pub fn set_strut(xid: u32, partial: [u32; 12]) -> Option<()> {
     Some(())
 }
 
+/// Ask KWin to blur everything behind the window (an empty region means the whole window).
+pub fn set_kde_blur(xid: u32) -> Option<()> {
+    let (conn, _) = x11rb::connect(None).ok()?;
+    let a = atom(&conn, "_KDE_NET_WM_BLUR_BEHIND_REGION")?;
+    conn.change_property32(PropMode::REPLACE, xid, a, AtomEnum::CARDINAL, &[]).ok()?.check().ok()?;
+    Some(())
+}
+
 /// Give a DOCK-type window keyboard focus: ask the WM (_NET_ACTIVE_WINDOW, source = pager)
 /// and set X input focus directly, since many WMs do not focus dock windows on their own.
 pub fn activate(xid: u32) -> Option<()> {

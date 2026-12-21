@@ -17,6 +17,24 @@ use tauri::{AppHandle, Emitter, LogicalSize, PhysicalPosition, PhysicalSize, Web
 
 pub struct LinuxDock;
 
+/// The window is transparent (`tauri.linux.conf.json`): the glass is native when a compositor
+/// blurs what is behind it, otherwise the dock paints the blurred wallpaper copy over it.
+fn compositor_blur(win: &WebviewWindow) -> bool {
+    use super::blur;
+    if let Some(on) = blur::forced(std::env::var("EDGEMATE_GLASS").ok().as_deref()) {
+        return on;
+    }
+    if blur::is_kde(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()) {
+        return x11::xid(win).and_then(x11::set_kde_blur).is_some();
+    }
+    let extensions = crate::glass::gsettings("org.cinnamon", "enabled-extensions").unwrap_or_default();
+    let settings = dirs::config_dir()
+        .map(|d| d.join("cinnamon/spices/BlurCinnamon@klangman/BlurCinnamon@klangman.json"))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    blur::blur_cinnamon_covers(&extensions, &settings)
+}
+
 pub static LINUX: LinuxDock = LinuxDock;
 
 // A dead renderer leaves GTK and the global shortcut alive. Recover the same
@@ -262,8 +280,8 @@ impl DockPlatform for LinuxDock {
         Some((workarea, monitor, scale))
     }
 
-    fn glass(&self, _win: &WebviewWindow) -> GlassMode {
-        GlassMode::Image
+    fn glass(&self, win: &WebviewWindow) -> GlassMode {
+        if compositor_blur(win) { GlassMode::Native } else { GlassMode::Image }
     }
 
     fn dialog_begin(&self, _win: &WebviewWindow) {}

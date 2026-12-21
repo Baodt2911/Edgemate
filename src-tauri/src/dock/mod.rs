@@ -1,4 +1,6 @@
 //! Dock placement on the primary monitor's right edge.
+#[cfg(target_os = "linux")]
+pub mod blur;
 pub mod geometry;
 #[cfg(target_os = "linux")]
 pub mod linux;

@@ -106,7 +106,7 @@ fn strut_honoured(p: &crate::dock::Placement) -> bool {
     }
 }
 
-fn gsettings(schema: &str, key: &str) -> Option<String> {
+pub(crate) fn gsettings(schema: &str, key: &str) -> Option<String> {
     let out = std::process::Command::new("gsettings").args(["get", schema, key]).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
