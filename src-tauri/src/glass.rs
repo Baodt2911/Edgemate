@@ -217,6 +217,8 @@ pub fn build_from(uri: &str, mode: FitMode, dock: Rect, screen: (u32, u32), out_
 pub async fn glass_mode(app: tauri::AppHandle) -> crate::dock::platform::GlassMode {
     use crate::dock::platform::GlassMode;
     use tauri::Manager;
+    #[cfg(target_os = "linux")]
+    let _ = tokio::task::spawn_blocking(crate::dock::blur::probe_cinnamon).await;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let h = app.clone();
     if app

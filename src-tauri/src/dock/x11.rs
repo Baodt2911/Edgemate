@@ -58,11 +58,17 @@ pub fn set_strut(xid: u32, partial: [u32; 12]) -> Option<()> {
 }
 
 /// Ask KWin to blur everything behind the window (an empty region means the whole window).
-pub fn set_kde_blur(xid: u32) -> Option<()> {
-    let (conn, _) = x11rb::connect(None).ok()?;
-    let a = atom(&conn, "_KDE_NET_WM_BLUR_BEHIND_REGION")?;
-    conn.change_property32(PropMode::REPLACE, xid, a, AtomEnum::CARDINAL, &[]).ok()?.check().ok()?;
-    Some(())
+/// True only when KWin's blur is running: it then announces the property on the root window.
+pub fn request_kde_blur(xid: u32) -> bool {
+    let request = || -> Option<bool> {
+        let (conn, screen_num) = x11rb::connect(None).ok()?;
+        let root = conn.setup().roots[screen_num].root;
+        let a = atom(&conn, "_KDE_NET_WM_BLUR_BEHIND_REGION")?;
+        conn.change_property32(PropMode::REPLACE, xid, a, AtomEnum::CARDINAL, &[]).ok()?.check().ok()?;
+        let announced = conn.list_properties(root).ok()?.reply().ok()?.atoms;
+        Some(announced.contains(&a))
+    };
+    request().unwrap_or(false)
 }
 
 /// Give a DOCK-type window keyboard focus: ask the WM (_NET_ACTIVE_WINDOW, source = pager)

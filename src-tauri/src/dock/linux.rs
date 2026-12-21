@@ -19,20 +19,26 @@ pub struct LinuxDock;
 
 /// The window is transparent (`tauri.linux.conf.json`): the glass is native when a compositor
 /// blurs what is behind it, otherwise the dock paints the blurred wallpaper copy over it.
+/// Main thread only; `blur::probe_cinnamon` must have run first.
 fn compositor_blur(win: &WebviewWindow) -> bool {
     use super::blur;
-    if let Some(on) = blur::forced(std::env::var("EDGEMATE_GLASS").ok().as_deref()) {
-        return on;
-    }
-    if blur::is_kde(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()) {
-        return x11::xid(win).and_then(x11::set_kde_blur).is_some();
-    }
-    let extensions = crate::glass::gsettings("org.cinnamon", "enabled-extensions").unwrap_or_default();
-    let settings = dirs::config_dir()
-        .map(|d| d.join("cinnamon/spices/BlurCinnamon@klangman/BlurCinnamon@klangman.json"))
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .unwrap_or_default();
-    blur::blur_cinnamon_covers(&extensions, &settings)
+    // Asked of KWin even when the mode is forced, so a forced native dock is still blurred there.
+    let kde = blur::is_kde(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
+        && x11::xid(win).is_some_and(x11::request_kde_blur);
+    blur::forced(std::env::var("EDGEMATE_GLASS").ok().as_deref()).unwrap_or(kde || blur::cinnamon_blurs())
+}
+
+/// What shows where the page has not painted (startup, a dead renderer): the dock's solid colour,
+/// or nothing when a compositor blur shows the desktop.
+fn set_backing(win: &WebviewWindow, clear: bool) {
+    let _ = win.with_webview(move |webview| {
+        let rgba = if clear {
+            gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 0.0)
+        } else {
+            gtk::gdk::RGBA::new(0x16 as f64 / 255.0, 0x17 as f64 / 255.0, 0x1c as f64 / 255.0, 1.0)
+        };
+        webview.inner().set_background_color(&rgba);
+    });
 }
 
 pub static LINUX: LinuxDock = LinuxDock;
@@ -154,6 +160,7 @@ fn watch_resize(view: &WebView, app: AppHandle) {
 
 impl DockPlatform for LinuxDock {
     fn prepare(&self, app: &AppHandle, win: &WebviewWindow) {
+        set_backing(win, false); // opaque until glass() finds a compositor blur
         let handle = app.clone();
         if let Err(err) = win.with_webview(move |webview| {
             watch_renderer(&webview.inner());
@@ -281,7 +288,9 @@ impl DockPlatform for LinuxDock {
     }
 
     fn glass(&self, win: &WebviewWindow) -> GlassMode {
-        if compositor_blur(win) { GlassMode::Native } else { GlassMode::Image }
+        let native = compositor_blur(win);
+        set_backing(win, native);
+        if native { GlassMode::Native } else { GlassMode::Image }
     }
 
     fn dialog_begin(&self, _win: &WebviewWindow) {}
