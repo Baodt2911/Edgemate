@@ -462,7 +462,9 @@ describe("list entries that arrive late", () => {
     handlers.updated(chat("a", { running: true, rev: 4 }));
     await settle();
     expect(chips().length).toBe(0); // before the list is read again
+    fake.list = [chat("a", { running: true, rev: 6 })]; // Rust has it before it tells of it
     handlers.updated(chat("a", { running: true, rev: 6 }));
+    await wait(80); // the list read again after the delete
     await settle();
     expect(chips().length).toBe(1);
   });

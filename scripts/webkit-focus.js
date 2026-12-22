@@ -49,7 +49,7 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
       if (cmd === "save_attachment") return "/mock/test.png";
       if (cmd === "send_prompt") current = { id: args.convId, agent: args.agent, title: args.text, updated_at: Date.now(), running: false, unread: false };
       if (cmd === "list_conversations" && current && !args.offset) {
-        return withOldChat ? [current, { ...current, id: "old", title: "Earlier question" }] : [current];
+        return withOldChat ? [current, { ...current, id: "old", title: "Earlier question", updated_at: current.updated_at - 60000 }] : [current];
       }
       if (cmd === "load_conversation" && withOldChat) {
         const old = args.id === "old";
