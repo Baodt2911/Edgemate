@@ -408,31 +408,50 @@ pub async fn search_files(app: AppHandle, cwd: String, query: String) -> Vec<cra
 }
 
 /// "Send now": the message joins the turn the chat runs now (the agent reads it inside that
-/// turn) and is recorded right after that turn's question. Errors: `no_turn` (nothing runs: send
-/// it as a new message), `unsupported`, `failed`, `bad_request`, `bad_attachment`.
+/// turn) and is recorded with the place in the answer where it came in. Errors: `no_turn` (nothing runs: send
+/// it as a new message), `unsupported`, `failed`, `unconfirmed` (no reply in time: it may have arrived), `bad_request`, `bad_attachment`.
 #[tauri::command]
-pub async fn steer_prompt(app: AppHandle, conv_id: String, text: String, raw: Option<String>, images: Option<Vec<String>>) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+pub async fn steer_prompt(app: AppHandle, conv_id: String, text: String, raw: Option<String>, images: Option<Vec<String>>, at: Option<(i64, i64)>, id: Option<String>, agent: Option<AgentKind>, turn: Option<u64>) -> Result<(), String> {
     if !valid_id(&conv_id) {
         return Err("bad_request".into());
     }
+    if id.as_deref().is_some_and(|id| !valid_id(id)) {
+        return Err("bad_request".into());
+    }
+    let recorder = app.state::<Hist>().recorder.clone();
+    let mgr = app.state::<Agents>().0.clone();
+    // Only the turn that runs now (or the one the dock shows) may get it, however long this waits.
+    let Some(turn) = turn.or_else(|| mgr.turn_of(&conv_id)) else { return Err("no_turn".into()) };
+    // The place in the answer the user saw when they sent it: what was not on screen yet, or comes
+    // while the message waits here, goes below it.
+    let sent_at = recorder.place(&conv_id).map(|(turn, p)| (turn, p.seen(at)));
     let data_dir = app.path().app_data_dir().map_err(|_| "bad_attachment".to_string())?;
     let images: Vec<PathBuf> = images.unwrap_or_default().into_iter().map(PathBuf::from).collect();
     let files = app.state::<Hist>().files.clone();
+    // One limit for the whole send.
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     // Held until the images are recorded: a cleanup must not take them meanwhile.
-    let _adopting = files.lock_owned().await;
+    let _adopting = tokio::time::timeout_at(until, files.lock_owned()).await.map_err(|_| "failed".to_string())?;
+    // Another turn began while it waited: the message was not meant for that one.
+    if sent_at.is_some_and(|(turn, _)| recorder.place(&conv_id).is_some_and(|(now, _)| now != turn)) {
+        return Err("no_turn".into());
+    }
     let images = if images.is_empty() { images } else { crate::attachments::validate(&images, &data_dir).map_err(String::from)? };
     let raw = raw.unwrap_or(text);
-    let prompt = Prompt { text: plain_text(&raw), images: images.clone(), ..Prompt::default() };
-    let mgr = app.state::<Agents>().0.clone();
+    let prompt = Prompt { text: plain_text(&raw), images: images.clone(), send_id: id.clone(), ..Prompt::default() };
     // Never waits long (the images lock is held meanwhile): an agent that does not answer failed.
-    let r = tokio::time::timeout(std::time::Duration::from_secs(10), mgr.steer(&conv_id, prompt)).await.unwrap_or(Err(crate::agent::manager::SteerError::Failed));
+    let r = tokio::time::timeout_at(until, mgr.steer_turn(&conv_id, Some(turn), agent, prompt)).await;
+    // No reply in time: the agent may have it all the same, so it must not be sent again by itself.
+    let Ok(r) = r else { return Err("unconfirmed".into()) };
     r.map_err(|e| match e {
         crate::agent::manager::SteerError::NoTurn => "no_turn".to_string(),
         crate::agent::manager::SteerError::Unsupported => "unsupported".to_string(),
         crate::agent::manager::SteerError::Failed => "failed".to_string(),
     })?;
-    let recorder = app.state::<Hist>().recorder.clone();
-    recorder.steer(&conv_id, &raw, &images, now_ms());
+    // Sent before the recorder had the turn: the place is looked up now.
+    let sent_at = sent_at.or_else(|| recorder.place(&conv_id).map(|(turn, p)| (turn, p.seen(at))));
+    recorder.steer(&conv_id, &raw, &images, sent_at, id.as_deref(), now_ms());
     Ok(())
 }
 
@@ -544,7 +563,7 @@ pub async fn send_prompt(
         let _ = app.emit("conversation-updated", s);
     }
     refresh_running(&app);
-    let prompt = Prompt { text: planned.text, images, skills, model, effort };
+    let prompt = Prompt { text: planned.text, images, skills, model, effort, send_id: None };
     let base = prompt.clone();
     let start = Start {
         resume: planned.start.resume,
@@ -562,7 +581,7 @@ pub async fn send_prompt(
                 let mut filter = UiFilter::default();
                 while let Some(ev) = rx.recv().await {
                     if let Some(ev) = filter.pass(ev) {
-                        let _ = app.emit("agent-event", ev);
+                        emit_agent(&app, ev);
                     }
                 }
             })
@@ -575,6 +594,20 @@ pub async fn send_prompt(
         }
     });
     Ok(turn)
+}
+
+/// An event for the dock; a result says which call it is about, as the dock may know that call only
+/// from the history, without its id.
+fn emit_agent(app: &AppHandle, ev: AgentEvent) {
+    let call = match &ev {
+        AgentEvent::ToolDone { conv_id, call_id, .. } => app.try_state::<Hist>().and_then(|h| h.recorder.call_place(conv_id, call_id)),
+        _ => None,
+    };
+    let Ok(mut v) = serde_json::to_value(&ev) else { return };
+    if let Some(call) = call {
+        v["call"] = serde_json::json!(call);
+    }
+    let _ = app.emit("agent-event", v);
 }
 
 /// Records every agent event and tells the dock when a chat's list entry changed (and which
@@ -652,7 +685,7 @@ async fn on_idle(app: &AppHandle, recorder: &Recorder, dropped: &mut HashSet<Str
     let ends = matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. });
     let changes_running = ends || matches!(ev, AgentEvent::AutoTurn { .. });
     if let Some(e) = ui_event(ev) {
-        let _ = app.emit("agent-event", e);
+        emit_agent(app, e);
     }
     // The notice goes after the event that opened the answer (the dock puts it before it).
     for n in recorder.take_live() {

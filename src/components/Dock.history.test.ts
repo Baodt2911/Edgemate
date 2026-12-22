@@ -56,12 +56,13 @@ const fake = {
   install: null as null | ReturnType<typeof deferred<void>>,
   imageArgs: [] as [string, number | undefined][],
   imageFail: null as string | null,
+  tools: [] as unknown[],
 };
 /** A saved chat as Rust returns it. */
 function stored(id: string, running: boolean, answer: string) {
   return { id, title: fake.title, folder: fake.convFolder, running, turn: running ? 41 : null, unsaved: fake.unsaved, choice: { agent: "codex", model: null, effort: null }, messages: [
     { seq: 1, role: "user", text: "old question", agent: null, model: null, status: "done", images: fake.userImages, tools: [] },
-    { seq: 2, role: "assistant", text: answer, agent: "codex", model: "gpt-6.2-sol", status: running ? "running" : "done", images: [], tools: [] },
+    { seq: 2, role: "assistant", text: answer, agent: "codex", model: "gpt-6.2-sol", status: running ? "running" : "done", images: [], tools: fake.tools },
   ] };
 }
 vi.mock("#lib/api", async () => {
@@ -197,6 +198,7 @@ beforeEach(() => {
   fake.convFolder = "/w";
   fake.userImages = [];
   fake.deleteFail = false;
+  fake.tools = [];
   fake.switchGate = null;
   fake.pastes = [];
   fake.imageGate = null;
@@ -452,6 +454,80 @@ describe("review fixes", () => {
     const after = fake.loads;
     await wait(900);
     expect(fake.loads).toBe(after);
+  });
+  it("a message sent into a followed chat stays shown while snapshots without it arrive", async () => {
+    fake.oldRunning = true;
+    fake.list = [{ ...OLD, running: true }];
+    await launch();
+    await openRow();
+    let taken = () => {};
+    fake.steerResult = new Promise<void>((yes) => (taken = yes));
+    type("sent meanwhile");
+    box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    fake.steerResult = null;
+    const shown = () => [...document.querySelectorAll(".msg.me")].filter((m) => m.textContent?.includes("sent meanwhile")).length;
+    const loads = fake.loads;
+    await wait(900);
+    await settle();
+    expect(fake.loads).toBeGreaterThan(loads);
+    expect(shown()).toBe(1);
+    // The turn's last snapshot is read before the agent's answer to the send arrives.
+    fake.oldRunning = false;
+    handlers.updated({ ...OLD, running: false, updated_at: Date.now() });
+    await wait(50);
+    await settle();
+    taken();
+    await settle();
+    expect(shown()).toBe(1);
+  });  it.each([["after the final snapshot", false], ["while the final snapshot is being read", true]])("a command of a followed chat that fails %s shows its result", async (_n, early) => {
+    fake.tools = [{ kind: "command", title: "make", output: "", cut: false, exit_code: null, ok: null }];
+    fake.oldRunning = true;
+    fake.list = [{ ...OLD, running: true }];
+    await launch();
+    await openRow();
+    fake.oldRunning = false;
+    const gate: ReturnType<typeof deferred<unknown>>[] = [];
+    fake.loadGate = gate;
+    handlers.agent({ type: "turn_end", conv_id: "c-old", stop_reason: "end_turn" });
+    await settle();
+    const done = () => handlers.agent({ type: "tool_done", conv_id: "c-old", call_id: "x", output: "broke", exit_code: 11, ok: false, call: [0, 0] });
+    if (early) done();
+    for (const g of gate) g.resolve(stored("c-old", false, "old answer"));
+    await settle();
+    if (!early) done();
+    await wait(50);
+    await settle();
+    fake.loadGate = null;
+    (document.querySelector(".msg.ai .act") as HTMLButtonElement).click();
+    await settle();
+    expect(document.querySelectorAll(".msg.ai .call")).toHaveLength(1);
+    expect(document.querySelector(".msg.ai .call.bad")?.textContent).toContain("11");
+  });
+
+  it("a message refused after its turn failed out of sight waits for the user when the chat is reopened", async () => {
+    fake.oldRunning = true;
+    fake.list = [{ ...OLD, running: true }];
+    await launch();
+    await openRow();
+    let refuse = (_: string) => {};
+    fake.steerResult = new Promise((_, no) => (refuse = no));
+    type("left behind");
+    box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    fake.steerResult = null;
+    ([...document.querySelectorAll("button")].find((b) => /New chat/.test((b.getAttribute("aria-label") ?? "") + b.title + b.textContent)) as HTMLButtonElement).click();
+    await settle();
+    fake.oldRunning = false;
+    handlers.agent({ type: "error", conv_id: "c-old", code: "crashed" });
+    handlers.updated({ ...OLD, running: false, updated_at: Date.now() });
+    await settle();
+    await openRow();
+    await settle();
+    refuse("no_turn");
+    await settle();
+    expect(fake.sendPrompt).not.toHaveBeenCalled();
+    expect(document.querySelector(".queue.paused")?.textContent).toContain("left behind");
   });
 
   it("a refused agent switch changes nothing", async () => {
@@ -1946,10 +2022,26 @@ describe("message queue", () => {
     type("also this");
     ctrlEnter();
     await settle();
-    expect(fake.steerPrompt).toHaveBeenCalledWith(conv(), "also this", "also this", []);
+    expect(fake.steerPrompt).toHaveBeenCalledWith(conv(), "also this", "also this", [], { id: expect.any(String), at: [0, 0], agent: expect.any(String), turn: 1 });
     expect(queued()).toEqual([]);
     const shown = [...document.querySelectorAll(".msg")].map((m) => m.textContent?.trim());
     expect(shown.indexOf("also this")).toBeGreaterThan(shown.indexOf("first"));
+  });
+  it("a message sent into the answer shows below what the agent had done, and the rest below it", async () => {
+    await running();
+    handlers.agent({ type: "text_delta", conv_id: conv(), text: "BEFORE." });
+    await wait(50);
+    type("also this");
+    ctrlEnter();
+    await settle();
+    handlers.agent({ type: "text_delta", conv_id: conv(), text: "AFTER" });
+    await wait(50);
+    await settle();
+    const all = document.querySelector(".chat")!.textContent!;
+    const at = ["first", "BEFORE.", "also this", "AFTER"].map((x) => all.indexOf(x));
+    expect(at.every((x) => x >= 0)).toBe(true);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(fake.steerPrompt.mock.calls.at(-1)![4].at).toEqual([7, 0]);
   });
   it("Ctrl+Enter with nothing typed sends the first queued message now, and a row's button sends that one", async () => {
     await running();
@@ -1975,6 +2067,132 @@ describe("message queue", () => {
     fake.steerResult = null;
     expect(queued()).toEqual(["now", "later"]);
     expect(document.body.textContent).toContain("stays queued");
+  });
+  it("a message refused after a Stop waits for the user instead of starting a new turn", async () => {
+    await running();
+    let refuse = (_: string) => {};
+    fake.steerResult = new Promise((_, no) => (refuse = no));
+    type("too late"); ctrlEnter();
+    await settle();
+    fake.steerResult = null;
+    const sends = fake.sendPrompt.mock.calls.length;
+    handlers.agent({ type: "turn_end", conv_id: conv(), stop_reason: "cancelled" });
+    await wait(50);
+    refuse("no_turn");
+    await settle();
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(sends);
+    expect(queued()).toEqual(["too late"]);
+    expect(document.querySelector(".queue.paused")).not.toBeNull();
+  });
+  it("stopping a first send that was not acknowledged leaves no running answer, whatever is refused first", async () => {
+    await launch();
+    type("first");
+    enter();
+    let refuse = (_: string) => {};
+    fake.steerResult = new Promise((_, no) => (refuse = no));
+    type("second"); ctrlEnter();
+    await settle();
+    fake.steerResult = null;
+    fake.sends[0].reject("stopped");
+    await settle();
+    refuse("no_turn");
+    await settle();
+    expect(document.querySelectorAll(".msg.ai")).toHaveLength(0);
+    expect(box().value).toBe("first");
+    expect(queued()).toEqual(["second"]);
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+  });
+  it("a refused message never goes to another agent by itself, only when the user sends it", async () => {
+    await running();
+    let refuse = (_: string) => {};
+    fake.steerResult = new Promise((_, no) => (refuse = no));
+    type("for the first agent"); ctrlEnter();
+    await settle();
+    fake.steerResult = null;
+    handlers.agent({ type: "turn_end", conv_id: conv(), stop_reason: "end_turn" });
+    await wait(50);
+    await settle();
+    const first = fake.steerPrompt.mock.calls.at(-1)![4].agent;
+    const other = first === "claude" ? "Codex" : "Claude";
+    (document.querySelector(".crow .chipbtn") as HTMLButtonElement).click();
+    flushSync();
+    ([...document.querySelectorAll(".agents .ag")].find((b) => b.textContent?.includes(other)) as HTMLButtonElement).click();
+    await settle();
+    await wait(50);
+    refuse("no_turn");
+    await settle();
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(queued()).toEqual(["for the first agent"]);
+    (document.querySelector('.queue .qrow button[aria-label^="Send now"]') as HTMLButtonElement).click();
+    await settle();
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(2);
+    expect(fake.sendPrompt.mock.calls[1][1]).toBe(other.toLowerCase());
+  });
+  it("a message refused before its turn failed out of sight stays paused too", async () => {
+    await running();
+    const id = conv();
+    fake.steerResult = Promise.reject("unsupported");
+    type("refused"); ctrlEnter();
+    await settle();
+    fake.steerResult = null;
+    expect(document.querySelector(".queue.paused")).toBeNull();
+    handlers.agent({ type: "error", conv_id: id, code: "crashed" });
+    await settle();
+    expect(document.querySelector(".queue.paused")?.textContent).toContain("refused");
+  });
+  it("a send with no reply in time is never repeated by itself", async () => {
+    await running();
+    fake.steerResult = Promise.reject("unconfirmed");
+    type("maybe"); ctrlEnter();
+    await settle();
+    fake.steerResult = null;
+    handlers.agent({ type: "turn_end", conv_id: conv(), stop_reason: "end_turn" });
+    await wait(50);
+    await settle();
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(queued()).toEqual(["maybe"]);
+  });
+  it("a queued message the dock cannot send now keeps its row", async () => {
+    await running();
+    type("keep me"); enter();
+    await settle();
+    handlers.agent({ type: "turn_end", conv_id: conv(), stop_reason: "cancelled" });
+    await wait(50);
+    await settle();
+    fake.switchGate = deferred();
+    (document.querySelector(".crow .chipbtn") as HTMLButtonElement).click();
+    flushSync();
+    ([...document.querySelectorAll(".agents .ag")].find((b) => b.textContent?.includes("Claude")) as HTMLButtonElement).click();
+    await settle();
+    (document.querySelector('.queue .qrow button[aria-label^="Send now"]') as HTMLButtonElement).click();
+    await settle();
+    expect(fake.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(queued()).toEqual(["keep me"]);
+    fake.switchGate = null;
+  });
+  it("Stop reaches the turn the agent started by itself, not the finished one", async () => {
+    await running();
+    handlers.agent({ type: "turn_end", conv_id: conv(), stop_reason: "end_turn" });
+    handlers.agent({ type: "auto_turn", conv_id: conv(), agent: "claude" });
+    await wait(50);
+    await settle();
+    (document.querySelector(".stop") as HTMLButtonElement ?? btn("Stop")).click();
+    await settle();
+    expect(fake.cancelPrompt.mock.calls.at(-1)!.slice(0, 2)).toEqual([conv(), null]);
+  });
+  it("sending into the answer never leaves the focus on a control that moves", async () => {
+    await running();
+    handlers.agent({ type: "text_delta", conv_id: conv(), text: "A." });
+    handlers.agent({ type: "plan", conv_id: conv(), steps: [{ text: "x", state: "active" }] });
+    await wait(50);
+    await settle();
+    type("queued"); enter();
+    await settle();
+    (document.querySelector(".msg.ai .act") as HTMLButtonElement).focus();
+    (document.querySelector('.queue .qrow button[aria-label^="Send now"]') as HTMLButtonElement).click();
+    await settle();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.isConnected).toBe(true);
   });
   it("edit takes a queued message back into the composer and remove drops it", async () => {
     await running();

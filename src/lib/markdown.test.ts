@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { createFrameBatcher, renderMarkdown } from "./markdown";
+import { describe, expect, it, test } from "vitest";
+import { createFrameBatcher, cutPoint, renderMarkdown } from "./markdown";
 
 const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
 
@@ -46,4 +46,36 @@ test("mailto links keep no query (no attach= or body= for the mail client)", () 
   const h = renderMarkdown("[a](mailto:me@example.com) [b](mailto:me@example.com?attach=/etc/passwd)");
   expect(h).toContain('href="mailto:me@example.com"');
   expect(h).not.toContain("attach=");
+});
+
+describe("cutPoint", () => {
+  const answer = [
+    "Xem **chữ đậm** và `npm run build`, [tệp](https://a.b/c_(d)?q=1) hay https://example.com/x/y?z=1 nhé 👩\u200d💻.",
+    ':codex-file-citation{path="/w/a b.ts"} rồi __bold too__, *nghiêng* và ``a ` b``.',
+    "```ts\nconst a = 1;\n\n```js\nstill code\n```",
+    "    indented\n\n    more",
+    "| a | b |\n|---|---|\n| `x` | [l](https://t.u/) |",
+    "1. one\n2. two\n   ```sh\n   ls\n   ```\n3. three",
+    "> quoted `c`\n> ```\n> d\n> ```",
+    "The end.",
+  ].join("\n\n");
+  /** Every link target, code, bold text and table cell shown, in order. */
+  const marks = (...parts: string[]) => parts.flatMap((p) => {
+    const box = document.createElement("div");
+    box.innerHTML = renderMarkdown(p);
+    return [...box.querySelectorAll("a, button.flink, code, strong, em, td, th, li")].map((e) => `${e.tagName}|${e.getAttribute("href") ?? (e as HTMLElement).dataset.path ?? ""}|${e.textContent}`);
+  });
+  it.each([["\\n", answer], ["\\r\\n", answer.replaceAll("\n", "\r\n")]])("no place in an answer (%s) breaks what it shows", (_n, text) => {
+    const whole = marks(text);
+    expect(whole.length).toBeGreaterThan(20);
+    const broken: string[] = [];
+    const fine = new Map<number, boolean>(); // many places share a cut
+    const same = (cut: number) => fine.get(cut) ?? (fine.set(cut, JSON.stringify(marks(text.slice(0, cut), text.slice(cut))) === JSON.stringify(whole)), fine.get(cut)!);
+    for (let at = 0; at <= text.length; at++) {
+      const cut = cutPoint(text, at);
+      if (cut < at || !same(cut)) broken.push(`${at}->${cut}: ${JSON.stringify(text.slice(Math.max(0, at - 12), at))}|${JSON.stringify(text.slice(at, at + 12))}`);
+    }
+    expect(broken).toEqual([]);
+  }, 15_000);
+  it("never cuts a character in half", () => expect(cutPoint("\u{1F600}Now", 1)).toBe(2));
 });

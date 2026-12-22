@@ -57,6 +57,8 @@ enum Cmd {
 /// State shared between the backend handle and its connection task.
 #[derive(Default)]
 struct Shared {
+    /// The text blocks of the running turn.
+    blocks: Mutex<super::TextBlocks>,
     /// The session's permission mode as set now: not Full access, a permission request waits for
     /// the user (`approval::BROKER`); in Full access Edgemate answers it (agy always asks).
     mode: Mutex<crate::config::PermissionMode>,
@@ -200,7 +202,10 @@ impl Shared {
     fn map_update(&self, conv_id: &str, u: &SessionUpdate) -> Vec<AgentEvent> {
         match u {
             SessionUpdate::AgentMessageChunk(c) => match &c.content {
-                ContentBlock::Text(t) => vec![AgentEvent::TextDelta { conv_id: conv_id.into(), text: t.text.clone() }],
+                ContentBlock::Text(t) => {
+                    let id = c.message_id.as_ref().map(|m| m.0.to_string()).unwrap_or_default();
+                    vec![AgentEvent::TextDelta { conv_id: conv_id.into(), text: self.blocks.lock().unwrap().join(&id, &t.text) }]
+                }
                 _ => vec![],
             },
             SessionUpdate::AgentThoughtChunk(_) => vec![AgentEvent::Thinking { conv_id: conv_id.into() }],
@@ -217,6 +222,8 @@ impl Shared {
                 vec![AgentEvent::Plan { conv_id: conv_id.into(), steps }]
             }
             SessionUpdate::ToolCall(t) => {
+                // Text after a call is a new block (agy sends no message ids).
+                self.blocks.lock().unwrap().next();
                 let id = t.tool_call_id.0.to_string();
                 let mut st = ToolState {
                     kind: Some(map_tool(&t.kind)),
@@ -619,12 +626,13 @@ impl AcpBackend {
                                     *shared.stale.lock().unwrap() = tools.keys().cloned().collect();
                                 }
                                 shared.accepted.store(false, SeqCst);
+                                *shared.blocks.lock().unwrap() = Default::default();
                                 *shared.sink.lock().unwrap() = Some(events.clone());
                                 let fut = conn.send_request(PromptRequest::new(sid.clone(), blocks)).block_task();
                                 tokio::pin!(fut);
                                 let mut deadline: Option<tokio::time::Instant> = None;
                                 // Steering prompts still running: the turn ends with the last reply.
-                                let (steer_done, mut steered) = mpsc::unbounded_channel::<Result<agent_client_protocol::v1::schema::PromptResponse, agent_client_protocol::Error>>();
+                                let (steer_done, mut steered) = mpsc::unbounded_channel::<(Option<String>, Result<agent_client_protocol::v1::schema::PromptResponse, agent_client_protocol::Error>)>();
                                 let mut open_steers = 0usize;
                                 let mut first: Option<_> = None;
                                 let result = loop {
@@ -646,11 +654,11 @@ impl AcpBackend {
                                             if open_steers == 0 { break Some(r) }
                                             first = Some(r);
                                         }
-                                        Some(r) = steered.recv() => {
+                                        Some((id, r)) = steered.recv() => {
                                             open_steers -= 1;
                                             // The agent refused a message sent into the answer: the user is told.
                                             if Result::is_err(&r) {
-                                                let _ = events.send(AgentEvent::Notice { conv_id: cid.clone(), code: "steer_refused".into() });
+                                                let _ = events.send(AgentEvent::Notice { conv_id: cid.clone(), code: id.map_or("steer_refused".into(), |id| format!("steer_refused:{id}")) });
                                             }
                                             if open_steers == 0 && first.is_some() { break Some(r) }
                                         }
@@ -690,8 +698,9 @@ impl AcpBackend {
                                                     open_steers += 1;
                                                     let req = conn.send_request(PromptRequest::new(sid.clone(), blocks)).block_task();
                                                     let done = steer_done.clone();
+                                                    let id = p.send_id.clone();
                                                     tokio::spawn(async move {
-                                                        let _ = done.send(req.await);
+                                                        let _ = done.send((id, req.await));
                                                     });
                                                     let _ = reply.send(Ok(()));
                                                 } else {

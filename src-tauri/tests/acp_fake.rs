@@ -1217,6 +1217,38 @@ async fn fresh_process_telemetry_comes_after_the_context_moved_notice_was_handle
 }
 
 #[tokio::test]
+async fn a_steered_reply_in_a_new_text_block_starts_a_paragraph() {
+    let (_c, rx_cancel) = oneshot::channel();
+    let b = AcpBackend::spawn(cmd(&[("FAKE_STEER_WAIT", "1".into()), ("FAKE_NEW_BLOCK", "1".into())]), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx_cancel).await.expect("spawn");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let steer = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        b.steer(Prompt::text("BANANA")).await
+    };
+    let (_, r) = tokio::join!(b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))), steer);
+    assert_eq!(r, Ok(()));
+    let text: String = drain(&mut rx).into_iter().filter_map(|e| if let AgentEvent::TextDelta { text, .. } = e { Some(text) } else { None }).collect();
+    assert_eq!(text, "Hello \n\nsteered:BANANA");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_late_refusal_names_the_message_it_is_about() {
+    let (_c, rx_cancel) = oneshot::channel();
+    let b = AcpBackend::spawn(cmd(&[("FAKE_STEER_WAIT", "1".into()), ("FAKE_STEER_REFUSE", "1".into())]), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx_cancel).await.expect("spawn");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let steer = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        b.steer(Prompt { send_id: Some("s-1".into()), ..Prompt::text("BANANA") }).await
+    };
+    let (_, r) = tokio::join!(b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))), steer);
+    assert_eq!(r, Ok(()));
+    let evs = drain(&mut rx);
+    assert!(evs.iter().any(|e| matches!(e, AgentEvent::Notice { code, .. } if code == "steer_refused:s-1")), "{evs:?}");
+    b.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_message_sent_during_a_turn_joins_it() {
     let (_c, rx_cancel) = oneshot::channel();
     let b = AcpBackend::spawn(cmd(&[("FAKE_STEER_WAIT", "1".into())]), "c1".into(), std::env::temp_dir(), SpawnOpts::default(), rx_cancel).await.expect("spawn");

@@ -137,12 +137,20 @@ export interface StoredMessage {
   elapsed_ms?: number | null;
   /** When the answer started (ms). */
   started_at?: number;
+  /** A message sent into the answer after it: how many characters and tool calls that answer had
+   *  (absent: not known, it shows before the answer). */
+  at?: [number, number] | null;
+  /** The id that message was sent with. */
+  send_id?: string | null;
 }
 /** `turn`: the turn writing into it now (Stop quotes it). `unsaved`: some of it is not written to the history file yet (shown from memory). */
 export interface Conversation { id: string; title?: string; title_rev?: number; folder: string; running: boolean; turn?: number | null; unsaved?: boolean; choice: ConvChoice; messages: StoredMessage[] }
 export const listConversations = (query: string, offset: number, limit: number) => invoke<ConvSummary[]>("list_conversations", { query, offset, limit });
-/** "Send now": the message joins the turn the chat runs. Errors: no_turn, unsupported, failed. */
-export const steerPrompt = (convId: string, text: string, raw: string, images: string[]) => invoke<void>("steer_prompt", { convId, text, raw, images });
+/** "Send now": the message joins the turn the chat runs; `at` is how much of its answer was on screen
+ *  (characters, tool calls), `agent` and `turn` whose answer that was (another one never gets the
+ *  message), `id` finds the message again in the history. Errors: no_turn, unsupported, failed,
+ *  unconfirmed (no reply in time: it may have arrived). */
+export const steerPrompt = (convId: string, text: string, raw: string, images: string[], to: { id: string; at: [number, number]; agent: AgentKind; turn: number | null }) => invoke<void>("steer_prompt", { convId, text, raw, images, ...to });
 export const loadConversation = (id: string) => invoke<Conversation | null>("load_conversation", { id });
 /** The dock now shows `id` (null: a new chat); its finished replies count as seen. */
 export const openConversation = (id: string | null) => invoke<void>("open_conversation", { id });

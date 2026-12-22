@@ -7,10 +7,10 @@
   import { plainText, splitTokens } from "#lib/attachments";
   import { agentMeta } from "#lib/agents";
   import { openLocalFile, type AgentKind, type MsgStatus } from "#lib/api";
-  import type { AgentStatus, PlanStep, TaskInfo, ToolCall } from "#lib/chatStore";
+  import type { AgentStatus, Msg, PlanStep, TaskInfo, ToolCall } from "#lib/chatStore";
   import { liveActivity, planProgress, turnTimeLabel } from "#lib/turnStatus";
 
-  let { role, text, agentName = "", agent = null, modelName = "", status = "done", activity = { commands: 0, files: 0, others: 0 }, running = false, lang, images = [], paths = [], onimage, tools = [], startedAt, elapsedMs, thinking = false, now = Date.now(), tasks = [], plan, agentStatus, from = null, folder = null, convId = "" }: {
+  let { role, text, agentName = "", agent = null, modelName = "", status = "done", activity = { commands: 0, files: 0, others: 0 }, running = false, lang, images = [], paths = [], onimage, tools = [], startedAt, elapsedMs, thinking = false, now = Date.now(), tasks = [], plan, agentStatus, from = null, folder = null, convId = "", whole }: {
     role: "user" | "assistant" | "notice"; text: string; agentName?: string; agent?: AgentKind | null; modelName?: string; status?: MsgStatus; activity?: ActivitySummary; running?: boolean; lang: Lang;
     images?: string[]; paths?: string[]; onimage?: (url: string, label: string, path?: string) => void;
     /** The answer's tool calls, shown only when its summary is pressed. */
@@ -25,6 +25,8 @@
     folder?: string | null;
     /** The chat this answer belongs to: Open file names it, and Rust looks up the folder. */
     convId?: string;
+    /** The whole running answer when this is its last part: what still runs may be listed above. */
+    whole?: Msg;
   } = $props();
 
   let open = $state(false);
@@ -39,7 +41,7 @@
   const expandable = (c: ToolCall, i: number) => !!c.output || rowHidesSomething(rows[i]);
   let openCalls = $state<Record<number, boolean>>({});
   const timeLabel = $derived(turnTimeLabel({ running, startedAt, elapsedMs, status }, now, lang));
-  const live = $derived(running ? liveActivity({ thinking, text, tools, tasks, status: agentStatus }) : null);
+  const live = $derived(running ? liveActivity({ thinking, text, tools: whole?.tools ?? tools, tasks: whole?.tasks ?? tasks, status: agentStatus }) : null);
   const act = $derived(rowsSummary(rows, lang));
   const progress = $derived(planProgress(plan));
   const subagents = $derived(tasks.filter((x) => x.kind === "subagent"));

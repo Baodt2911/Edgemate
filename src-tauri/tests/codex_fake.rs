@@ -654,6 +654,21 @@ async fn refused_rate_limit_read_is_none_and_does_not_disturb_a_turn() {
 }
 
 #[tokio::test]
+async fn a_steered_reply_in_a_new_text_block_starts_a_paragraph() {
+    let b = start(&[("FAKE_STEER_WAIT", "1".into()), ("FAKE_NEW_BLOCK", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let steer = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        b.steer(Prompt::text("BANANA")).await
+    };
+    let (_, r) = tokio::join!(b.prompt(Prompt::text("hi"), tx, Arc::new(AtomicBool::new(false))), steer);
+    assert_eq!(r, Ok(()));
+    let text: String = drain(&mut rx).into_iter().filter_map(|e| if let AgentEvent::TextDelta { text, .. } = e { Some(text) } else { None }).collect();
+    assert_eq!(text, "Hello \n\nsteered:BANANA");
+    b.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_message_sent_during_a_turn_joins_it() {
     let b = start(&[("FAKE_STEER_WAIT", "1".into())], SpawnOpts::default()).await;
     let (tx, mut rx) = mpsc::unbounded_channel();

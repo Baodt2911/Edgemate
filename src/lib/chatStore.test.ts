@@ -1,5 +1,5 @@
 import { expect, test, describe, it } from "vitest";
-import { applyEvent, canChangeFolder, canStartNewChat, createChat, revertLastTurn, userMessage, chatFromStored, steerMessage } from "./chatStore";
+import { applyEvent, canChangeFolder, canStartNewChat, createChat, revertLastTurn, userMessage, chatFromStored, keepSending, steerMessage, transcript } from "./chatStore";
 import { summarizeActivity } from "./activity";
 
 const d = (text: string) => ({ type: "text_delta", conv_id: "c1", text }) as const;
@@ -104,7 +104,7 @@ test("the answer of a new turn carries the agent and model that give it", () => 
   expect(s.messages[1]).toMatchObject({ role: "assistant", agent: "codex", model: "gpt" });
 });
 
-import { collapseSwitchNotices, type Msg } from "./chatStore";
+import { collapseSwitchNotices, type ChatState, type Msg } from "./chatStore";
 describe("collapseSwitchNotices", () => {
   const user = (): Msg => ({ role: "user", text: "q", tools: [] });
   const ai = (agent: Msg["agent"]): Msg => ({ role: "assistant", text: "a", tools: [], agent });
@@ -199,13 +199,172 @@ describe("tool details", () => {
 });
 
 describe("a message sent during the answer", () => {
-  it("sits right before the running answer, which keeps streaming", () => {
-    let s = userMessage(createChat("c1"), "q");
-    s = applyEvent(s, d("part "));
-    s = steerMessage(s, "also this", ["data:x"]);
-    s = applyEvent(s, d("more"));
-    expect(s.messages.map((m) => [m.role, m.text])).toEqual([["user", "q"], ["user", "also this"], ["assistant", "part more"]]);
-    expect(s.messages[1].images).toEqual(["data:x"]);
+  const tool = (id: string) => ({ type: "tool" as const, conv_id: "c1", call_id: id, kind: "command" as const, title: id });
+  const rows = (s: ChatState) => transcript(s.messages, s.running).map(({ m }) => [m.role, m.text, m.tools.map((x) => x.title).join()]);
+  const begun = () => applyEvent(applyEvent(userMessage(createChat("c1"), "q", [], null, 1000), d("before.")), tool("a"));
+  it("sits after what the agent had shown, and the rest goes below it", () => {
+    let s = steerMessage(begun(), "also this", ["data:x"]);
+    expect(rows(s)).toEqual([["user", "q", ""], ["assistant", "before.", "a"], ["user", "also this", ""], ["assistant", "", ""]]);
+    s = applyEvent(s, { type: "tool_done", conv_id: "c1", call_id: "a", output: "out", exit_code: 0, ok: true });
+    s = applyEvent(applyEvent(s, tool("b")), d("after"));
+    expect(rows(s)).toEqual([["user", "q", ""], ["assistant", "before.", "a"], ["user", "also this", ""], ["assistant", "after", "b"]]);
+    const out = transcript(s.messages, true);
+    expect(out[1].m.tools[0].output).toBe("out");
+    expect(out[2].m.images).toEqual(["data:x"]);
+    expect(out.map((x) => x.live)).toEqual([false, false, false, true]);
+    expect([out[1].m.startedAt, out[3].m.startedAt]).toEqual([undefined, 1000]);
+  });
+  it("two messages split the answer twice, and the first part keeps its key", () => {
+    const s = begun();
+    const key = transcript(s.messages, true)[1].key;
+    let x = applyEvent(steerMessage(s, "one", []), d("mid."));
+    x = applyEvent(steerMessage(x, "two", []), d("end"));
+    expect(rows(x).map((r) => r[1])).toEqual(["q", "before.", "one", "mid.", "two", "end"]);
+    const keys = transcript(x.messages, true).map((r) => r.key);
+    expect(keys[1]).toBe(key);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+  it("sits right after the question while the agent has shown nothing", () => {
+    const s = applyEvent(steerMessage(userMessage(createChat("c1"), "q"), "also", []), d("x"));
+    expect(rows(s).map((r) => r[1])).toEqual(["q", "also", "x"]);
+  });
+  it("never cuts a word or a code block", () => {
+    let s = applyEvent(userMessage(createChat("c1"), "q"), d("I will rea"));
+    s = applyEvent(steerMessage(s, "S", []), d("d. Then"));
+    expect(rows(s).map((r) => r[1])).toEqual(["q", "I will read.", "S", " Then"]);
+    s = applyEvent(userMessage(createChat("c1"), "q"), d("```js\na\n"));
+    s = applyEvent(steerMessage(s, "S", []), d("b\n```\nnext"));
+    expect(rows(s).map((r) => r[1])).toEqual(["q", "```js\na\nb\n```\n", "S", "next"]);
+  });
+  it.each([
+    ["a CRLF block", "```ts\r\na\r\n", "b\r\n```\r\n", "After."],
+    ["a quoted block", "> ```\n> a\n", "> b\n> ```\n", "After."],
+    ["a block in a list", "- ```\n  a\n", "  b\n  ```\n", "After."],
+    ["a block with a marked line inside", "```\na\n", "```ts\nb\n```\n", "After."],
+    ["an indented block", "Code:\n\n    a\n    b", "c\n    d\n", "\nAfter."],
+    ["inline code", "run `npm", " ci`", " now"],
+    ["a link", "see [the file](/a", "/b (1).ts)".replace(" (1)", ""), " now"],
+    ["a bare link", "https://example.com/", "important/path?q=1", " now"],
+    ["a link in angle brackets", "<https://example.com/", "a>", " now"],
+    ["a file citation", ':codex-file-citation{path="/a', '/b.ts"}', " now"],
+    ["indented code cut after a line", "Code:\n\n    a\n", "    b\n\n    c", "\n\nAfter."],
+    ["inline code over two lines", "run `a", "\nb`", " now"],
+    ["bold with underscores", "__very", " bold__", " now"],
+    ["the word before a mark", "the", "", "`x` file"],
+    ["a table", "|a|b|\n|-|-|\n|1|", "2|\n", "\nAfter."],
+    ["bold text", "**very", " bold**", " now"],
+    ["a name with a capital inside", "Open", "AI", " said"],
+    ["decomposed Vietnamese", "Tie\u0302\u0301", "ng", " Việt"],
+    ["an opening fence", "``", "`ts\na\n```\n", "After."],
+    ["a fence shown inside a block", "```md\n> ```\n> a\n", "> ```\n```\n", "After."],
+    ["a flag", "\u{1F1FB}", "\u{1F1F3}", " ok"],
+    ["a word after its apostrophe", "don'", "t", " go"],
+    ["an apostrophe", "don", "'t", " go"],
+    ["a joined emoji", "\u{1F469}\u200d", "\u{1F4BB}", " ok"],
+    ["a word touching the next block", "Checking", "", "\n\nFound it."],
+  ])("finishes %s before the message", (_n, before, rest, after) => {
+    let s = applyEvent(userMessage(createChat("c1"), "q"), d(before));
+    s = applyEvent(steerMessage(s, "S", []), d(rest + after));
+    const bare = (x: string) => x.replace(/^[\r\n]+|[\r\n]+$/g, ""); // which side a line end goes to does not show
+    expect(rows(s).map((r) => bare(r[1]))).toEqual(["q", bare(before + rest), "S", bare(after)]);
+  });
+  it("a code block that was complete is not joined to what comes next", () => {
+    let s = applyEvent(userMessage(createChat("c1"), "q"), d("```\na\n```"));
+    s = applyEvent(steerMessage(s, "S", []), d("\n\nNext"));
+    expect(rows(s).map((r) => r[1])).toEqual(["q", "```\na\n```", "S", "\n\nNext"]);
+  });
+  it("the running part knows the calls and subagents that still run above it", () => {
+    const live = transcript(steerMessage(begun(), "S", []).messages, true).at(-1)!;
+    expect(live.m.tools).toEqual([]);
+    expect(live.whole?.tools.map((x) => x.title)).toEqual(["a"]);
+  });
+  it("a notice after the message stays under it and moves no other row", () => {
+    const s = steerMessage(begun(), "S", []);
+    const before = transcript(s.messages, true).map((r) => r.key);
+    const n = transcript(applyEvent(s, { type: "notice", conv_id: "c1", code: "steer_refused" }).messages, true);
+    expect(n.map((r) => r.m.text)).toEqual(["q", "before.", "S", "steer_refused", ""]);
+    expect(n.filter((r) => r.m.role !== "notice").map((r) => r.key)).toEqual(before);
+  });
+  it("a refusal shows under the message it names, and moves no other row", () => {
+    let s = applyEvent(steerMessage(begun(), "one", [], "s1"), d(" mid."));
+    s = steerMessage(s, "two", [], "s2");
+    const before = transcript(s.messages, true).map((r) => r.key);
+    s = applyEvent(s, { type: "notice", conv_id: "c1", code: "steer_refused:s1" });
+    const after = transcript(s.messages, true);
+    expect(after.map((r) => r.m.text)).toEqual(["q", "before.", "one", "steer_refused:s1", " mid.", "two", ""]);
+    expect(after.filter((r) => r.m.role !== "notice").map((r) => r.key)).toEqual(before);
+  });
+  it("a message sent before any output keeps the answer's key when a notice comes", () => {
+    const s = applyEvent(steerMessage(userMessage(createChat("c1"), "q"), "S", []), tool("a"));
+    const key = transcript(s.messages, true).at(-1)!.key;
+    const n = applyEvent(s, { type: "notice", conv_id: "c1", code: "steer_refused" });
+    expect(transcript(n.messages, true).at(-1)!.key).toBe(key);
+  });
+  it("a late result after a reload goes to the very call Rust names, never to the new answer", () => {
+    let s = applyEvent(begun(), tool("b"));
+    s = { ...s, running: false, messages: s.messages.map((m) => ({ ...m, tools: m.tools.map((t) => ({ ...t, id: undefined })) })) };
+    const done = (id: string, ok: boolean, call: [number, number]) => ({ type: "tool_done" as const, conv_id: "c1", call_id: id, output: id, exit_code: null, ok, call });
+    expect(applyEvent(s, done("b", true, [0, 1])).messages[1].tools.map((t) => t.ok)).toEqual([undefined, true]); // idle
+    s = userMessage(s, "q2");
+    s = applyEvent(applyEvent(s, done("b", true, [0, 1])), done("a", false, [0, 0]));
+    expect(s.messages[1].tools.map((t) => [t.title, t.output, t.ok])).toEqual([["a", "a", false], ["b", "b", true]]);
+    expect(s.messages[3].tools).toEqual([]);
+    expect(applyEvent(s, done("new", true, [1, 0])).messages[3].tools).toHaveLength(1); // its start was never seen
+  });
+  it("a refusal saved before its message still shows under it", () => {
+    const s = steerMessage(begun(), "one", [], "s1");
+    const no: Msg = { role: "notice", text: "steer_refused:s1", tools: [] };
+    const messages = [s.messages[0], no, ...s.messages.slice(1)];
+    expect(transcript(messages, true).map((r) => r.m.text)).toEqual(["q", "before.", "one", "steer_refused:s1", ""]);
+  });
+  it("the last part stays when it has a plan or the answer failed", () => {
+    const end = { type: "turn_end" as const, conv_id: "c1", stop_reason: "end" };
+    const p = applyEvent(steerMessage(begun(), "S", []), { type: "plan", conv_id: "c1", steps: [{ text: "x", state: "done" }] });
+    expect(transcript(applyEvent(p, end).messages, false).at(-1)!.m.plan).toHaveLength(1);
+    const e = applyEvent(steerMessage(begun(), "S", []), { type: "error", conv_id: "c1", code: "crashed" });
+    expect(transcript(e.messages, false).at(-1)!.m).toMatchObject({ role: "assistant", status: "error" });
+  });
+  it("a late result of an earlier answer goes to that answer", () => {
+    let s = applyEvent(begun(), { type: "turn_end", conv_id: "c1", stop_reason: "end" });
+    s = applyEvent(userMessage(s, "q2"), { type: "tool_done", conv_id: "c1", call_id: "a", output: "late", exit_code: 0, ok: true });
+    expect(s.messages[1].tools[0].output).toBe("late");
+    expect(s.messages[3].tools).toEqual([]);
+  });
+  it("a snapshot without the message keeps it at its own answer, one that has it shows it once", () => {
+    const s = steerMessage(begun(), "S", [], "id-2");
+    const mine = s.messages[1];
+    const same: Msg = { ...mine, sendId: "id-1" }; // the same text at the same place, sent and saved before
+    const next: Msg = { role: "assistant", text: "\u{1F600}Now", tools: [], agent: "claude" };
+    const old = { ...s, messages: [s.messages[0], same, s.messages[2], next] };
+    const kept = keepSending(old, [{ m: mine, nth: 0 }]);
+    expect(kept.messages.map((m) => m.sendId)).toEqual([undefined, "id-1", "id-2", undefined, undefined]);
+    expect(kept.messages[2]).toBe(mine);
+    const saved = { ...old, messages: old.messages.map((m) => (m === same ? { ...mine, at: { text: 1, tools: 0, tasks: 0 } } : m)) };
+    expect(keepSending(saved, [{ m: mine, nth: 0 }])).toBe(saved);
+  });
+  it("undoing a send that never started takes the messages sent into it along", () => {
+    const s = userMessage(createChat("c1"), "q");
+    const undone = removeTurn(steerMessage(s, "S", []), s.messages[0]);
+    expect(undone).toMatchObject({ messages: [], running: false });
+  });
+  it("an answer that ends with nothing more leaves no empty part", () => {
+    const s = applyEvent(steerMessage(begun(), "late", []), { type: "turn_end", conv_id: "c1", stop_reason: "end" }, 6000);
+    expect(rows(s).map((r) => r[1])).toEqual(["q", "before.", "late"]);
+    expect(transcript(s.messages, false)[1].m.elapsedMs).toBe(5000);
+  });
+  it("taking it back joins the answer again", () => {
+    const s = steerMessage(begun(), "no", []);
+    const messages = applyEvent(s, d("after")).messages.filter((m) => m.text !== "no");
+    expect(rows({ ...s, messages }).map((r) => r[1])).toEqual(["q", "before.after"]);
+  });
+  it("a reopened chat shows the same, and one saved without a place shows it before the answer", () => {
+    const row = { agent: null, model: null, status: "done" as const, images: [], tools: [] };
+    const conv = (at: [number, number] | null) => chatFromStored({ id: "c1", folder: "/w", running: false, choice: { agent: "codex", model: null, effort: null }, messages: [
+      { ...row, seq: 1, role: "user", text: "q" }, { ...row, seq: 3, role: "user", text: "S", at },
+      { ...row, seq: 2, role: "assistant", text: "before.after", tools: ["a", "b"].map((title) => ({ kind: "command" as const, title, output: "", cut: false, exit_code: 0, ok: true })) },
+    ] });
+    expect(rows(conv([7, 1]))).toEqual([["user", "q", ""], ["assistant", "before.", "a"], ["user", "S", ""], ["assistant", "after", "b"]]);
+    expect(rows(conv(null)).map((r) => r[1])).toEqual(["q", "S", "before.after"]);
   });
   it("is not added when no answer runs", () => {
     const s = createChat("c1");
