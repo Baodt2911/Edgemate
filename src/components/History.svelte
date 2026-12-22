@@ -54,7 +54,7 @@
           <img class="agico" class:inv={a.invert} src={a.icon} alt="" />
           <span class="title">{s.title || t("newChat", lang)}</span>
           {#if s.running}
-            <span class="runmark" aria-hidden="true"></span><span class="runtext">{t("running", lang)}</span>
+            <span class="dot run" aria-hidden="true"></span><span class="runtext">{t("running", lang)}</span>
           {:else}
             {#if s.unread}<span class="dot unread" role="img" aria-label={t("unreadReply", lang)} title={t("unreadReply", lang)}></span>{/if}
             <span class="time">{relativeTime(s.updated_at, now, lang)}</span>

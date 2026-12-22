@@ -306,7 +306,7 @@ describe("history panel", () => {
     handlers.updated({ ...OLD, running: true, updated_at: Date.now() - 1000 });
     await settle();
     expect(rows()[0].querySelector(".dot.unread")).not.toBeNull();
-    expect(rows()[1].querySelector(".runmark")).not.toBeNull();
+    expect(rows()[1].querySelector(".dot.run")).not.toBeNull();
   });
 });
 

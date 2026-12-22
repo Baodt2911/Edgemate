@@ -17,9 +17,9 @@
   <nav class="recent" aria-label={t("recentChats", lang)} onwheel={wheel}>
     {#each shown as s (s.id)}
       <button class="chip" type="button" title={s.title} aria-current={s.id === current ? "true" : undefined} onclick={() => onopen(s.id)}>
-        <span class="agdot" style:background={agentMeta(s.agent).accent}></span>
+        <!-- The agent's dot pulses while its chat answers; otherwise it is only decoration. -->
+        <span class="agdot" class:run={s.running} style:color={agentMeta(s.agent).accent} role={s.running ? "img" : undefined} aria-label={s.running ? t("running", lang) : undefined}></span>
         <span class="chiplabel">{s.title || t("newChat", lang)}</span>
-        {#if s.running}<span class="runmark" role="img" aria-label={t("running", lang)}></span>{/if}
       </button>
     {/each}
   </nav>

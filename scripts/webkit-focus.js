@@ -79,6 +79,7 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
       for (let i = 0; i < 23; i++) rows.push({ ...rows[3 + (i % 4)], id: "more" + i, title: "An older chat " + i });
       rows.sort((a, b) => b.updated_at - a.updated_at);
     };
+    window.setRunning = (running) => { rows[1] = { ...rows[1], running }; emit("conversation-updated", rows[1]); };
     ipc.invoke = async (cmd, args) => cmd === "list_conversations" ? (args.offset ? [] : rows) : invoke(cmd, args);
   }
   const box = q("textarea");
@@ -124,9 +125,18 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     if (panel.left < 0 || panel.right > innerWidth) throw Error("history panel outside the dock");
     if (all(".hist .grp").length !== 4) throw Error("day groups");
     for (const row of all(".hist .row")) if (row.scrollWidth > row.clientWidth + 1) throw Error("row overflows");
-    // A running chat shows a ring and a word; the ring is a shape of its own, not one more dot.
-    const running = all(".hist .open")[1], ring = running.querySelector(".runmark");
-    if (all(".hist .runmark").length !== 1 || !ring || ring.getBoundingClientRect().width < 9 || getComputedStyle(ring).borderRightColor !== "rgba(0, 0, 0, 0)") throw Error("no running mark in History");
+    // A running chat shows a pulsing dot and a word (`pulses`: it really changes, by opacity and size only).
+    const pulses = (dot) => {
+      const anims = dot.getAnimations();
+      if (anims.length !== 1) return false;
+      const look = (ms) => { anims[0].currentTime = ms; const c = getComputedStyle(dot); return [c.opacity, c.transform]; };
+      const props = new Set(anims[0].effect.getKeyframes().flatMap(k => Object.keys(k)).filter(k => !["offset", "computedOffset", "easing", "composite"].includes(k)));
+      const [bright, dim] = [look(0), look(600)];
+      return +bright[0] - +dim[0] > 0.4 && bright[1] !== dim[1] && [...props].every(p => p === "opacity" || p === "transform");
+    };
+    const running = all(".hist .open")[1], mark = running.querySelector(".dot.run");
+    if (all(".hist .dot.run").length !== 1 || !mark || !pulses(mark)) throw Error("no pulsing dot in History");
+    if (q(".hist .dot.unread").getAnimations().length) throw Error("the unread dot moves");
     if (!["Replying", "Đang trả lời"].includes(running.querySelector(".runtext").textContent)) throw Error("the running row has no word");
     if (running.querySelector(".title").clientWidth < 80) throw Error("the running row leaves no room for its title");
     document.title = "SNAP history";
@@ -137,7 +147,19 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     await until("closed", () => !q(".hist") && document.activeElement === box);
     // The recent row: the running mark, and a plain wheel that reaches the last chat.
     const row = q(".recent"), chips = all(".recent .chip"), last = chips[chips.length - 1];
-    if (all(".recent .runmark").length !== 1 || !chips[1].querySelector(".runmark") || chips[1].querySelector(".runmark").getBoundingClientRect().right > chips[1].getBoundingClientRect().right) throw Error("no running mark in the recent row");
+    const dots = [...all(".recent .agdot")];
+    if (!pulses(dots[1])) throw Error("the running chat's dot does not pulse");
+    if (dots.some((d, i) => i !== 1 && (d.getAnimations().length || getComputedStyle(d, "::before").content !== "none"))) throw Error("a chat that is not running has a pulsing or glowing dot");
+    if (getComputedStyle(dots[1], "::before").content === "none") throw Error("the running chat's dot has no glow");
+    // Running or not, the chip is as wide and its title stands at the same place.
+    const place = () => { const c = all(".recent .chip")[1], r = c.getBoundingClientRect(), t = c.querySelector(".chiplabel").getBoundingClientRect(); return [r.left, r.width, r.height, t.left, t.width].join(" "); };
+    const asRunning = place();
+    window.setRunning(false);
+    await until("the chat ended", () => !q(".recent .agdot.run"));
+    if (all(".recent .agdot")[1].getAnimations().length) throw Error("the dot of an ended chat still pulses");
+    if (place() !== asRunning) throw Error("the running dot moves its chip: " + asRunning + " / " + place());
+    window.setRunning(true);
+    await until("the chat runs again", () => q(".recent .agdot.run"));
     const end = row.scrollWidth - row.clientWidth;
     if (end < 100) throw Error("the recent row has nothing to scroll");
     document.title = "SNAP ov-recent";

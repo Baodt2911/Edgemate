@@ -31,12 +31,12 @@ describe("History panel", () => {
     comp = mount(History, { target: document.body, props: props(items) });
     const [run, unread, plain] = [...document.querySelectorAll<HTMLElement>(".hist .open")];
     expect(run.querySelector(".runtext")?.textContent).toBe("Replying");
-    expect(run.querySelector(".runmark")?.getAttribute("aria-hidden")).toBe("true"); // the word is its name
-    expect(run.querySelector(".time, .dot")).toBeNull();
+    expect(run.querySelector(".dot.run")?.getAttribute("aria-hidden")).toBe("true"); // the word is its name
+    expect(run.querySelector(".time, .dot.unread")).toBeNull();
     expect(unread.querySelector(".dot.unread")?.getAttribute("role")).toBe("img");
     expect(unread.querySelector(".dot.unread")?.getAttribute("aria-label")).toBe("New reply");
     for (const row of [unread, plain]) {
-      expect(row.querySelector(".runmark, .runtext")).toBeNull();
+      expect(row.querySelector(".dot.run, .runtext")).toBeNull();
       expect(row.querySelector(".time")).not.toBeNull();
     }
   });
@@ -59,13 +59,18 @@ describe("Recent row", () => {
     chips[2].click();
     expect(onopen).toHaveBeenCalledWith("c");
   });
-  it("marks only the running chats, with a name", () => {
+  it("marks only the running chats, on the agent's own dot, with a name", () => {
     comp = mount(Recent, { target: document.body, props: { lang: "en", items: [{ ...c("a", "codex"), running: true }, { ...c("b", "codex"), unread: true }], current: "", onopen() {} } });
     const [run, other] = [...document.querySelectorAll(".recent .chip")];
-    expect(run.querySelector(".runmark")?.getAttribute("role")).toBe("img");
-    expect(run.querySelector(".runmark")?.getAttribute("aria-label")).toBe("Replying");
-    expect(run.querySelector(".agdot")).not.toBeNull();
-    expect(other.querySelector(".runmark")).toBeNull();
+    const [dot, still] = [run, other].map((x) => x.querySelector<HTMLElement>(".agdot")!);
+    expect(dot.classList.contains("run")).toBe(true);
+    expect(dot.getAttribute("role")).toBe("img");
+    expect(dot.getAttribute("aria-label")).toBe("Replying");
+    expect(run.children.length).toBe(2); // the dot and the title, nothing more
+    expect(still.classList.contains("run")).toBe(false);
+    expect(still.hasAttribute("role") || still.hasAttribute("aria-label")).toBe(false);
+    expect(still.style.color).toBe(dot.style.color); // the agent's colour either way
+    expect(still.style.color).not.toBe("");
   });
   it("scrolls sideways with a plain wheel and leaves a sideways one to the browser", () => {
     comp = mount(Recent, { target: document.body, props: { lang: "en", items: [c("a", "codex")], current: "", onopen() {} } });
