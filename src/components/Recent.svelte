@@ -9,6 +9,8 @@
   let { lang, items, current, onopen, safe }: { lang: Lang; items: ConvSummary[]; current: string; onopen: (id: string) => void; safe: () => HTMLElement | null } = $props();
   const shown = $derived(items.slice(0, 8));
   const order = $derived(shown.map((s) => s.id).join(" "));
+  /** What decides where each chip stands. */
+  const layout = $derived(JSON.stringify(shown.map((s) => [s.id, s.title])));
   let row = $state<HTMLElement>();
 
   // Before the chips are moved.
@@ -18,10 +20,16 @@
     if (back) void tick().then(() => reveal(back()));
   });
 
+  // After they are drawn: a new title before the focused chip pushes it along.
+  $effect(() => {
+    void layout;
+    untrack(() => reveal(document.activeElement));
+  });
+
   /** The focused chip clear of the row's start and of the fade at its end (the row's
    *  `scroll-padding`, which WebKit does not follow for the Tab key). Only the row scrolls. */
   function reveal(chip: Element | null) {
-    if (!row || !chip || chip !== document.activeElement) return;
+    if (!chip || !row?.contains(chip) || chip !== document.activeElement) return;
     const r = row.getBoundingClientRect(), c = chip.getBoundingClientRect();
     const past = c.right - (r.right - 24), before = r.left + 14 - c.left;
     if (past > 0) row.scrollLeft += past;

@@ -615,8 +615,6 @@ fn emit_agent(app: &AppHandle, ev: AgentEvent) {
     let _ = app.emit("agent-event", v);
 }
 
-/// Records every agent event and tells the dock when a chat's list entry changed (and which
-/// notices to show).
 /// The dock's lists hear of a chat's new entry.
 fn tell_entry(app: &AppHandle, s: ConvSummary) {
     let _ = app.emit("conversation-updated", s);
@@ -630,6 +628,8 @@ pub fn refresh_running(app: &AppHandle) {
     crate::shell::set_running(app, n, &cfg);
 }
 
+/// Records every agent event and tells the dock when a chat's list entry changed (and which
+/// notices to show).
 pub fn observer(app: AppHandle, recorder: Arc<Recorder>) -> crate::agent::manager::Observer {
     Arc::new(move |ev: &AgentEvent| {
         if let Some(s) = recorder.on_event(ev, now_ms()) {

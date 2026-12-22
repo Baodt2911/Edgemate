@@ -79,8 +79,8 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
       for (let i = 0; i < 23; i++) rows.push({ ...rows[3 + (i % 4)], id: "more" + i, title: "An older chat with quite a long title " + i });
       rows.sort((a, b) => b.updated_at - a.updated_at);
     };
-    // One chat changes in Rust and its new entry reaches the dock.
-    window.changeRow = (id, change) => { const i = rows.findIndex(r => r.id === id); rows[i] = { ...rows[i], ...change }; emit("conversation-updated", rows[i]); };
+    // One chat changes in Rust and its new entry reaches the dock (returns the entry before).
+    window.changeRow = (id, change) => { const i = rows.findIndex(r => r.id === id), old = rows[i]; rows[i] = { ...old, ...change }; emit("conversation-updated", rows[i]); return old; };
     window.setRunning = (running) => { rows[1] = { ...rows[1], running }; emit("conversation-updated", rows[1]); };
     ipc.invoke = async (cmd, args) => cmd === "list_conversations" ? (args.offset ? [] : rows) : invoke(cmd, args);
   }
@@ -216,6 +216,21 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
         whole(name + " to chip " + i);
       }
     }
+    // A chat before the focused one gets a longer title in place: its chip grows, the focused one stays in view.
+    const [firstChat, focusedChat] = [eight()[0].dataset.chat, eight()[2].dataset.chat];
+    const { title } = window.changeRow(firstChat, { title: "A" });
+    await until("the short title", () => eight()[0].textContent.trim() === "A");
+    nav.scrollLeft = 0;
+    eight()[2].focus();
+    await wait(100);
+    whole("before the rename");
+    let left = 0;
+    eight()[2].addEventListener("blur", () => left++);
+    window.changeRow(firstChat, { title });
+    await until("the long title", () => eight()[0].textContent.trim() === title);
+    await wait(60);
+    whole("after a rename before it");
+    if (left || now() !== eight()[2] || now().dataset.chat !== focusedChat) throw Error("a rename moved the focus");
     // Chats that start while a chip has the focus: it is never dropped, not even for a moment.
     let dropped = 0;
     const onDrop = (e) => { if (!e.relatedTarget) dropped++; };
