@@ -194,7 +194,8 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     const filters = q(".hist .filters").getBoundingClientRect();
     for (const b of all(".hist .filters button")) {
       const r = b.getBoundingClientRect();
-      if (r.height < 24 || r.bottom > filters.bottom || r.right > filters.right) throw Error("a long list cuts the filter " + b.textContent + ": " + r.height + " px");
+      // Sideways the row scrolls: with a wide font the last one may start past the edge.
+      if (r.height < 24 || r.top < filters.top || r.bottom > filters.bottom) throw Error("a long list cuts the filter " + b.textContent + ": " + r.height + " px");
     }
     key("Escape");
     await until("closed after the long list", () => !q(".hist") && document.activeElement === box);
