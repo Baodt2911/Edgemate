@@ -4,15 +4,22 @@
   import type { ConvSummary } from "#lib/api";
 
   let { lang, items, current, onopen }: { lang: Lang; items: ConvSummary[]; current: string; onopen: (id: string) => void } = $props();
-  const shown = $derived(items.slice(0, 4));
+  const shown = $derived(items.slice(0, 8));
+
+  /** A plain mouse wheel only turns up and down: here it moves the row sideways. A sideways
+   *  wheel or swipe (and Shift + wheel) already does, by the browser. */
+  function wheel(e: WheelEvent & { currentTarget: HTMLElement }) {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY;
+  }
 </script>
 
 {#if shown.length}
-  <nav class="recent" aria-label={t("recentChats", lang)}>
+  <nav class="recent" aria-label={t("recentChats", lang)} onwheel={wheel}>
     {#each shown as s (s.id)}
       <button class="chip" type="button" title={s.title} aria-current={s.id === current ? "true" : undefined} onclick={() => onopen(s.id)}>
         <span class="agdot" style:background={agentMeta(s.agent).accent}></span>
         <span class="chiplabel">{s.title || t("newChat", lang)}</span>
+        {#if s.running}<span class="runmark" role="img" aria-label={t("running", lang)}></span>{/if}
       </button>
     {/each}
   </nav>

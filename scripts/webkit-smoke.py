@@ -59,6 +59,10 @@ def main():
             png = base64.b64encode(icon.read_bytes()).decode("ascii")
             script = f"window.previewImage = 'data:image/png;base64,{png}';\n" + script
         script = f"window.focusCase = '{case}';\n" + (root / "scripts/webkit-focus.js").read_text(encoding="utf-8") + "\n" + script
+    if os.getenv("EDGE_LANG"):
+        if os.environ["EDGE_LANG"] not in ("vi", "en"):
+            raise ValueError(os.environ["EDGE_LANG"])
+        script = f"window.testLang = '{os.environ['EDGE_LANG']}';\n" + script
     if os.getenv("EDGE_LONG") or os.getenv("EDGE_RESTORE") or os.getenv("EDGE_CASE") == "actions":
         png = base64.b64encode((root / "src-tauri/icons/128x128.png").read_bytes()).decode("ascii")
         script = f"window.previewImage = 'data:image/png;base64,{png}';\n" + ((root / "scripts/webkit-long.js").read_text() if os.getenv("EDGE_LONG") else "") + "\n" + script
@@ -187,6 +191,15 @@ def main():
             xtest.fake_input(x, X.MotionNotify, x=left + int(px), y=top + int(py))
             xtest.fake_input(x, X.ButtonPress, 1)
             xtest.fake_input(x, X.ButtonRelease, 1)
+            x.sync()
+        if title.startswith("WHEEL "):
+            # Three notches down of a plain mouse wheel (X button 5).
+            _, px, py, _ = title.split()
+            _, left, top = window.get_window().get_origin()
+            xtest.fake_input(x, X.MotionNotify, x=left + int(px), y=top + int(py))
+            for _ in range(3):
+                xtest.fake_input(x, X.ButtonPress, 5)
+                xtest.fake_input(x, X.ButtonRelease, 5)
             x.sync()
         if title.startswith("DBLCLICK "):
             _, px, py, _ = title.split()

@@ -26,6 +26,20 @@ describe("History panel", () => {
     chips()[0].click(); flushSync();
     expect(titles()).toEqual(["chat a", "chat b"]);
   });
+  it("names a running chat in words, in place of its time, apart from an unread one", () => {
+    const items = [{ ...c("a", "codex"), running: true, unread: true }, { ...c("b", "claude"), unread: true }, c("d", "agy")];
+    comp = mount(History, { target: document.body, props: props(items) });
+    const [run, unread, plain] = [...document.querySelectorAll<HTMLElement>(".hist .open")];
+    expect(run.querySelector(".runtext")?.textContent).toBe("Replying");
+    expect(run.querySelector(".runmark")?.getAttribute("aria-hidden")).toBe("true"); // the word is its name
+    expect(run.querySelector(".time, .dot")).toBeNull();
+    expect(unread.querySelector(".dot.unread")?.getAttribute("role")).toBe("img");
+    expect(unread.querySelector(".dot.unread")?.getAttribute("aria-label")).toBe("New reply");
+    for (const row of [unread, plain]) {
+      expect(row.querySelector(".runmark, .runtext")).toBeNull();
+      expect(row.querySelector(".time")).not.toBeNull();
+    }
+  });
   it("asks for more rows when the filter leaves too few to scroll", () => {
     const onmore = vi.fn();
     comp = mount(History, { target: document.body, props: props([c("a", "codex")], { onmore, hasMore: true }) });
@@ -35,15 +49,34 @@ describe("History panel", () => {
 });
 
 describe("Recent row", () => {
-  it("shows the four newest chats, marks the open one and opens on click", () => {
+  it("shows the eight newest chats, marks the open one and opens on click", () => {
     const onopen = vi.fn();
-    const items = ["a", "b", "c", "d", "e"].map((id, i) => c(id, "codex", i * 1000));
+    const items = [..."abcdefghi"].map((id, i) => c(id, "codex", i * 1000));
     comp = mount(Recent, { target: document.body, props: { lang: "en", items, current: "b", onopen } });
     const chips = [...document.querySelectorAll<HTMLButtonElement>(".recent .chip")];
-    expect(chips.map((x) => x.textContent?.trim())).toEqual(["chat a", "chat b", "chat c", "chat d"]);
+    expect(chips.map((x) => x.textContent?.trim())).toEqual([..."abcdefgh"].map((id) => "chat " + id));
     expect(chips[1].getAttribute("aria-current")).toBe("true");
     chips[2].click();
     expect(onopen).toHaveBeenCalledWith("c");
+  });
+  it("marks only the running chats, with a name", () => {
+    comp = mount(Recent, { target: document.body, props: { lang: "en", items: [{ ...c("a", "codex"), running: true }, { ...c("b", "codex"), unread: true }], current: "", onopen() {} } });
+    const [run, other] = [...document.querySelectorAll(".recent .chip")];
+    expect(run.querySelector(".runmark")?.getAttribute("role")).toBe("img");
+    expect(run.querySelector(".runmark")?.getAttribute("aria-label")).toBe("Replying");
+    expect(run.querySelector(".agdot")).not.toBeNull();
+    expect(other.querySelector(".runmark")).toBeNull();
+  });
+  it("scrolls sideways with a plain wheel and leaves a sideways one to the browser", () => {
+    comp = mount(Recent, { target: document.body, props: { lang: "en", items: [c("a", "codex")], current: "", onopen() {} } });
+    const row = document.querySelector<HTMLElement>(".recent")!;
+    const wheel = (deltaX: number, deltaY: number) => row.dispatchEvent(new WheelEvent("wheel", { deltaX, deltaY, bubbles: true }));
+    wheel(0, 90);
+    expect(row.scrollLeft).toBe(90);
+    wheel(0, -40);
+    expect(row.scrollLeft).toBe(50);
+    wheel(60, 10);
+    expect(row.scrollLeft).toBe(50);
   });
   it("renders nothing without chats", () => {
     comp = mount(Recent, { target: document.body, props: { lang: "en", items: [], current: "", onopen() {} } });

@@ -73,7 +73,12 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     const ago = [Date.now() - 1000, Date.now() - 2000, Date.now() - 3000, midnight - 0.3 * day, midnight - 0.6 * day, midnight - 3 * day, midnight - 20 * day];
     const rows = ["Fix crash when closing history", "Write plan 6A focus", "Compare Tauri and Electron", "Responsive toolbar under the chat box",
       "Dragging dock width is not smooth", "Model popover is clipped", "A very long title to check text truncation at the end of the line"].map((title, i) =>
-      ({ id: "c" + i, title, agent: agents[i % 3], updated_at: ago[i], running: false, unread: i === 0 }));
+      ({ id: "c" + i, title, agent: agents[i % 3], updated_at: ago[i], running: i === 1, unread: i === 0 }));
+    // Sorted by time, like Rust's list (the day groups need it).
+    window.longList = () => {
+      for (let i = 0; i < 23; i++) rows.push({ ...rows[3 + (i % 4)], id: "more" + i, title: "An older chat " + i });
+      rows.sort((a, b) => b.updated_at - a.updated_at);
+    };
     ipc.invoke = async (cmd, args) => cmd === "list_conversations" ? (args.offset ? [] : rows) : invoke(cmd, args);
   }
   const box = q("textarea");
@@ -110,7 +115,7 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     await press("load", q(".history-toggle"), () => all(".hist .row").length === 7);
     key("Escape");
     await until("closed", () => !q(".hist") && document.activeElement === box);
-    await until("recent chips", () => all(".recent .chip").length === 4);
+    await until("recent chips", () => all(".recent .chip").length === 7);
     all(".recent .chip").forEach(c => oneLine(c, "recent chip"));
     if (q(".recent").getBoundingClientRect().right > innerWidth + 1) throw Error("recent row outside the dock");
     await press("history", q(".history-toggle"), () => q(".hist input") === document.activeElement && all(".hist .row").length === 7);
@@ -119,13 +124,58 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     if (panel.left < 0 || panel.right > innerWidth) throw Error("history panel outside the dock");
     if (all(".hist .grp").length !== 4) throw Error("day groups");
     for (const row of all(".hist .row")) if (row.scrollWidth > row.clientWidth + 1) throw Error("row overflows");
+    // A running chat shows a ring and a word; the ring is a shape of its own, not one more dot.
+    const running = all(".hist .open")[1], ring = running.querySelector(".runmark");
+    if (all(".hist .runmark").length !== 1 || !ring || ring.getBoundingClientRect().width < 9 || getComputedStyle(ring).borderRightColor !== "rgba(0, 0, 0, 0)") throw Error("no running mark in History");
+    if (!["Replying", "Đang trả lời"].includes(running.querySelector(".runtext").textContent)) throw Error("the running row has no word");
+    if (running.querySelector(".title").clientWidth < 80) throw Error("the running row leaves no room for its title");
     document.title = "SNAP history";
     await wait(250);
     await press("filter", all(".hist .filters button")[2], () => all(".hist .row").length === 2 && document.activeElement === q(".hist input"));
     await press("all", all(".hist .filters button")[0], () => all(".hist .row").length === 7);
     key("Escape");
     await until("closed", () => !q(".hist") && document.activeElement === box);
+    // The recent row: the running mark, and a plain wheel that reaches the last chat.
+    const row = q(".recent"), chips = all(".recent .chip"), last = chips[chips.length - 1];
+    if (all(".recent .runmark").length !== 1 || !chips[1].querySelector(".runmark") || chips[1].querySelector(".runmark").getBoundingClientRect().right > chips[1].getBoundingClientRect().right) throw Error("no running mark in the recent row");
+    const end = row.scrollWidth - row.clientWidth;
+    if (end < 100) throw Error("the recent row has nothing to scroll");
+    document.title = "SNAP ov-recent";
+    await wait(250);
+    const clear = (what) => {
+      // The row fades over its last 22 px, and cuts what sticks out above it (the focus ring: 2 px).
+      const c = last.getBoundingClientRect(), r = row.getBoundingClientRect();
+      if (c.right > r.right - 22 || c.top < r.top + 3) throw Error(what + ": the last chip is faded or cut");
+    };
+    const at = row.getBoundingClientRect();
+    for (let i = 0; i < 6 && row.scrollLeft < end - 1; i++) {
+      document.title = ["WHEEL", Math.round(at.x + 60), Math.round(at.y + at.height / 2), i].join(" ");
+      await wait(350);
+    }
+    if (row.scrollLeft < end - 1) throw Error("a wheel does not scroll the recent row: " + row.scrollLeft + " of " + end);
+    clear("after the wheel");
+    row.scrollLeft = 0;
+    last.focus();
+    await wait(300);
+    clear("with the keyboard focus");
+    document.title = "SNAP ov-recent-end";
+    await wait(250);
+    box.focus();
+    row.scrollLeft = 0;
+    await wait(100);
     await press("recent", all(".recent .chip")[1], () => q(".ai") && document.activeElement === box);
+    // However long the list, the filters keep their height.
+    window.longList();
+    await press("long list", q(".history-toggle"), () => all(".hist .row").length === 30);
+    document.title = "SNAP ov-filters-long";
+    await wait(250);
+    const filters = q(".hist .filters").getBoundingClientRect();
+    for (const b of all(".hist .filters button")) {
+      const r = b.getBoundingClientRect();
+      if (r.height < 24 || r.bottom > filters.bottom || r.right > filters.right) throw Error("a long list cuts the filter " + b.textContent + ": " + r.height + " px");
+    }
+    key("Escape");
+    await until("closed after the long list", () => !q(".hist") && document.activeElement === box);
     // Settings covers the whole dock: nothing of the chat chrome may show through its tab bar.
     emit("open-settings");
     await until("settings", () => q(".settings"));

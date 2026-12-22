@@ -225,7 +225,8 @@ button{font:inherit;color:inherit}
 .hist{position:absolute;left:10px;right:10px;top:56px;max-height:min(70vh,560px);display:flex;flex-direction:column;border-radius:18px;z-index:15;overflow:hidden;background:rgba(20,23,28,.95);border:1px solid var(--edge, rgba(255,255,255,.12));box-shadow:0 18px 50px rgba(0,0,0,.35);animation:up .18s ease}
 .hist input{margin:10px 10px 6px;padding:8px 11px;border-radius:10px;border:1px solid var(--edge, rgba(255,255,255,.12));background:rgba(255,255,255,.05);color:var(--txt);font-size:13px;outline:none}
 .hist input:focus{border-color:rgba(255,255,255,.28)}
-.hist .filters{display:flex;gap:6px;padding:0 10px 8px;overflow-x:auto;scrollbar-width:none}
+/* flex:none: a scroller has no minimum height of its own, so a long list would squeeze it. */
+.hist .filters{flex:none;display:flex;gap:6px;padding:0 10px 8px;overflow-x:auto;scrollbar-width:none}
 .hist .filters::-webkit-scrollbar{display:none}
 .hist .filters button{flex:none;white-space:nowrap;padding:3px 11px;border-radius:999px;border:1px solid var(--edge, rgba(255,255,255,.14));background:transparent;color:var(--mut);font-size:11.5px;line-height:1.5;cursor:pointer}
 .hist .filters button:hover{color:var(--txt)}
@@ -239,7 +240,10 @@ button{font:inherit;color:inherit}
 .hist .time{flex:none;color:var(--mut);font-size:11.5px}
 .hist .dot{flex:none;width:7px;height:7px;border-radius:50%}
 .hist .dot.unread{background:#6aa8ff}
-.hist .dot.run{background:#7bd88f;animation:pulse 1.2s ease-in-out infinite}
+/* A chat that is answering (History and the recent row): an open ring, never one more dot. */
+.runmark{flex:none;box-sizing:border-box;width:10px;height:10px;border-radius:50%;border:2px solid #7bd88f;border-right-color:transparent;animation:runturn 1s linear infinite}
+.hist .runtext{flex:none;color:#7bd88f;font-size:11.5px}
+@keyframes runturn{to{transform:rotate(1turn)}}
 .hist .del{flex:none;border:0;background:transparent;color:var(--mut);border-radius:8px;padding:4px 8px;margin-right:4px;cursor:pointer;opacity:0;font-size:12px;transition:opacity .12s,background .12s}
 .hist .row:hover .del,.hist .del:focus-visible,.hist .del.confirm{opacity:1}
 .hist .del:hover{background:rgba(255,255,255,.08);color:var(--txt)}
@@ -250,7 +254,7 @@ button{font:inherit;color:inherit}
 .hist .foot .link:hover{color:var(--txt)}
 .hist .foot .danger{border:0;border-radius:8px;padding:5px 10px;background:rgba(232,84,84,.22);color:#ffb3b3;cursor:pointer;font-size:12px}
 @keyframes pulse{0%,100%{opacity:.45}50%{opacity:1}}
-@media (prefers-reduced-motion: reduce){.hist{animation:none}.hist .dot.run{animation:none}}
+@media (prefers-reduced-motion: reduce){.hist,.runmark{animation:none}}
 
 .imgmissing{display:inline-grid;place-items:center;min-width:64px;height:48px;padding:0 8px;border-radius:8px;background:rgba(255,255,255,.06);color:var(--mut);font-size:11.5px}
 
@@ -401,7 +405,8 @@ button{font:inherit;color:inherit}
 .dock>.rlabel{position:absolute;left:12px;z-index:31;padding:2px 8px;border-radius:8px;background:rgba(20,23,28,.95);border:1px solid var(--edge);font-size:12px;font-variant-numeric:tabular-nums;pointer-events:none}
 @media (prefers-reduced-motion: reduce){.dock>.rhandle{transition:none}}
 
-.recent{display:flex;gap:6px;padding:0 10px 8px 14px;overflow-x:auto;scrollbar-width:none;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 22px),transparent)}
+/* The right padding keeps the last chip clear of the fade, the top one keeps its focus ring whole. */
+.recent{display:flex;gap:6px;margin-top:-3px;padding:3px 24px 8px 14px;scroll-padding:0 24px 0 14px;overflow-x:auto;scrollbar-width:none;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 22px),transparent)}
 .recent::-webkit-scrollbar{display:none}
 .recent .chip{flex:none;max-width:140px;display:flex;align-items:center;gap:6px;padding:3px 10px 3px 8px;border-radius:999px;border:1px solid var(--edge, rgba(255,255,255,.14));background:var(--g2);color:var(--txt);font-size:12px;line-height:1.5;white-space:nowrap;cursor:pointer}
 .recent .chip:hover{background:var(--g3)}

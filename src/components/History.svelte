@@ -53,8 +53,12 @@
         <button class="open" type="button" onclick={() => onopen(s.id)}>
           <img class="agico" class:inv={a.invert} src={a.icon} alt="" />
           <span class="title">{s.title || t("newChat", lang)}</span>
-          {#if s.running}<span class="dot run" title={t("running", lang)}></span>{:else if s.unread}<span class="dot unread" title={t("unreadReply", lang)}></span>{/if}
-          <span class="time">{relativeTime(s.updated_at, now, lang)}</span>
+          {#if s.running}
+            <span class="runmark" aria-hidden="true"></span><span class="runtext">{t("running", lang)}</span>
+          {:else}
+            {#if s.unread}<span class="dot unread" role="img" aria-label={t("unreadReply", lang)} title={t("unreadReply", lang)}></span>{/if}
+            <span class="time">{relativeTime(s.updated_at, now, lang)}</span>
+          {/if}
         </button>
         {#if confirmId === s.id}
           <button class="del confirm" type="button" onclick={() => { confirmId = null; ondelete(s.id); }}>{t("deleteChat", lang)}</button>
