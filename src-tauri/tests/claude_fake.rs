@@ -855,6 +855,21 @@ async fn plain_error_stays_request_failed() {
 }
 
 #[tokio::test]
+async fn a_steered_reply_in_a_new_text_block_starts_a_paragraph() {
+    let b = start(&[("FAKE_STEER_WAIT", "1".into()), ("FAKE_NEW_BLOCK", "1".into())], SpawnOpts::default()).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let steer = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        b.steer(Prompt::text("BANANA")).await
+    };
+    let (_, r) = tokio::join!(b.prompt(Prompt::text("hi"), tx, no_stop()), steer);
+    assert_eq!(r, Ok(()));
+    let text: String = drain(&mut rx).into_iter().filter_map(|e| if let AgentEvent::TextDelta { text, .. } = e { Some(text) } else { None }).collect();
+    assert_eq!(text, "Hello \n\nsteered:BANANA");
+    b.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_message_sent_during_a_turn_joins_it() {
     let b = start(&[("FAKE_STEER_WAIT", "1".into())], SpawnOpts::default()).await;
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -884,6 +899,10 @@ async fn the_manager_steers_the_running_turn_of_a_conversation() {
     let steer = async {
         // Until the process runs the turn there is nothing to join; then it joins.
         for _ in 0..100 {
+            // Never another agent's or another turn's message, also once the process takes messages.
+            let turn = m.turn_of("c1");
+            assert_eq!(m.steer_turn("c1", turn, Some(AgentKind::Codex), Prompt::text("NOT-FOR-CLAUDE")).await, Err(SteerError::NoTurn));
+            assert_eq!(m.steer_turn("c1", Some(u64::MAX), None, Prompt::text("NOT-THIS-TURN")).await, Err(SteerError::NoTurn));
             match m.steer("c1", Prompt::text("BANANA")).await {
                 Err(SteerError::NoTurn) => tokio::time::sleep(Duration::from_millis(50)).await,
                 r => return r,

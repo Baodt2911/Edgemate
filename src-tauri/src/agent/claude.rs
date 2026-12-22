@@ -197,6 +197,7 @@ struct Turn {
     pending_effort: Option<(String, Option<String>)>,
     /// The CLI showed it read the message.
     accepted: bool,
+    blocks: super::TextBlocks,
 }
 
 impl Turn {
@@ -340,7 +341,7 @@ impl Conn {
         self.auto = true;
         self.bg_done = false;
         // A turn the CLI started itself runs in the mode the CLI has.
-        self.turn = Some(Turn { mode: self.applied, pending_mode: None, events: tx, done, flag: Arc::new(AtomicBool::new(false)), deadline: None, auth_failed: false, rate_limited: false, waiting: vec![], queued: None, pending_model: None, pending_effort: None, accepted: true });
+        self.turn = Some(Turn { mode: self.applied, pending_mode: None, events: tx, done, flag: Arc::new(AtomicBool::new(false)), deadline: None, auth_failed: false, rate_limited: false, waiting: vec![], queued: None, pending_model: None, pending_effort: None, accepted: true, blocks: Default::default() });
     }
 
     async fn handle(&mut self, v: Value) {
@@ -367,14 +368,18 @@ impl Conn {
         }
         match kind {
             "stream_event" => {
-                let Some(t) = self.turn.as_ref() else { return };
+                let Some(t) = self.turn.as_mut() else { return };
                 let ev = v.get("event").cloned().unwrap_or(Value::Null);
                 if is_thinking(&ev) {
                     let _ = t.events.send(AgentEvent::Thinking { conv_id: self.conv_id.clone() });
                 }
+                if ev.get("type").and_then(Value::as_str) == Some("content_block_start") && ev.pointer("/content_block/type").and_then(Value::as_str) == Some("text") {
+                    t.blocks.next();
+                }
                 if ev.get("type").and_then(Value::as_str) == Some("content_block_delta") && ev.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta") {
                     if let Some(text) = ev.pointer("/delta/text").and_then(Value::as_str) {
-                        let _ = t.events.send(AgentEvent::TextDelta { conv_id: self.conv_id.clone(), text: text.into() });
+                        let text = t.blocks.join("", text);
+                        let _ = t.events.send(AgentEvent::TextDelta { conv_id: self.conv_id.clone(), text });
                     }
                 }
             }
@@ -618,7 +623,7 @@ impl Conn {
         self.ctx_wait = None;
         self.edits.clear();
         self.bg_done = false;
-        self.turn = Some(Turn { mode: live, pending_mode, events, done, flag, deadline: None, auth_failed: false, rate_limited: false, waiting, queued: Some(msg), pending_model, pending_effort, accepted: false });
+        self.turn = Some(Turn { mode: live, pending_mode, events, done, flag, deadline: None, auth_failed: false, rate_limited: false, waiting, queued: Some(msg), pending_model, pending_effort, accepted: false, blocks: Default::default() });
         for s in sends {
             if self.child.send(&s).await.is_err() {
                 return false;

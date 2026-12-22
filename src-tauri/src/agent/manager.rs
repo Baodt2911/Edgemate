@@ -589,9 +589,16 @@ impl SessionManager {
     /// Add a message to the turn the conversation runs now ("send now"). NoTurn while no turn runs
     /// on a live process (none, still starting, or ended meanwhile): the caller sends it later.
     pub async fn steer(&self, conv_id: &str, p: Prompt) -> Result<(), SteerError> {
+        self.steer_turn(conv_id, None, None, p).await
+    }
+
+    /// The same, only into turn `turn` and only when `agent` answers it (None: any): a message
+    /// written for one agent never reaches another whose turn began meanwhile.
+    pub async fn steer_turn(&self, conv_id: &str, turn: Option<u64>, agent: Option<AgentKind>, p: Prompt) -> Result<(), SteerError> {
         let backend = {
             let g = self.lock();
-            let Some(agent) = g.turns.get(conv_id).and_then(|t| t.agent) else { return Err(SteerError::NoTurn) };
+            let meant = g.turns.get(conv_id).filter(|t| turn.is_none_or(|id| id == t.id) && (agent.is_none() || agent == t.agent));
+            let Some(agent) = meant.and_then(|t| t.agent) else { return Err(SteerError::NoTurn) };
             match g.sessions.get(&(conv_id.to_string(), agent)) {
                 Some(e) => e.backend.clone(),
                 None => return Err(SteerError::NoTurn),

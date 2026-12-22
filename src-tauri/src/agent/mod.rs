@@ -158,6 +158,61 @@ pub struct Prompt {
     pub skills: Vec<SkillRef>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// The id of a message sent into a running answer (a refusal names it).
+    pub send_id: Option<String>,
+}
+
+/// Joins a turn's text blocks: the CLIs mark where a block begins and put nothing between two, so
+/// one that follows another starts a new paragraph.
+#[derive(Default)]
+pub(crate) struct TextBlocks {
+    id: String,
+    begun: bool,
+    fresh: bool,
+    /// How many newlines the text so far ends with.
+    newlines: usize,
+}
+
+impl TextBlocks {
+    /// The next text belongs to a new block.
+    pub fn next(&mut self) {
+        self.fresh = true;
+    }
+
+    /// `text` of block `id`, as it goes after what came before.
+    pub fn join(&mut self, id: &str, text: &str) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        let new = self.begun && (self.fresh || self.id != id);
+        let lead = text.len() - text.trim_start_matches('\n').len();
+        let missing = if new { 2usize.saturating_sub(self.newlines + lead) } else { 0 };
+        self.id = id.to_string();
+        self.begun = true;
+        self.fresh = false;
+        let end = text.len() - text.trim_end_matches('\n').len();
+        self.newlines = if end == text.len() { self.newlines + end } else { end };
+        format!("{}{text}", "\n".repeat(missing))
+    }
+}
+
+#[cfg(test)]
+mod text_block_tests {
+    use super::TextBlocks;
+
+    #[test]
+    fn a_new_block_starts_a_new_paragraph_and_chunks_of_one_stay_joined() {
+        let mut b = TextBlocks::default();
+        b.next();
+        let out: String = [b.join("1", "Check"), b.join("1", "ing."), b.join("2", "Found"), { b.next(); b.join("2", " it\n\n") }, b.join("3", "end")].concat();
+        assert_eq!(out, "Checking.\n\nFound\n\n it\n\nend");
+        // However the newlines were split into chunks, one blank line is between two blocks.
+        for first in [vec!["A\n", "\n"], vec!["A\n\n"], vec!["A\n"], vec!["A"]] {
+            let mut b = TextBlocks::default();
+            let a: String = first.iter().map(|t| b.join("1", t)).collect();
+            assert_eq!(a + &b.join("2", "B"), "A\n\nB", "{first:?}");
+        }
+    }
 }
 
 impl Prompt {

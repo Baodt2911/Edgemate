@@ -1,5 +1,6 @@
 import type { ToolKind } from "./activity";
 import type { AgentKind, Conversation, MsgStatus } from "./api";
+import { cutPoint } from "./markdown";
 
 export type ErrorCode = "not_found" | "auth_required" | "start_timeout" | "start_failed" | "crashed" | "request_failed" | "session_lost" | "busy" | "quota_exceeded";
 
@@ -11,7 +12,7 @@ export type AgentEvent =
   | { type: "plan"; conv_id: string; steps: PlanStep[] }
   | { type: "status"; conv_id: string; code: "compacting" | "retrying" | "clear"; attempt: number | null; max: number | null; delay_ms: number | null }
   | { type: "tool"; conv_id: string; kind: ToolKind; title: string; call_id?: string }
-  | { type: "tool_done"; conv_id: string; call_id: string; output: string; exit_code: number | null; ok: boolean }
+  | { type: "tool_done"; conv_id: string; call_id: string; output: string; exit_code: number | null; ok: boolean; /** Which call of which answer (both from 0), when the history knows it. */ call?: [number, number] | null }
   | { type: "turn_end"; conv_id: string; stop_reason: string }
   | { type: "error"; conv_id: string; code: ErrorCode; hint?: string | null }
   | { type: "notice"; conv_id: string; code: string }
@@ -30,6 +31,9 @@ export interface AgentStatus { code: "compacting" | "retrying"; attempt?: number
 
 /** A tool call of an answer; `output`, `exitCode` and `ok` arrive when it ends (`cut`: the output is only its end). */
 export interface ToolCall { id?: string; kind: ToolKind; title: string; output?: string; cut?: boolean; exitCode?: number | null; ok?: boolean | null }
+
+/** A place inside an answer: after `text` characters, `tools` calls and `tasks` tasks (tasks are live only). */
+export interface AnswerPlace { text: number; tools: number; tasks: number }
 
 export interface Msg {
   role: "user" | "assistant" | "notice";
@@ -53,6 +57,11 @@ export interface Msg {
   /** Who answered (assistant messages). */
   agent?: AgentKind | null;
   model?: string | null;
+  /** A message sent into the running answer: how much of that answer (the next one in the list) was
+   *  there already. `transcript` shows it at that place; the answer itself stays one message. */
+  at?: AnswerPlace;
+  /** The id that message was sent with: the history gives it back. */
+  sendId?: string;
   /** How a saved answer ended (interrupted: the app closed while it ran). */
   status?: MsgStatus;
 }
@@ -111,17 +120,38 @@ export function chatFromStored(c: Conversation): ChatState {
       agent: m.agent,
       model: m.model,
       status: m.status,
+      at: m.at ? { text: m.at[0], tools: m.at[1], tasks: 0 } : undefined,
+      sendId: m.send_id ?? undefined,
     })),
   };
 }
 
-/** A message the user sent into the running answer ("send now"): shown right before it. */
-export function steerMessage(s: ChatState, text: string, images: string[]): ChatState {
+/** A message the user sent into the running answer ("send now"): kept right before it, with the
+ *  place it came in (`transcript` shows it there). */
+export function steerMessage(s: ChatState, text: string, images: string[], sendId?: string): ChatState {
   const last = s.messages.at(-1);
   if (!s.running || last?.role !== "assistant") return s;
   const msgs = s.messages.slice();
-  msgs.splice(msgs.length - 1, 0, { role: "user", text, tools: [], images });
+  const at = { text: last.text.length, tools: last.tools.length, tasks: last.tasks?.length ?? 0 };
+  msgs.splice(msgs.length - 1, 0, { role: "user", text, tools: [], images, at, sendId });
   return { ...s, messages: msgs };
+}
+
+/** A message being sent into the answer number `nth` (from 0) of its chat. */
+export interface Sending { m: Msg; nth: number }
+/** A chat read again while messages are being sent into its answers: the ones the snapshot does not
+ *  have yet are put back before their own answer (the same objects, so a refusal finds them). */
+export function keepSending(s: ChatState, sending: Sending[]): ChatState {
+  const have = new Set(s.messages.map((m) => m.sendId));
+  const missing = sending.filter((x) => !have.has(x.m.sendId));
+  if (!missing.length) return s;
+  const messages: Msg[] = [];
+  let n = 0;
+  for (const m of s.messages) {
+    if (m.role === "assistant") { messages.push(...missing.filter((x) => x.nth === n).map((x) => x.m)); n++; }
+    messages.push(m);
+  }
+  return { ...s, messages };
 }
 
 /** Undo `userMessage` when the send was rejected before reaching the agent. */
@@ -140,10 +170,14 @@ export function revertLastTurn(s: ChatState, keepUser = false): ChatState {
 export function removeTurn(s: ChatState, mine: Msg): ChatState {
   const i = s.messages.indexOf(mine);
   if (i < 0) return s;
-  const next = s.messages[i + 1];
-  const n = next?.role === "assistant" && next.text === "" ? 2 : 1;
+  // Messages sent into its answer sit in between: they go too (each is refused on its own).
+  let j = i + 1;
+  while (s.messages[j]?.role === "user" && s.messages[j].at) j++;
+  const next = s.messages[j];
+  const gone = next?.role === "assistant" && next.text === "";
+  const n = gone ? j - i + 1 : 1;
   const messages = [...s.messages.slice(0, i), ...s.messages.slice(i + n)];
-  return { ...s, messages, running: n === 2 && i + n === s.messages.length ? false : s.running };
+  return { ...s, messages, running: gone && i + n === s.messages.length ? false : s.running };
 }
 
 function patchLast(s: ChatState, f: (m: Msg) => Msg): Msg[] {
@@ -200,16 +234,32 @@ export function applyEvent(s: ChatState, ev: AgentEvent, now = Date.now()): Chat
           return { ...m, tools, thinking: false };
         }),
       };
-    case "tool_done":
+    case "tool_done": {
+      const result = { output: ev.output, exitCode: ev.exit_code, ok: ev.ok };
+      // A late result (its turn ended) goes to the answer that made the call, as in the history.
+      const owner = s.messages.findLastIndex((m) => m.tools.some((t) => t.id === ev.call_id));
+      if (owner >= 0 && owner < s.messages.length - 1) {
+        return { ...s, messages: s.messages.map((m, i) => (i === owner ? { ...m, tools: m.tools.map((t) => (t.id === ev.call_id ? { ...t, ...result } : t)) } : m)) };
+      }
+      if (owner < 0 && ev.call) {
+        // Read from the history, that call has no id here: Rust says which one it is.
+        const [nth, n] = ev.call;
+        let answers = 0;
+        const i = s.messages.findIndex((m) => m.role === "assistant" && answers++ === nth);
+        if (s.messages[i]?.tools[n]?.id === undefined && s.messages[i]?.tools[n]) {
+          return { ...s, messages: s.messages.map((m, x) => (x === i ? { ...m, tools: m.tools.map((t, y) => (y === n ? { ...t, ...result } : t)) } : m)) };
+        }
+        if (i >= 0 && i < s.messages.length - 1) return s; // never the running answer's
+      }
       return {
         ...s,
         messages: patchLast(s, (m) => {
-          const result = { output: ev.output, exitCode: ev.exit_code, ok: ev.ok };
           // A result whose start was never seen is still a call (as the history keeps it).
           const tools = m.tools.some((t) => t.id === ev.call_id) ? m.tools.map((t) => (t.id === ev.call_id ? { ...t, ...result } : t)) : [...m.tools, { id: ev.call_id, kind: "other" as const, title: "", ...result }];
           return { ...m, tools };
         }),
       };
+    }
     case "turn_end":
       return { ...s, running: false, approvals: [], messages: patchLast(s, (m) => ended(m, now, "done")) };
     case "error":
@@ -251,4 +301,75 @@ export function collapseSwitchNotices(messages: Msg[]): { m: Msg; i: number; fro
     out.push({ m, i, from: (lastAnswer ?? null) as AgentKind | null });
   });
   return out;
+}
+
+/** Cuts already made: only a changed text is looked at again (gone with the message itself). */
+const cuts = new WeakMap<Msg, { text: string; cut: number }>();
+function cutOf(text: string, u: Msg): number {
+  const known = cuts.get(u);
+  if (known?.text === text) return known.cut;
+  const cut = cutPoint(text, u.at!.text);
+  cuts.set(u, { text, cut });
+  return cut;
+}
+
+export interface Row {
+  m: Msg;
+  key: string;
+  from?: AgentKind | null;
+  /** The part the running turn writes into. */
+  live: boolean;
+  /** Of a cut answer's live part: the whole answer (a call that still runs may sit in a part above). */
+  whole?: Msg;
+}
+
+const REFUSED = "steer_refused:";
+/** The rows of the transcript: `collapseSwitchNotices`, with every answer that messages were sent
+ *  into cut at their places, so each shows after what the agent had done and before what it did
+ *  next. The last part carries the turn's time, state and plan. The first part keeps the key the
+ *  whole answer had (its open details stay open). */
+export function transcript(messages: Msg[], running: boolean): Row[] {
+  const out: Row[] = [];
+  // The messages sent into the next answer, each with the notices that came after it.
+  let sent: Msg[] = [];
+  // A refusal goes under the message it names, wherever it was saved.
+  const named = new Map(messages.filter((m) => m.role === "notice" && m.text.startsWith(REFUSED)).map((m) => [m.text.slice(REFUSED.length), m]));
+  const refused = new Set(messages.map((m) => (m.at && m.sendId ? named.get(m.sendId) : undefined)));
+  let held = 0;
+  for (const { m, i, from } of collapseSwitchNotices(messages)) {
+    if (refused.has(m)) { held++; continue; } // drawn under its message
+    if (m.role === "notice" && sent.length) { sent.push(m); continue; }
+    if (m.at) { sent.push(m); continue; }
+    const key = String(i - sent.length - held);
+    const live = running && i === messages.length - 1;
+    if (m.role !== "assistant" || !sent.length) { out.push({ m, key, from, live }); continue; }
+    const tasks = m.tasks ?? [];
+    const rows: Row[] = [];
+    let part = 0; // counts the cuts only: a notice moves no key
+    let last = -1; // the row of the answer's latest part
+    let a: AnswerPlace = { text: 0, tools: 0, tasks: 0 };
+    const add = (b: AnswerPlace, always: boolean) => {
+      const k = part++;
+      const p: Msg = { role: "assistant", text: m.text.slice(a.text, b.text), tools: m.tools.slice(a.tools, b.tools), tasks: tasks.slice(a.tasks, b.tasks), agent: m.agent, model: m.model, status: "done" };
+      a = b;
+      if (!always && !p.text && !p.tools.length && !p.tasks?.length) return;
+      last = rows.push({ m: p, key: last < 0 ? key : `${key}p${k}`, live: false }) - 1;
+    };
+    let sends = 0, notes = 0;
+    sent.forEach((u) => {
+      if (u.at) add({ text: Math.max(a.text, cutOf(m.text, u)), tools: Math.max(a.tools, u.at.tools), tasks: Math.max(a.tasks, u.at.tasks) }, false);
+      rows.push({ m: u, key: u.at ? `${key}s${sends++}` : `${key}n${notes++}`, live: false });
+      const no = u.sendId ? named.get(u.sendId) : undefined;
+      if (no) rows.push({ m: no, key: `${key}r${sends}`, live: false });
+    });
+    // An answer that ended well with nothing after the last message gets no empty part.
+    const shows = live || !!m.plan?.length || (m.status !== undefined && m.status !== "done");
+    add({ text: m.text.length, tools: m.tools.length, tasks: tasks.length }, shows || last < 0);
+    const end = rows[last];
+    rows[last] = { ...end, live, whole: live ? m : undefined, m: { ...m, text: end.m.text, tools: end.m.tools, tasks: end.m.tasks } };
+    out.push(...rows);
+    sent = [];
+    held = 0;
+  }
+  return [...out, ...sent.map((m, k) => ({ m, key: `s${k}`, live: false }))];
 }

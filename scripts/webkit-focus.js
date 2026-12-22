@@ -674,8 +674,23 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     if (qb.left < 0 || qb.right > innerWidth + 1) throw Error("the queue overflows the dock");
     for (const r of all(".queue .qrow")) if (r.scrollWidth > r.clientWidth + 1) throw Error("a queued row overflows");
     // Ctrl+Enter with nothing typed: the first queued message joins the running answer.
+    emit("agent-event", { conv_id: window.__lastConv, type: "text_delta", text: "Done so far." });
+    await until("the answer has begun", () => [...all(".chat .ai")].at(-1).textContent.includes("Done so far."));
     key("ctrl+Return");
     await until("sent now", () => calls("steer_prompt") === 1 && all(".queue .qrow").length === 1);
+    await until("shown after the running answer's first part", () => {
+      const m = [...all(".chat .msg")].slice(-3);
+      return m[0].matches(".ai") && m[1].matches(".me") && m[1].textContent.includes("queued one") && m[2].matches(".ai");
+    });
+    // A notice under the sent message leaves the part below it, and the focus in it, alone.
+    emit("agent-event", { conv_id: window.__lastConv, type: "tool", call_id: "below", kind: "command", title: "ls" });
+    await until("a call below the message", () => [...all(".chat .ai")].at(-1).querySelector(".act"));
+    const details = [...all(".chat .ai")].at(-1).querySelector(".act");
+    details.focus();
+    emit("agent-event", { conv_id: window.__lastConv, type: "notice", code: "steer_refused" });
+    await until("the notice shows", () => all(".chat .notice").length === 1);
+    if (document.activeElement !== details) throw Error("a notice took the focus away");
+    box.focus();
     // Removing the focused row moves the focus to the list first (never to a removed button).
     const x = q('.queue .qrow button[aria-label="' + "Bỏ khỏi hàng chờ" + '"]');
     x.focus();

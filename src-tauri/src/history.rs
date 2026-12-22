@@ -97,6 +97,25 @@ pub struct StoredMessage {
     /// When the row was created in ms (the dock counts a running answer from it; queued writes use
     /// it to work out the duration).
     pub started_at: i64,
+    /// A message sent into the answer after it: the place it came in (None: not known).
+    pub at: Option<Place>,
+    /// The id the dock sent that message with.
+    pub send_id: Option<String>,
+}
+
+/// A place inside an answer: how many characters (UTF-16 units, as the dock counts them) and tool
+/// calls it had.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct Place(pub i64, pub i64);
+
+impl Place {
+    /// After everything the answer has.
+    pub const END: Place = Place(i32::MAX as i64, i32::MAX as i64);
+
+    /// This place, or the earlier one the dock had on screen.
+    pub fn seen(self, at: Option<(i64, i64)>) -> Place {
+        at.map_or(self, |(text, calls)| Place(text.clamp(0, self.0), calls.clamp(0, self.1)))
+    }
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -335,6 +354,12 @@ fn migrate(db: &Connection) -> R<()> {
     if !has_col("messages", "turn")? {
         db.execute_batch("ALTER TABLE messages ADD COLUMN turn INTEGER")?;
     }
+    // Where in its answer (`turn`) a message was sent; NULL in older files and for other rows.
+    for (col, kind) in [("at_text", "INTEGER"), ("at_tools", "INTEGER"), ("send_id", "TEXT")] {
+        if !has_col("messages", col)? {
+            db.execute_batch(&format!("ALTER TABLE messages ADD COLUMN {col} {kind}"))?;
+        }
+    }
     if !has_col("messages", "ended_at")? {
         db.execute_batch("ALTER TABLE messages ADD COLUMN ended_at INTEGER")?;
     }
@@ -498,6 +523,22 @@ impl History {
         self.db.lock().unwrap().query_row("SELECT MAX(seq) FROM tool_calls WHERE conv=?1 AND call_id=?2", params![conv, call_id], |r| r.get(0))
     }
 
+    /// Which call `call_id` is, for the dock (it never sees call ids): its answer's place among the
+    /// chat's answers and its place among that answer's calls, both from 0.
+    pub fn call_place(&self, conv: &str, call_id: &str) -> R<Option<(i64, i64)>> {
+        self.db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM messages m WHERE m.conv=?1 AND m.role='assistant' AND m.seq<t.seq),
+                        (SELECT COUNT(*) FROM tool_calls o WHERE o.conv=?1 AND o.seq=t.seq AND o.ord<t.ord)
+                 FROM tool_calls t WHERE t.conv=?1 AND t.call_id=?2 ORDER BY t.seq DESC LIMIT 1",
+                params![conv, call_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+    }
+
     /// The chat's latest answer row.
     pub fn last_answer(&self, conv: &str) -> R<Option<i64>> {
         self.db.lock().unwrap().query_row("SELECT MAX(seq) FROM messages WHERE conv=?1 AND role='assistant'", [conv], |r| r.get(0))
@@ -508,16 +549,18 @@ impl History {
         self.db.lock().unwrap().query_row("SELECT COUNT(DISTINCT conv) FROM messages WHERE role='assistant' AND status='running'", [], |r| r.get::<_, i64>(0)).map(|n| n as usize)
     }
 
-    /// A message the user sent while answer `turn` ran ("send now"): shown, and handed over, right
-    /// after that turn's question (the answer that follows answers both).
-    pub fn add_user_in_turn(&self, conv: &str, text: &str, images: &[PathBuf], turn: i64, now: i64) -> R<i64> {
+    /// A message the user sent while answer `turn` ran ("send now"): kept, and handed over, right
+    /// after that turn's question (the answer that follows answers both), with the place `at` in
+    /// that answer where the dock shows it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_user_in_turn(&self, conv: &str, text: &str, images: &[PathBuf], turn: i64, at: Place, id: Option<&str>, now: i64) -> R<i64> {
         self.check_fail("steer")?;
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         let seq = Self::next_seq(&tx, conv)?;
         tx.execute(
-            "INSERT INTO messages(conv, seq, role, text, text_fold, status, created_at, turn) VALUES(?1, ?2, 'user', ?3, ?4, 'done', ?5, ?6)",
-            params![conv, seq, text, fold(text), now, turn],
+            "INSERT INTO messages(conv, seq, role, text, text_fold, status, created_at, turn, at_text, at_tools, send_id) VALUES(?1, ?2, 'user', ?3, ?4, 'done', ?5, ?6, ?7, ?8, ?9)",
+            params![conv, seq, text, fold(text), now, turn, at.0, at.1, id],
         )?;
         for (i, p) in images.iter().enumerate() {
             tx.execute("INSERT INTO message_images(conv, seq, idx, path) VALUES(?1, ?2, ?3, ?4)", params![conv, seq, i as i64, p.display().to_string()])?;
@@ -1009,7 +1052,7 @@ impl History {
             .optional()?;
         let Some((folder, choice, running, title)) = head else { return Ok(None) };
         // A notice raised during a turn sits just before that turn's answer.
-        let mut st = db.prepare("SELECT seq, role, text, agent, model, status, CASE WHEN ended_at IS NULL THEN NULL ELSE MAX(0, ended_at - created_at) END, created_at FROM messages WHERE conv=?1 ORDER BY COALESCE(turn, seq), CASE WHEN turn IS NULL THEN 1 ELSE 0 END, seq")?;
+        let mut st = db.prepare("SELECT seq, role, text, agent, model, status, CASE WHEN ended_at IS NULL THEN NULL ELSE MAX(0, ended_at - created_at) END, created_at, at_text, at_tools, send_id FROM messages WHERE conv=?1 ORDER BY COALESCE(turn, seq), CASE WHEN turn IS NULL THEN 1 ELSE 0 END, seq")?;
         let mut messages: Vec<StoredMessage> = st
             .query_map([conv], |r| {
                 Ok(StoredMessage {
@@ -1023,6 +1066,8 @@ impl History {
                     tools: vec![],
                     elapsed_ms: r.get(6)?,
                     started_at: r.get(7)?,
+                    at: r.get::<_, Option<i64>>(8)?.zip(r.get(9)?).map(|(x, n)| Place(x, n)),
+                    send_id: r.get(10)?,
                 })
             })?
             .collect::<R<_>>()?;
@@ -1230,18 +1275,32 @@ mod tests {
     }
 
     #[test]
+    fn a_call_is_found_by_its_answer_and_its_place_there() {
+        let h = mem();
+        let c = choice(AgentKind::Agy);
+        let (_, a) = h.begin_send("c", "/w", &c, "q1", &[], 1).unwrap();
+        h.add_tool("c", a, "x", ToolKind::Command, "one").unwrap();
+        h.add_tool("c", a, "y", ToolKind::Command, "two").unwrap();
+        let (_, b) = h.begin_send("c", "/w", &c, "q2", &[], 2).unwrap();
+        h.add_tool("c", b, "z", ToolKind::Command, "three").unwrap();
+        assert_eq!(["x", "y", "z", "gone"].map(|id| h.call_place("c", id).unwrap()), [Some((0, 0)), Some((0, 1)), Some((1, 0)), None]);
+    }
+
+    #[test]
     fn a_message_sent_during_an_answer_sits_after_its_question() {
         let h = mem();
         h.ensure_conversation("c", "/w", &choice(AgentKind::Codex), 1).unwrap();
         h.add_user("c", "first question", &[], 2).unwrap();
         let a = h.begin_answer("c", &choice(AgentKind::Codex), 3).unwrap();
         h.append_answer("c", a, "the answer").unwrap();
-        h.add_user_in_turn("c", "also this", &[PathBuf::from("/d/x.png")], a, 4).unwrap();
+        h.add_user_in_turn("c", "also this", &[PathBuf::from("/d/x.png")], a, Place(4, 1), Some("s-1"), 4).unwrap();
         h.end_answer("c", a, MsgStatus::Done).unwrap();
         let c = h.load("c").unwrap().unwrap();
         let shown: Vec<(&str, Role)> = c.messages.iter().map(|m| (m.text.as_str(), m.role)).collect();
         assert_eq!(shown, vec![("first question", Role::User), ("also this", Role::User), ("the answer", Role::Assistant)]);
         assert_eq!(c.messages[1].images, vec!["/d/x.png".to_string()]);
+        assert_eq!(c.messages.iter().map(|m| m.at).collect::<Vec<_>>(), vec![None, Some(Place(4, 1)), None], "with its place in the answer");
+        assert_eq!(c.messages[1].send_id.as_deref(), Some("s-1"));
         // The handoff reads the same order: the answer answers both.
         let items = h.items("c").unwrap();
         let texts: Vec<String> = items.iter().map(|i| format!("{i:?}")).collect();
@@ -1371,7 +1430,7 @@ mod tests {
         assert_eq!(h.rename("gone", "x").unwrap(), None);
         // Sent into the running answer of an image-only question: it never named the chat.
         let (_, a) = h.begin_send("s", "/w", &choice(AgentKind::Codex), &tok(1), &[], 1).unwrap();
-        h.add_user_in_turn("s", "steered", &[], a, 2).unwrap();
+        h.add_user_in_turn("s", "steered", &[], a, Place::END, None, 2).unwrap();
         h.begin_send("s", "/w", &choice(AgentKind::Codex), "asked", &[], 3).unwrap();
         assert_eq!(h.summary("s").unwrap().unwrap().title, "asked");
         h.rename("s", "mine").unwrap();
