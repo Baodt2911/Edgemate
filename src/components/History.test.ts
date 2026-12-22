@@ -26,19 +26,14 @@ describe("History panel", () => {
     chips()[0].click(); flushSync();
     expect(titles()).toEqual(["chat a", "chat b"]);
   });
-  it("names a running chat in words, in place of its time, apart from an unread one", () => {
+  it("marks a running chat and an unread one with a named dot beside the time", () => {
     const items = [{ ...c("a", "codex"), running: true, unread: true }, { ...c("b", "claude"), unread: true }, c("d", "agy")];
     comp = mount(History, { target: document.body, props: props(items) });
-    const [run, unread, plain] = [...document.querySelectorAll<HTMLElement>(".hist .open")];
-    expect(run.querySelector(".runtext")?.textContent).toBe("Replying");
-    expect(run.querySelector(".dot.run")?.getAttribute("aria-hidden")).toBe("true"); // the word is its name
-    expect(run.querySelector(".time, .dot.unread")).toBeNull();
-    expect(unread.querySelector(".dot.unread")?.getAttribute("role")).toBe("img");
-    expect(unread.querySelector(".dot.unread")?.getAttribute("aria-label")).toBe("New reply");
-    for (const row of [unread, plain]) {
-      expect(row.querySelector(".dot.run, .runtext")).toBeNull();
+    const dots = [...document.querySelectorAll(".hist .open")].map((row) => {
       expect(row.querySelector(".time")).not.toBeNull();
-    }
+      return [...row.querySelectorAll(".dot")].map((d) => [d.className, d.getAttribute("role"), d.getAttribute("aria-label"), d.getAttribute("title")]);
+    });
+    expect(dots).toEqual([[["dot run", "img", "Replying", "Replying"]], [["dot unread", "img", "New reply", "New reply"]], []]);
   });
   it("asks for more rows when the filter leaves too few to scroll", () => {
     const onmore = vi.fn();

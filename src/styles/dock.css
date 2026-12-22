@@ -240,13 +240,7 @@ button{font:inherit;color:inherit}
 .hist .time{flex:none;color:var(--mut);font-size:11.5px}
 .hist .dot{flex:none;width:7px;height:7px;border-radius:50%}
 .hist .dot.unread{background:#6aa8ff}
-/* A chat that is answering: its dot (the agent's own in the recent row, a green one in History) pulses
-   with a soft glow of its colour. Only opacity and transform move, so nothing is laid out again. */
-.recent .agdot.run,.hist .dot.run{position:relative;animation:runpulse 1.2s ease-in-out infinite}
-.recent .agdot.run::before,.hist .dot.run::before{content:"";position:absolute;inset:-5px;border-radius:50%;background:radial-gradient(circle,currentColor 25%,transparent 70%);opacity:.55}
-.hist .dot.run{color:#7bd88f;background:currentColor}
-.hist .runtext{flex:none;color:#7bd88f;font-size:11.5px}
-@keyframes runpulse{0%,100%{opacity:1;transform:scale(1.2)}50%{opacity:.35;transform:scale(.8)}}
+.hist .dot.run{background:#7bd88f;animation:pulse 1.2s ease-in-out infinite}
 .hist .del{flex:none;border:0;background:transparent;color:var(--mut);border-radius:8px;padding:4px 8px;margin-right:4px;cursor:pointer;opacity:0;font-size:12px;transition:opacity .12s,background .12s}
 .hist .row:hover .del,.hist .del:focus-visible,.hist .del.confirm{opacity:1}
 .hist .del:hover{background:rgba(255,255,255,.08);color:var(--txt)}
@@ -257,7 +251,7 @@ button{font:inherit;color:inherit}
 .hist .foot .link:hover{color:var(--txt)}
 .hist .foot .danger{border:0;border-radius:8px;padding:5px 10px;background:rgba(232,84,84,.22);color:#ffb3b3;cursor:pointer;font-size:12px}
 @keyframes pulse{0%,100%{opacity:.45}50%{opacity:1}}
-@media (prefers-reduced-motion: reduce){.hist,.recent .agdot.run,.hist .dot.run{animation:none}}
+@media (prefers-reduced-motion: reduce){.hist{animation:none}.hist .dot.run{animation:none}}
 
 .imgmissing{display:inline-grid;place-items:center;min-width:64px;height:48px;padding:0 8px;border-radius:8px;background:rgba(255,255,255,.06);color:var(--mut);font-size:11.5px}
 
@@ -415,6 +409,9 @@ button{font:inherit;color:inherit}
 .recent .chip:hover{background:var(--g3)}
 .recent .chip[aria-current=true]{background:var(--g3);border-color:rgba(255,255,255,.28)}
 .recent .agdot{flex:none;width:7px;height:7px;border-radius:50%;background:currentColor}
+/* A chat that is answering: its agent's dot blinks like the one in History (slower with reduced motion). */
+.recent .agdot.run{animation:pulse 1.2s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce){.recent .agdot.run{animation-duration:2.4s}}
 .recent .chiplabel{min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* With the recent row under the header, History opens below it instead of covering half of it. */
 .dock:has(.recent) .hist{top:96px;max-height:min(70vh,520px)}

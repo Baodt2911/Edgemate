@@ -125,20 +125,19 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     if (panel.left < 0 || panel.right > innerWidth) throw Error("history panel outside the dock");
     if (all(".hist .grp").length !== 4) throw Error("day groups");
     for (const row of all(".hist .row")) if (row.scrollWidth > row.clientWidth + 1) throw Error("row overflows");
-    // A running chat shows a pulsing dot and a word (`pulses`: it really changes, by opacity and size only).
-    const pulses = (dot) => {
+    // A running chat shows a blinking dot, beside the time in History. The dot only fades: it keeps its size
+    // and has nothing around it. Both lists use the same `pulse`.
+    const plainDot = (dot) => ["::before", "::after"].every(p => getComputedStyle(dot, p).content === "none") && getComputedStyle(dot).boxShadow === "none" && dot.offsetWidth === 7 && dot.offsetHeight === 7;
+    const blinks = (dot) => {
       const anims = dot.getAnimations();
-      if (anims.length !== 1) return false;
-      const look = (ms) => { anims[0].currentTime = ms; const c = getComputedStyle(dot); return [c.opacity, c.transform]; };
-      const props = new Set(anims[0].effect.getKeyframes().flatMap(k => Object.keys(k)).filter(k => !["offset", "computedOffset", "easing", "composite"].includes(k)));
-      const [bright, dim] = [look(0), look(600)];
-      return +bright[0] - +dim[0] > 0.4 && bright[1] !== dim[1] && [...props].every(p => p === "opacity" || p === "transform");
+      if (anims.length !== 1 || anims[0].animationName !== "pulse" || !plainDot(dot)) return false;
+      const look = (ms) => { anims[0].currentTime = ms; const c = getComputedStyle(dot); return [+c.opacity, c.transform]; };
+      const [dim, bright] = [look(0), look(600)];
+      return bright[0] === 1 && dim[0] < 0.5 && bright[1] === "none" && dim[1] === "none";
     };
     const running = all(".hist .open")[1], mark = running.querySelector(".dot.run");
-    if (all(".hist .dot.run").length !== 1 || !mark || !pulses(mark)) throw Error("no pulsing dot in History");
+    if (all(".hist .dot.run").length !== 1 || !mark || !blinks(mark) || !running.querySelector(".time")) throw Error("no plain blinking dot beside the time in History");
     if (q(".hist .dot.unread").getAnimations().length) throw Error("the unread dot moves");
-    if (!["Replying", "Đang trả lời"].includes(running.querySelector(".runtext").textContent)) throw Error("the running row has no word");
-    if (running.querySelector(".title").clientWidth < 80) throw Error("the running row leaves no room for its title");
     document.title = "SNAP history";
     await wait(250);
     await press("filter", all(".hist .filters button")[2], () => all(".hist .row").length === 2 && document.activeElement === q(".hist input"));
@@ -148,15 +147,14 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     // The recent row: the running mark, and a plain wheel that reaches the last chat.
     const row = q(".recent"), chips = all(".recent .chip"), last = chips[chips.length - 1];
     const dots = [...all(".recent .agdot")];
-    if (!pulses(dots[1])) throw Error("the running chat's dot does not pulse");
-    if (dots.some((d, i) => i !== 1 && (d.getAnimations().length || getComputedStyle(d, "::before").content !== "none"))) throw Error("a chat that is not running has a pulsing or glowing dot");
-    if (getComputedStyle(dots[1], "::before").content === "none") throw Error("the running chat's dot has no glow");
+    if (!blinks(dots[1])) throw Error("the running chat's dot is not a plain blinking dot");
+    if (dots.some((d, i) => i !== 1 && (d.getAnimations().length || !plainDot(d)))) throw Error("a chat that is not running has a blinking or decorated dot");
     // Running or not, the chip is as wide and its title stands at the same place.
     const place = () => { const c = all(".recent .chip")[1], r = c.getBoundingClientRect(), t = c.querySelector(".chiplabel").getBoundingClientRect(); return [r.left, r.width, r.height, t.left, t.width].join(" "); };
     const asRunning = place();
     window.setRunning(false);
     await until("the chat ended", () => !q(".recent .agdot.run"));
-    if (all(".recent .agdot")[1].getAnimations().length) throw Error("the dot of an ended chat still pulses");
+    if (all(".recent .agdot")[1].getAnimations().length) throw Error("the dot of an ended chat still blinks");
     if (place() !== asRunning) throw Error("the running dot moves its chip: " + asRunning + " / " + place());
     window.setRunning(true);
     await until("the chat runs again", () => q(".recent .agdot.run"));
