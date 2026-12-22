@@ -16,7 +16,7 @@
   import { mergeDraft } from "#lib/draft";
   import { detectLanguage, t, type Lang, type MsgKey } from "#lib/i18n";
   import { summarizeActivity } from "#lib/activity";
-  import { applyEvent, canChangeFolder, chatFromStored, collapseSwitchNotices, createChat, removeTurn, steerMessage, userMessage, type AgentEvent, type ChatState, type TaskInfo } from "#lib/chatStore";
+  import { applyEvent, canChangeFolder, chatFromStored, createChat, keepSending, removeTurn, steerMessage, transcript, userMessage, type AgentEvent, type ChatState, type Msg, type TaskInfo } from "#lib/chatStore";
   import { createFrameBatcher } from "#lib/markdown";
   import * as api from "#lib/api";
   import { installLine } from "#lib/install";
@@ -49,6 +49,7 @@
   import { sendableNow } from "#lib/slashCommands";
   import CommandCard from "./CommandCard.svelte";
   import ApprovalCard from "./ApprovalCard.svelte";
+  import { createSendings } from "#lib/sendings";
   import { createTurnTracker, nextRequestId } from "#lib/turns";
 
   let lang = $state<Lang>(detectLanguage(navigator.language));
@@ -439,6 +440,8 @@
   }
   const folderLabel = $derived(folder ? folderName(folder) ?? folder : t("folderDefault", lang));
 
+  /** The answer on screen is of a turn the agent started by itself. */
+  let autoAnswer = false;
   // Apply streamed events at most once per animation frame (long answers stay smooth).
   const enqueue = createFrameBatcher<{ e: AgentEvent; view: number }>((items) => {
     let s = chat;
@@ -449,6 +452,7 @@
       if (v !== view || e.conv_id !== s.convId) continue;
       mine = true;
       s = applyEvent(s, e);
+      if (e.type === "auto_turn") autoAnswer = true;
       if (e.type === "turn_end") ended = e.stop_reason === "cancelled" ? "stopped" : "done";
       if (e.type === "error") ended = "stopped";
     }
@@ -460,7 +464,13 @@
 
   /** A chat shown from the history (followed, or loading its final snapshot) ignores its stream,
    *  decided as each event arrives, so nothing queued before the final snapshot is added again. */
+  let lateResults: AgentEvent[] = [];
   function arrive(e: AgentEvent) {
+    // A turn that was stopped or failed, on screen or not: a message it refuses waits for the user.
+    if (e.type === "error" || (e.type === "turn_end" && e.stop_reason === "cancelled")) {
+      sendings.park(e.conv_id);
+      setQueue(e.conv_id, pauseQueue(queueOf(e.conv_id))); // also what it refused before
+    }
     // Whether a chat is fully saved is shown as a warning, not as a transcript row.
     if (e.type === "notice" && (e.code === "history_unsaved" || e.code === "history_saved")) {
       markUnsaved(e.conv_id, e.code === "history_unsaved");
@@ -484,6 +494,12 @@
     if (e.type === "task") backgrounds = putBackground(backgrounds, e);
     // The agent continuing by itself opens a new answer, also after a final snapshot.
     if (e.type === "auto_turn" && closed === e.conv_id) closed = null;
+    // A command that ends after its turn: Rust says which one it is, so a chat shown from a snapshot
+    // takes it too (once the snapshot is there, if that is still being read).
+    if (e.type === "tool_done" && e.call && e.conv_id === chat.convId) {
+      if (finalizing === e.conv_id) { lateResults.push(e); return; }
+      if (closed === e.conv_id) { enqueue({ e, view }); return; }
+    }
     // A chat not on screen is read from the history when opened; a finished followed turn
     // stays as its final snapshot shows it until the next send.
     if (e.conv_id !== chat.convId || finalizing === e.conv_id || closed === e.conv_id) return;
@@ -583,6 +599,7 @@
     api.providerStatus().then((l) => { providers = l.reduce((acc, p) => (announced.has(p.agent) ? acc : putBy(acc, p)), providers); }).catch(() => {});
     for (const a of AGENTS) api.installHint?.(a.kind)?.then((h) => (installHints = { ...installHints, [a.kind]: h })).catch(() => {});
     un.push(api.onConversationDeleted((id) => {
+      sendings.deleted(id);
       convs = removeSummary(convs, id);
       dropUnshownImages(); // images of a deleted chat go; the chat on screen keeps its own
       if (id === "*" || id === opening) { openSeq++; opening = null; }
@@ -740,6 +757,7 @@
     chat = createChat(id);
     trimImages();
     turns.reset();
+    autoAnswer = false;
     const d = drafts.get(id);
     folder = d.ctx?.folder ?? null;
     savedFolder = null;
@@ -776,7 +794,7 @@
     if (polling) return;
     polling = true;
     try {
-      const c = await api.loadConversation(id).catch(() => null);
+      const c = await readConv(id);
       if (!c || g !== followGen || chat.convId !== id) return;
       show(c);
       if (!c.running) stopFollowing(false);
@@ -787,8 +805,9 @@
   /** The finished answer, read again until it is read (the stream stays ignored meanwhile). */
   async function finalLoad(id: string, g: number, tries: number) {
     if (g !== followGen || chat.convId !== id) return;
+    if (finalizing !== id) lateResults = [];
     finalizing = id;
-    const c = await api.loadConversation(id).catch(() => null);
+    const c = await readConv(id);
     if (g !== followGen || chat.convId !== id) { if (finalizing === id) finalizing = null; return; }
     if (!c) {
       // Read again (slower each time) while this chat stays on screen.
@@ -797,6 +816,8 @@
     }
     finalizing = null;
     show(c);
+    for (const e of lateResults) enqueue({ e, view });
+    lateResults = [];
     if (c.running) follow(id); // not written yet (e.g. a retried write): keep following
     else closed = id;
   }
@@ -812,7 +833,7 @@
     // Waiting permission cards are not in the history: they stay while the turn runs.
     const approvals = c.running && chat.convId === c.id ? chat.approvals : [];
     if (!approvals?.length && document.activeElement?.closest(".ap-card")) editor()?.focus({ preventScroll: true });
-    chat = { ...chatFromStored(c), running: c.running, approvals };
+    chat = { ...withSending(c), running: c.running, approvals };
     loadImages(c.id);
     followEnd();
   }
@@ -996,7 +1017,7 @@
     const my = ++openSeq; // also cancels an open still loading
     if (id === chat.convId) return;
     opening = id;
-    const [c] = await Promise.all([api.loadConversation(id).catch(() => null), readDraft(id)]);
+    const [c] = await sendings.read(() => Promise.all([readConv(id), readDraft(id)]));
     if (my === openSeq) opening = null;
     if (restoring !== undefined && (restoring !== leaseGeneration || composer?.draft().text || composer?.draft().atts.length)) return;
     if (!c || my !== openSeq) return; // a later open (or New chat) won
@@ -1010,10 +1031,11 @@
     view++;
     closeLightbox(true);
     endRename(true);
-    chat = { ...chatFromStored(c), running: c.running };
+    chat = { ...withSending(c), running: c.running };
     named = { id, title: freshTitle(c).title ?? "" };
     if (c.running) { follow(id); loadApprovals(id); }
     turns.reset();
+    autoAnswer = false;
     agent = c.choice.agent;
     autoConv = null;
     convChoice = c.choice.model ? { model: c.choice.model, effort: c.choice.effort } : null;
@@ -1179,6 +1201,7 @@
   /** A turn of the chat on screen ended: the next queued message goes, unless the turn was
    *  stopped or failed (the queue then waits for the user, keeping its messages). */
   function turnEnded(convId: string, ok: boolean) {
+    if (!ok) sendings.park(convId);
     const q = queueOf(convId);
     if (!q.items.length) return;
     if (!ok) { setQueue(convId, pauseQueue(q)); return; }
@@ -1199,6 +1222,8 @@
     if (!item) return;
     // Queued for another agent than the chat's now: a `/` command it does not run waits, paused.
     if (!sendableNow(item.raw, agent, catalog?.commands ?? [])) { setQueue(convId, pauseQueue(q)); showToast(t("queuedNotForAgent", lang, { agent: agentName }), 5000); return; }
+    // Written into another agent's answer: it goes to this one only when the user sends it.
+    if (item.agent && item.agent !== agent) { setQueue(convId, pauseQueue(q)); showToast(t("queuedForOther", lang, { agent: agentName, other: agentMeta(item.agent).name }), 6000); return; }
     leaveQueue(convId);
     setQueue(convId, queueRemove(q, item.id));
     // Refused before it left (catalog not ready, images not accepted...): it stays queued, paused.
@@ -1209,31 +1234,57 @@
   }
   /** Ctrl+Enter or the row's send button: into the running answer now, or a plain send when
    *  nothing runs. A message the agent could not take goes back to the front of the queue. */
+  // Messages on their way into a running answer.
+  const sendings = createSendings();
+  const readConv = (id: string) => sendings.read(() => api.loadConversation(id).catch(() => null));
+  /** A chat read from the history, with the messages still being sent into its answers. */
+  const withSending = (c: api.Conversation): ChatState => keepSending(chatFromStored(c), sendings.of(c.id));
   function sendNow(raw: string, atts: Att[]): boolean {
     if (!chat.running) return send(raw, atts);
     const convId = chat.convId;
     closeCard();
-    chat = steerMessage(chat, raw, atts.map((a) => a.url));
+    // The answer is about to be cut: controls that move to another part must not hold the focus.
+    if (chatEl?.contains(document.activeElement)) editor()?.focus({ preventScroll: true });
+    const id = crypto.randomUUID();
+    const answer = chat.messages.at(-1);
+    // A turn the agent started by itself has no id here: it is known by its agent.
+    const to = { id, agent: answer?.agent ?? agent, turn: following === convId || finalizing === convId ? followedTurn : autoAnswer ? null : turns.target().id };
+    chat = steerMessage(chat, raw, atts.map((a) => a.url), id);
     // This very message (not one with the same text) is taken back if the agent refuses it.
     const mine = chat.messages.at(-2);
     followEnd(3);
-    api.steerPrompt(convId, plainText(raw), raw, imagesInOrder(atts)).catch((err) => {
-      if (chat.convId === convId && mine && chat.messages.includes(mine)) chat = { ...chat, messages: chat.messages.filter((m) => m !== mine) };
+    const entry = mine && sendings.add(convId, mine, chat.messages.filter((m) => m.role === "assistant").length - 1);
+    api.steerPrompt(convId, plainText(raw), raw, imagesInOrder(atts), { ...to, at: [mine?.at?.text ?? 0, mine?.at?.tools ?? 0] }).then(() => {
+      if (entry) sendings.took(entry);
+    }, (err) => {
+      if (entry && !sendings.refused(entry)) return;
+      if (chat.convId === convId && mine && chat.messages.includes(mine)) {
+        // Its row and the answer's part after it go away: the focus leaves them first.
+        if (chatEl?.contains(document.activeElement)) editor()?.focus({ preventScroll: true });
+        chat = { ...chat, messages: chat.messages.filter((m) => m !== mine) };
+      }
       const q = queueOf(convId);
-      setQueue(convId, { ...q, items: [{ id: "q" + ++queueSeq, raw, atts }, ...q.items] });
-      if (String(err).includes("no_turn")) { if (chat.convId === convId && !chat.running) sendFromQueue(convId); }
-      else showToast(t("steerFailed", lang), 4000);
+      setQueue(convId, { ...q, items: [{ id: "q" + ++queueSeq, raw, atts, agent: to.agent }, ...q.items] });
+      const unsure = String(err).includes("unconfirmed");
+      if (entry?.parked || unsure) setQueue(convId, pauseQueue(queueOf(convId)));
+      if (String(err).includes("no_turn")) {
+        // The turn ended first: it goes as a new message, unless the user stopped that turn or it failed.
+        if (!entry?.parked && chat.convId === convId && !chat.running) sendFromQueue(convId);
+      }
+      else showToast(t(unsure ? "steerUnconfirmed" : "steerFailed", lang), unsure ? 8000 : 4000);
     });
     return true;
   }
   function sendQueuedNow(id: string) {
     const convId = chat.convId;
-    const r = queueTake(queueOf(convId), id);
+    const before = queueOf(convId);
+    const r = queueTake(before, id);
     if (!r.item) return;
     if (!sendableNow(r.item.raw, agent, catalog?.commands ?? [])) { showToast(t("queuedNotForAgent", lang, { agent: agentName }), 5000); return; }
     if (r.queue.items.length === 0) leaveQueue(convId);
     setQueue(convId, r.queue);
-    sendNow(r.item.raw, r.item.atts);
+    // Not sent (images this model takes none of, an agent switch under way...): it stays, paused.
+    if (!sendNow(r.item.raw, r.item.atts)) setQueue(convId, pauseQueue(before));
   }
   /** Ctrl+Enter with nothing typed: the first queued message goes now. */
   function sendFirstNow() {
@@ -1289,6 +1340,7 @@
     const req = nextRequestId();
     const sent = api.sendPrompt(convId, agent, text, folder, { req, fresh: !saved.has(convId), raw, images: imagesInOrder(atts), skills, model: choice?.model ?? null, effort: choice?.effort ?? null });
     turns.begin(sent, req, convId);
+    autoAnswer = false;
     pending.add(convId);
     queueMicrotask(checkpoint);
     sent.then(() => { saved.add(convId); pending.delete(convId); checkpoint(); }, () => {
@@ -1303,6 +1355,8 @@
       const why: MsgKey | "stopped" = e.includes("busy") ? "err_busy" : e.includes("slot_soon") ? "err_slot_soon" : e.includes("limit") ? "err_limit" : e.includes("bad_attachment") ? "attachmentMissing" : e.includes("history_failed") ? "err_history" : e.includes("storage_unavailable") ? "err_storage" : e.includes("catalog_unknown") || e.includes("skill_unknown") ? "catalogLoading" : e.includes("not_found") ? "err_gone" : e.includes("stopped") ? "stopped" : e.includes("use_switch") ? "err_use_switch" : "err_send";
       if (e.includes("catalog_unknown") || e.includes("skill_unknown")) loadCatalog(ctx.agent);
       const unsaved = !saved.has(convId);
+      sendings.park(convId);
+      setQueue(convId, pauseQueue(queueOf(convId))); // one of them may be back already
       let dropped = 0;
       if (chat.convId === convId) {
         if (mine) {
@@ -1579,11 +1633,14 @@
     const convId = chat.convId;
     // A Stop is often a change of plan: what was queued waits for the user.
     setQueue(convId, pauseQueue(queueOf(convId)));
+    sendings.park(convId);
     const t = turns.target();
     // Not acknowledged yet: stop the request itself (Rust never starts it, or stops its turn).
     // Not acknowledged yet: Rust stops the request (also if it has not arrived); once the turn id
     // is known it is stopped again by that id.
     if (!t.settled && t.req !== null) { api.cancelPrompt(convId, null, t.req); turns.stopRequested(); return; }
+    // A turn the agent started by itself (no send of ours): stopped by the chat.
+    if (autoAnswer && chat.running) { api.cancelPrompt(convId, null, null); return; }
     if (t.id !== null) { api.cancelPrompt(convId, t.id); return; }
     // A reopened chat still replying: the turn its snapshot showed (never a later one).
     if ((following === convId || finalizing === convId) && followedTurn !== null) { api.cancelPrompt(convId, followedTurn); return; }
@@ -1719,8 +1776,8 @@
         {/if}
       </div>
     {/if}
-    {#each collapseSwitchNotices(chat.messages) as { m, i, from } (chat.convId + ":" + i)}
-      <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} tools={m.tools} startedAt={m.startedAt} elapsedMs={m.elapsedMs} thinking={m.thinking ?? false} tasks={m.tasks ?? []} plan={m.plan} agentStatus={m.agentStatus} now={nowMs} running={chat.running && i === chat.messages.length - 1} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} {from} {folder} convId={chat.convId} />
+    {#each transcript(chat.messages, chat.running) as { m, key, from, live, whole } (chat.convId + ":" + key)}
+      <Message role={m.role} text={m.text} agentName={m.role === "assistant" && m.agent ? agentMeta(m.agent).name : agentName} agent={answerAgent(m)} modelName={answerModel(m)} status={m.status} {lang} activity={summarizeActivity(m.tools)} tools={m.tools} startedAt={m.startedAt} elapsedMs={m.elapsedMs} thinking={m.thinking ?? false} tasks={m.tasks ?? []} plan={m.plan} agentStatus={m.agentStatus} now={nowMs} running={live} {whole} images={m.images ?? []} paths={m.imagePaths ?? []} onimage={openLightbox} {from} {folder} convId={chat.convId} />
     {/each}
     {#each chat.approvals ?? [] as ap (ap.id)}
       <ApprovalCard {lang} {agentName} kind={ap.kind} title={ap.title} always={ap.always} once={ap.once ?? true} busy={approvalBusy.has(ap.id)} {folder} onanswer={(a) => answerApproval(ap.id, a)} />

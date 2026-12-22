@@ -58,7 +58,7 @@ async function runTurn(id) {
   }
   if (env.FAKE_STEER_WAIT === "1") {
     const text = await new Promise((r) => (current.steer = r));
-    out({ method: "item/agentMessage/delta", params: { threadId: thread, turnId: id, itemId: "a1", delta: "steered:" + text } });
+    out({ method: "item/agentMessage/delta", params: { threadId: thread, turnId: id, itemId: env.FAKE_NEW_BLOCK ? "a2" : "a1", delta: "steered:" + text } });
     return completeTurn("completed");
   }
   if (env.FAKE_CRASH === "1") process.exit(1);

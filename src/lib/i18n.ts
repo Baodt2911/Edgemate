@@ -126,6 +126,8 @@ const MESSAGES = {
   closeCard: { vi: "Đóng", en: "Close" },
   openedTerminal: { vi: "Đã mở {agent} trong terminal: gõ {cmd}", en: "Opened {agent} in a terminal: type {cmd}" },
   terminalFailed: { vi: "Không mở được terminal", en: "Couldn't open a terminal" },
+  steerUnconfirmed: { vi: "Agent chưa xác nhận đã nhận tin này. Tin nằm chờ trong hàng chờ: xem câu trả lời trước khi gửi lại.", en: "The agent did not confirm it got this message. It waits in the queue: check the answer before sending it again." },
+  queuedForOther: { vi: "Tin này viết cho {other} nên chưa gửi cho {agent}. Bấm nút gửi ở tin đó nếu vẫn muốn gửi.", en: "This message was for {other}, so {agent} did not get it. Press its send button to send it anyway." },
   queuedNotForAgent: { vi: "Lệnh trong hàng chờ không chạy được với {agent}: sửa hoặc bỏ nó", en: "A queued command is not one {agent} runs: edit or remove it" },
   terminalNoFolder: { vi: "Thư mục của chat không còn nữa", en: "The chat's folder no longer exists" },
   cmd_usage: { vi: "Hạn mức sử dụng", en: "Usage limits" },
@@ -307,7 +309,7 @@ export function noticeText(code: string, lang: Lang, agentName: (agent: string) 
   if (code === "images_unsupported") return t("notice_images_unsupported", lang);
   if (code === "effort_next_chat") return t("notice_effort_next_chat", lang);
   if (code === "background_turn") return t("notice_background_turn", lang);
-  if (code === "steer_refused") return t("notice_steer_refused", lang);
+  if (code.startsWith("steer_refused")) return t("notice_steer_refused", lang);
   if (code === "nothing_to_compact") return t("notice_nothing_to_compact", lang);
   return t("contextLost", lang);
 }

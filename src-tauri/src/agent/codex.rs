@@ -227,6 +227,7 @@ struct Turn {
     deadline: Option<tokio::time::Instant>,
     /// A `/compact`: its reply is empty, so its id comes with `turn/started`.
     compact: bool,
+    blocks: super::TextBlocks,
 }
 
 impl Turn {
@@ -443,7 +444,7 @@ impl Conn {
                     }
                     return;
                 }
-                let Some(t) = self.turn.as_ref() else { return };
+                let Some(t) = self.turn.as_mut() else { return };
                 match m.as_str() {
                     "turn/plan/updated" => {
                         let steps = super::bound_plan(p.get("plan").and_then(Value::as_array).into_iter().flatten().map(|s| {
@@ -462,7 +463,8 @@ impl Conn {
                     }
                     "item/agentMessage/delta" => {
                         if let Some(d) = p.get("delta").and_then(Value::as_str) {
-                            let _ = t.events.send(AgentEvent::TextDelta { conv_id: self.conv_id.clone(), text: d.into() });
+                            let text = t.blocks.join(p.get("itemId").and_then(Value::as_str).unwrap_or(""), d);
+                            let _ = t.events.send(AgentEvent::TextDelta { conv_id: self.conv_id.clone(), text });
                         }
                     }
                     "item/started" => {
@@ -553,7 +555,7 @@ impl Conn {
                             }
                             self.subagents.clear();
                             let mode = *self.mode.lock().unwrap();
-                            self.turn = Some(Turn { mode, model: None, events, done, flag, req, id: None, want_interrupt: false, deadline: None, compact: true });
+                            self.turn = Some(Turn { mode, model: None, events, done, flag, req, id: None, want_interrupt: false, deadline: None, compact: true, blocks: Default::default() });
                         } else {
                             let req = self.next;
                             self.next += 1;
@@ -571,7 +573,7 @@ impl Conn {
                                 return;
                             }
                             self.subagents.clear();
-                            self.turn = Some(Turn { mode, model, events, done, flag, req, id: None, want_interrupt: false, deadline: None, compact: false });
+                            self.turn = Some(Turn { mode, model, events, done, flag, req, id: None, want_interrupt: false, deadline: None, compact: false, blocks: Default::default() });
                         }
                     }
                     Some(Cmd::Cancel(f)) => {

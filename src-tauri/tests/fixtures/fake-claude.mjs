@@ -92,6 +92,7 @@ async function turn() {
   if (env.FAKE_STEER_WAIT === "1") {
     // A message written while the turn runs is read inside it (as the real CLI does).
     const text = await new Promise((r) => (steerWait = r));
+    if (env.FAKE_NEW_BLOCK) out({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });
     delta("steered:" + text);
     return result({ subtype: "success", is_error: false, stop_reason: "end_turn", result: "" });
   }

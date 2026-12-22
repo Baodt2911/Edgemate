@@ -6,7 +6,7 @@ use crate::agent::{AgentEvent, Prompt};
 use crate::config::AgentKind;
 use crate::context::ContextState;
 use crate::handoff::{build, with_question, Mode, DEFAULT_BUDGET};
-use crate::history::{ConvChoice, ConvSummary, Conversation, History, MsgStatus};
+use crate::history::{ConvChoice, ConvSummary, Conversation, History, MsgStatus, Place};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -36,6 +36,10 @@ struct Rec {
     lost: bool,
     buf: String,
     last: Instant,
+    /// How much of the answer there is, saved or not: its text in UTF-16 units and its tool calls.
+    /// A message sent into the turn is shown at that place.
+    units: i64,
+    calls: std::collections::HashSet<String>,
 }
 
 /// One write of a chat's history. A chat's writes land in the order they were made: one that
@@ -49,7 +53,7 @@ enum Op {
     ToolDone { seq: i64, call_id: String, output: String, exit_code: Option<i32>, ok: bool },
     Notice { code: String, at: i64, turn: Option<i64> },
     /// A message the user sent during answer `turn`.
-    Steer { text: String, images: Vec<std::path::PathBuf>, turn: i64, at: i64 },
+    Steer { text: String, images: Vec<std::path::PathBuf>, turn: i64, place: Place, id: Option<String>, at: i64 },
     /// The agent's session was lost: it owes everything before `until` (one write).
     Reset { agent: AgentKind, until: i64 },
     /// A context reading of the session (kept until its row exists when it has none yet).
@@ -142,24 +146,28 @@ impl Recorder {
         // meanwhile (the choice's model and level then belong to that other agent).
         let by = if choice.agent == agent { choice } else { ConvChoice { agent, model: None, effort: None } };
         let seq = self.history.begin_answer(conv, &by, now).ok()?;
-        self.turns.lock().unwrap().insert(conv.to_string(), Rec { seq, agent, slash: false, accepted: true, native: None, lost: false, buf: String::new(), last: Instant::now() });
+        self.turns.lock().unwrap().insert(conv.to_string(), Rec { seq, agent, slash: false, accepted: true, native: None, lost: false, buf: String::new(), last: Instant::now(), units: 0, calls: Default::default() });
         self.notice(conv, "background_turn", now, Some(seq));
         Some(seq)
     }
 
-    /// The user sent `text` into the running turn ("send now"): recorded after its question.
-    /// False when no turn of this chat runs.
-    pub fn steer(&self, conv: &str, text: &str, images: &[std::path::PathBuf], now: i64) -> bool {
-        // The turn may have ended right after the agent took the message: it goes with that answer.
-        let open = self.turns.lock().unwrap().get(conv).map(|r| r.seq);
-        let Some(turn) = open.or_else(|| self.history.last_answer(conv).ok().flatten()) else { return false };
-        self.submit(conv, Op::Steer { text: text.to_string(), images: images.to_vec(), turn, at: now });
+    /// The running answer and how much of it there is now (None: no turn runs).
+    pub fn place(&self, conv: &str) -> Option<(i64, Place)> {
+        self.turns.lock().unwrap().get(conv).map(|r| (r.seq, Place(r.units, r.calls.len() as i64)))
+    }
+
+    /// The user sent `text` into the running turn ("send now") when the answer was at `sent_at`
+    /// (see `place`): recorded after its question, with that place. False when the chat has no answer.
+    pub fn steer(&self, conv: &str, text: &str, images: &[std::path::PathBuf], sent_at: Option<(i64, Place)>, id: Option<&str>, now: i64) -> bool {
+        // With no turn open it goes with the latest answer, after all of it.
+        let Some((turn, place)) = sent_at.or_else(|| self.history.last_answer(conv).ok().flatten().map(|a| (a, Place::END))) else { return false };
+        self.submit(conv, Op::Steer { text: text.to_string(), images: images.to_vec(), turn, place, id: id.map(String::from), at: now });
         true
     }
 
     pub fn begin_turn(&self, conv: &str, answer: i64, agent: AgentKind, slash: bool, native: Option<String>) {
         self.clear_compacted(conv, agent);
-        self.turns.lock().unwrap().insert(conv.to_string(), Rec { seq: answer, agent, slash, accepted: false, native, lost: false, buf: String::new(), last: Instant::now() });
+        self.turns.lock().unwrap().insert(conv.to_string(), Rec { seq: answer, agent, slash, accepted: false, native, lost: false, buf: String::new(), last: Instant::now(), units: 0, calls: Default::default() });
     }
 
     /// The compaction mark lasts until the next turn begins; the dock is told when it clears.
@@ -283,7 +291,7 @@ impl Recorder {
             Op::Tool { seq, call_id, kind, title } => h.add_tool(conv, *seq, call_id, *kind, title).is_ok(),
             Op::ToolDone { seq, call_id, output, exit_code, ok } => h.finish_tool(conv, *seq, call_id, output, *exit_code, *ok).is_ok(),
             Op::Notice { code, at, turn } => h.add_notice(conv, code, None, *at, *turn).is_ok(),
-            Op::Steer { text, images, turn, at } => h.add_user_in_turn(conv, text, images, *turn, *at).is_ok(),
+            Op::Steer { text, images, turn, place, id, at } => h.add_user_in_turn(conv, text, images, *turn, *place, id.as_deref(), *at).is_ok(),
             Op::Context { agent, sample, at } => {
                 let key = (conv.to_string(), *agent);
                 let mut held = self.held_ctx.lock().unwrap();
@@ -394,6 +402,24 @@ impl Recorder {
         self.queue.lock().unwrap().len()
     }
 
+    /// The answer of a call whose start still waits to be written (the latest one using that id).
+    fn queued_call(&self, conv: &str, id: &str) -> Option<i64> {
+        self.queue.lock().unwrap().iter().rev().find_map(|(c, op)| match op {
+            Op::Tool { seq, call_id, .. } if c == conv && call_id == id => Some(*seq),
+            _ => None,
+        })
+    }
+
+    /// Which call `id` is for the dock (see `History::call_place`), saved or still waiting.
+    pub fn call_place(&self, conv: &str, id: &str) -> Option<(i64, i64)> {
+        if self.queued_call(conv, id).is_none() {
+            return self.history.call_place(conv, id).ok().flatten();
+        }
+        let c = self.load(conv)?;
+        let answers = c.messages.iter().filter(|m| m.role == crate::history::Role::Assistant).enumerate();
+        answers.filter_map(|(n, m)| m.tools.iter().position(|t| t.call_id == id).map(|k| (n as i64, k as i64))).last()
+    }
+
     /// A deleted chat: nothing of it is written any more (its id may be used again).
     pub fn forget(&self, conv: &str) {
         self.queue.lock().unwrap().retain(|(c, _)| c != conv);
@@ -466,11 +492,16 @@ impl Recorder {
                         }
                     }
                 }
-                Op::Steer { text, images, turn, .. } => {
-                    // Shown right before its answer, as the history will have it.
+                Op::Steer { text, images, turn, place, id, .. } => {
+                    // Kept right before its answer, as the history will have it.
                     let at_answer = at(&c, *turn).unwrap_or(c.messages.len());
-                    let m = crate::history::StoredMessage { seq: -1, role: crate::history::Role::User, text: text.clone(), agent: None, model: None, status: MsgStatus::Done, images: images.iter().map(|p| p.display().to_string()).collect(), tools: vec![], elapsed_ms: None, started_at: 0 };
+                    let m = crate::history::StoredMessage { seq: -1, role: crate::history::Role::User, text: text.clone(), agent: None, model: None, status: MsgStatus::Done, images: images.iter().map(|p| p.display().to_string()).collect(), tools: vec![], elapsed_ms: None, started_at: 0, at: Some(*place), send_id: id.clone() };
                     c.messages.insert(at_answer, m);
+                }
+                Op::Notice { code, at: when, turn } => {
+                    let place = turn.and_then(|t| at(&c, t)).unwrap_or(c.messages.len());
+                    let m = crate::history::StoredMessage { seq: -1, role: crate::history::Role::Notice, text: code.clone(), agent: None, model: None, status: MsgStatus::Done, images: vec![], tools: vec![], elapsed_ms: None, started_at: *when, at: None, send_id: None };
+                    c.messages.insert(place, m);
                 }
                 Op::ToolDone { seq, call_id, output, exit_code, ok } => {
                     if let Some(i) = at(&c, *seq) {
@@ -566,13 +597,16 @@ impl Recorder {
             AgentEvent::TextDelta { text, .. } => {
                 let r = turns.get_mut(&conv)?;
                 r.buf.push_str(text);
+                r.units += text.encode_utf16().count() as i64;
                 if r.last.elapsed() >= FLUSH_EVERY {
                     self.flush(&conv, r);
                 }
                 None
             }
             AgentEvent::Tool { call_id, kind, title, .. } => {
-                let op = Op::Tool { seq: turns.get(&conv)?.seq, call_id: call_id.clone(), kind: *kind, title: title.clone() };
+                let r = turns.get_mut(&conv)?;
+                r.calls.insert(call_id.clone());
+                let op = Op::Tool { seq: r.seq, call_id: call_id.clone(), kind: *kind, title: title.clone() };
                 drop(turns);
                 self.submit(&conv, op);
                 None
@@ -580,13 +614,17 @@ impl Recorder {
             AgentEvent::ToolDone { call_id, output, exit_code, ok, .. } => {
                 // A late result (its turn ended) goes to the answer that made the call.
                 let current = turns.get(&conv).map(|r| r.seq);
-                let owner = self.history.tool_owner(&conv, call_id).ok().flatten();
+                let owner = self.queued_call(&conv, call_id).or_else(|| self.history.tool_owner(&conv, call_id).ok().flatten());
                 let seq = match (owner, current) {
                     (Some(o), Some(c)) if o != c => o,
                     (_, Some(c)) => c,
                     (Some(o), None) => o,
                     (None, None) => return None,
                 };
+                // A result whose start was never seen is a call of its own.
+                if let Some(r) = turns.get_mut(&conv).filter(|r| r.seq == seq) {
+                    r.calls.insert(call_id.clone());
+                }
                 let op = Op::ToolDone { seq, call_id: call_id.clone(), output: output.clone(), exit_code: *exit_code, ok: *ok };
                 drop(turns);
                 self.submit(&conv, op);
@@ -822,9 +860,9 @@ mod tests {
         let r = rec(&h);
         // Steered before the agent's first output (before the answer was accepted) and after it.
         send(&h, &r, AgentKind::Codex, "Q1", &[session(AgentKind::Codex, "th-1")]);
-        assert!(r.steer("c", "EARLY-STEER", &[], 2));
+        assert!(r.steer("c", "EARLY-STEER", &[], r.place("c"), Some("s-1"), 2));
         r.on_event(&ev("accepted"), 2);
-        assert!(r.steer("c", "LATE-STEER", &[], 3));
+        assert!(r.steer("c", "LATE-STEER", &[], r.place("c"), Some("s-1"), 3));
         r.on_event(&ev("end"), 4);
         let p = send(&h, &r, AgentKind::Codex, "next", &[]);
         assert!(!p.text.contains("STEER"), "the same session read them already: {}", p.text);
@@ -1024,15 +1062,78 @@ mod tests {
         let h = hist();
         let r = rec(&h);
         send(&h, &r, AgentKind::Codex, "q", &[session(AgentKind::Codex, "th-1"), ev("accepted"), delta("part")]);
-        assert!(r.steer("c", "also this", &[], 3));
+        assert!(r.steer("c", "also this", &[], r.place("c"), Some("s-1"), 3));
         r.on_event(&ev("end"), 4);
         let c = r.load("c").unwrap();
         let shown: Vec<&str> = c.messages.iter().map(|m| m.text.as_str()).collect();
         assert_eq!(shown, vec!["q", "also this", "part"]);
-        assert!(r.steer("c", "just after", &[], 5), "taken just as the turn ended: it goes with that answer");
+        assert_eq!(c.messages[1].at, Some(Place(4, 0)), "with the place in the answer it came in");
+        assert!(r.steer("c", "just after", &[], r.place("c"), Some("s-1"), 5), "taken just as the turn ended: it goes with that answer");
         let shown: Vec<String> = h.load("c").unwrap().unwrap().messages.iter().map(|m| m.text.clone()).collect();
         assert_eq!(shown, vec!["q", "also this", "just after", "part"]);
-        assert!(!r.steer("empty", "x", &[], 6), "a chat with no answer has nothing to join");
+        assert!(!r.steer("empty", "x", &[], r.place("empty"), Some("s-1"), 6), "a chat with no answer has nothing to join");
+    }
+
+    #[test]
+    fn the_place_of_a_sent_message_counts_unsaved_text_and_each_call_once() {
+        let h = hist();
+        let r = rec(&h);
+        let tool = |title: &str| AgentEvent::Tool { conv_id: "c".into(), call_id: "a".into(), kind: ToolKind::Command, title: title.into() };
+        send(&h, &r, AgentKind::Codex, "q", &[session(AgentKind::Codex, "th-1"), ev("accepted"), delta("đã 😀"), tool("ls"), tool("ls, relabelled")]);
+        let sent_at = r.place("c");
+        // The agent goes on before it takes the message: the place is where the user sent it.
+        r.on_event(&delta(" more"), 3);
+        assert!(r.steer("c", "S", &[], sent_at, Some("s-1"), 3));
+        r.on_event(&ev("end"), 4);
+        assert_eq!(h.load("c").unwrap().unwrap().messages[1].at, Some(Place(5, 1)), "UTF-16 units, as the dock counts");
+        assert_eq!(r.place("c"), None);
+        // The dock had less on screen; it never points past the answer.
+        assert_eq!(Place(5, 1).seen(Some((3, 0))), Place(3, 0));
+        assert_eq!(Place(5, 1).seen(Some((9, -1))), Place(5, 0));
+        assert_eq!(Place(5, 1).seen(None), Place(5, 1));
+    }
+
+    #[test]
+    fn a_late_result_is_kept_when_the_start_of_its_call_was_not_saved_yet() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Agy, "q", &[session(AgentKind::Agy, "s"), ev("accepted")]);
+        h.fail_writes(true);
+        r.on_event(&AgentEvent::Tool { conv_id: "c".into(), call_id: "slow".into(), kind: ToolKind::Command, title: "make".into() }, 3);
+        r.on_event(&ev("end"), 4);
+        r.on_event(&AgentEvent::ToolDone { conv_id: "c".into(), call_id: "slow".into(), output: "broke".into(), exit_code: Some(2), ok: false }, 5);
+        assert_eq!(r.call_place("c", "slow"), Some((0, 0)), "while it waits");
+        let check = |c: Conversation| {
+            let t = &c.messages[1].tools;
+            assert_eq!((t.len(), t[0].output.as_str(), t[0].exit_code, t[0].ok), (1, "broke", Some(2), Some(false)));
+        };
+        check(r.load("c").unwrap());
+        h.fail_writes(false);
+        r.flush_all();
+        check(h.load("c").unwrap().unwrap());
+        assert_eq!(r.call_place("c", "slow"), Some((0, 0)), "and once saved");
+    }
+
+    #[test]
+    fn a_place_survives_waiting_behind_unsaved_writes() {
+        let h = hist();
+        let r = rec(&h);
+        let tool = |id: &str| AgentEvent::Tool { conv_id: "c".into(), call_id: id.into(), kind: ToolKind::Command, title: id.into() };
+        send(&h, &r, AgentKind::Codex, "q", &[session(AgentKind::Codex, "th-1"), ev("accepted"), delta("part")]);
+        h.fail_writes(true);
+        r.on_event(&tool("a"), 3);
+        assert!(r.steer("c", "S", &[], r.place("c"), Some("s-1"), 3));
+        r.on_event(&delta(" more"), 3);
+        r.on_event(&tool("b"), 3);
+        r.on_event(&AgentEvent::Notice { conv_id: "c".into(), code: "steer_refused:s-1".into() }, 3);
+        let check = |c: Conversation| {
+            assert_eq!(c.messages[1].send_id.as_deref(), Some("s-1"));
+            assert_eq!(c.messages.iter().map(|m| (m.text.as_str(), m.at, m.tools.len())).collect::<Vec<_>>(), vec![("q", None, 0), ("S", Some(Place(4, 1)), 0), ("steer_refused:s-1", None, 0), ("part more", None, 2)]);
+        };
+        check(r.load("c").unwrap());
+        h.fail_writes(false);
+        r.flush_all();
+        check(h.load("c").unwrap().unwrap());
     }
 
     #[test]
@@ -1041,7 +1142,7 @@ mod tests {
         let r = rec(&h);
         send(&h, &r, AgentKind::Codex, "q", &[session(AgentKind::Codex, "th-1"), ev("accepted")]);
         h.fail_writes(true);
-        assert!(r.steer("c", "also this", &[], 3), "taken, written later");
+        assert!(r.steer("c", "also this", &[], r.place("c"), Some("s-1"), 3), "taken, written later");
         let c = r.load("c").unwrap();
         let shown: Vec<&str> = c.messages.iter().map(|m| m.text.as_str()).collect();
         assert_eq!(shown, vec!["q", "also this", ""], "shown in place while unsaved");

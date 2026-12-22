@@ -1,7 +1,14 @@
+import type { AgentKind } from "./api";
 import type { Att } from "./attachments";
 
 /** Messages typed while an answer runs: they go one per turn, in order, unless paused. */
-export interface Queued { id: string; raw: string; atts: Att[] }
+export interface Queued {
+  id: string;
+  raw: string;
+  atts: Att[];
+  /** The agent whose answer it was sent into and that did not take it: no other gets it by itself. */
+  agent?: AgentKind;
+}
 export interface Queue { items: Queued[]; paused: boolean }
 
 export const MAX_QUEUED = 10;

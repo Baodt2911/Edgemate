@@ -126,8 +126,13 @@ rl.on("line", (line) => {
   if (m.method === "session/prompt" && env.FAKE_STEER_WAIT === "1" && steerFirst !== null) {
     // A second prompt while one runs is steering (as agy): the first ends, this one continues.
     log("steer:" + (m.params.prompt.find((b) => b.type === "text")?.text ?? ""));
+    if (env.FAKE_STEER_REFUSE === "1") {
+      send({ id: m.id, error: { code: -32000, message: "no" } });
+      return setTimeout(() => send({ id: steerFirst, result: { stopReason: "end_turn" } }), 100);
+    }
     send({ id: steerFirst, result: { stopReason: "end_turn" } });
     steerFirst = null;
+    if (env.FAKE_NEW_BLOCK) update({ sessionUpdate: "tool_call", toolCallId: "nb", title: "ls", kind: "execute", status: "completed" });
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "steered:" + (m.params.prompt.find((b) => b.type === "text")?.text ?? "") } });
     return setTimeout(() => send({ id: m.id, result: { stopReason: "end_turn" } }), 100);
   }
