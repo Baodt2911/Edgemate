@@ -122,7 +122,7 @@ export const onHotkeyError = (f: (message: string | null) => void): Promise<Unli
 // ---- conversation history (plan 3)
 export interface ConvChoice { agent: AgentKind; model: string | null; effort: string | null }
 /** `title_rev`: grows with every rename (a lower one was read before it). */
-export interface ConvSummary { id: string; title: string; title_rev?: number; updated_at: number; agent: AgentKind; running: boolean; unread: boolean }
+export interface ConvSummary { id: string; title: string; title_rev?: number; /** Grows with every entry Rust reads and every delete: the higher one is the newer. */ rev?: number; updated_at: number; agent: AgentKind; running: boolean; unread: boolean }
 export type MsgStatus = "done" | "running" | "interrupted" | "error";
 export interface StoredMessage {
   seq: number;
@@ -166,7 +166,8 @@ export const deleteAllConversations = () => invoke<void>("delete_all_conversatio
 export const imageData = (path: string, max?: number) => invoke<string>("image_data", { path, max: max ?? null });
 export const onConversationUpdated = (f: (s: ConvSummary) => void): Promise<UnlistenFn> => listen<ConvSummary>("conversation-updated", (e) => f(e.payload));
 /** A conversation was deleted ("*": all of them). */
-export const onConversationDeleted = (f: (id: string) => void): Promise<UnlistenFn> => listen<string>("conversation-deleted", (e) => f(e.payload));
+/** `rev`: see `ConvSummary.rev`; an entry with a lower one was read before the delete. */
+export const onConversationDeleted = (f: (id: string, rev?: number) => void): Promise<UnlistenFn> => listen<{ id: string; rev: number }>("conversation-deleted", (e) => f(e.payload.id, e.payload.rev));
 
 
 // ---- context, quota, provider (plan 4). Rust sends codes and numbers; the page words them.

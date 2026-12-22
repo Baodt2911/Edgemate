@@ -509,7 +509,12 @@ pub async fn send_prompt(
     // Checked with the turn held (a switch blocks the chat, so the two never overlap): a saved
     // chat keeps its agent and folder; a new one runs in an allowed folder.
     // The last answer of this chat must be saved before a follow-up is planned from it.
-    if !recorder.settle(&conv_id) {
+    // An earlier end saved by this is told now, whatever becomes of the send.
+    let settled = recorder.settle(&conv_id, |s| {
+        tell_entry(&app, s);
+        refresh_running(&app);
+    });
+    if !settled {
         mgr.release(&conv_id, turn);
         return Err("history_failed".into());
     }
@@ -560,7 +565,7 @@ pub async fn send_prompt(
     // The dock said which chat is on screen before sending (a later navigation comes after it);
     // here the list only learns of the new or moved chat.
     if let Ok(Some(s)) = history.summary(&conv_id) {
-        let _ = app.emit("conversation-updated", s);
+        tell_entry(&app, s);
     }
     refresh_running(&app);
     let prompt = Prompt { text: planned.text, images, skills, model, effort, send_id: None };
@@ -612,6 +617,11 @@ fn emit_agent(app: &AppHandle, ev: AgentEvent) {
 
 /// Records every agent event and tells the dock when a chat's list entry changed (and which
 /// notices to show).
+/// The dock's lists hear of a chat's new entry.
+fn tell_entry(app: &AppHandle, s: ConvSummary) {
+    let _ = app.emit("conversation-updated", s);
+}
+
 /// The tray says how many chats answer now (read from the history after a turn starts or ends).
 pub fn refresh_running(app: &AppHandle) {
     let Some(h) = app.try_state::<Hist>() else { return };
@@ -623,7 +633,7 @@ pub fn refresh_running(app: &AppHandle) {
 pub fn observer(app: AppHandle, recorder: Arc<Recorder>) -> crate::agent::manager::Observer {
     Arc::new(move |ev: &AgentEvent| {
         if let Some(s) = recorder.on_event(ev, now_ms()) {
-            let _ = app.emit("conversation-updated", s);
+            tell_entry(&app, s);
         }
         if let AgentEvent::TurnEnd { conv_id, .. } | AgentEvent::Error { conv_id, .. } = ev {
             // A request still waiting when its turn ended (the CLI crashed, the session died) is
@@ -645,6 +655,27 @@ fn emit_context(app: &AppHandle, recorder: &Recorder) {
     }
 }
 
+/// Record a turn the agent started by itself and tell the lists, as a send does. False: it could
+/// not be opened (nobody is told).
+async fn open_auto_turn(mgr: &SessionManager, recorder: &Recorder, conv: &str, agent: AgentKind, tell: impl FnOnce(ConvSummary)) -> bool {
+    // The previous turn's end may still be on its way to the history: wait for it (bounded).
+    for _ in 0..40 {
+        if !recorder.has_turn(conv) && mgr.begin_auto(conv, agent) {
+            if recorder.begin_auto_turn(conv, agent, now_ms()).is_none() {
+                mgr.end_auto(conv);
+                return false;
+            }
+            // Before any event of the answer.
+            if let Some(s) = recorder.summary(conv) {
+                tell(s);
+            }
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}
+
 /// One event that came while no turn of the manager's ran (see `telemetry_sink`).
 async fn on_idle(app: &AppHandle, recorder: &Recorder, dropped: &mut HashSet<String>, agent: AgentKind, ev: AgentEvent) {
     let conv = match &ev {
@@ -652,26 +683,10 @@ async fn on_idle(app: &AppHandle, recorder: &Recorder, dropped: &mut HashSet<Str
         _ => String::new(),
     };
     if let AgentEvent::AutoTurn { conv_id, .. } = &ev {
-        // The previous turn's end may still be on its way to the history: wait for it (bounded).
         let mgr = app.state::<Agents>().0.clone();
-        let mut opened = false;
-        for _ in 0..40 {
-            if !recorder.has_turn(conv_id) && mgr.begin_auto(conv_id, agent) {
-                opened = recorder.begin_auto_turn(conv_id, agent, now_ms()).is_some();
-                if !opened {
-                    mgr.end_auto(conv_id);
-                }
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        if !opened {
+        if !open_auto_turn(&mgr, recorder, conv_id, agent, |s| tell_entry(app, s)).await {
             dropped.insert(conv_id.clone());
             return;
-        }
-        // Like a send: the lists show at once that this chat answers.
-        if let Ok(Some(s)) = app.state::<Hist>().history.summary(conv_id) {
-            let _ = app.emit("conversation-updated", s);
         }
     } else if !conv.is_empty() && dropped.contains(&conv) {
         // A turn that could not be opened: nothing of it may land in another answer.
@@ -680,7 +695,7 @@ async fn on_idle(app: &AppHandle, recorder: &Recorder, dropped: &mut HashSet<Str
         }
         return;
     } else if let Some(s) = recorder.on_event(&ev, now_ms()) {
-        let _ = app.emit("conversation-updated", s);
+        tell_entry(&app, s);
     }
     // A turn the agent started by itself ended (or its CLI died): what still waits is answered.
     if matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. }) && !conv.is_empty() {
@@ -1080,7 +1095,7 @@ pub fn start_flusher(app: AppHandle, recorder: Arc<Recorder>) {
                 refresh_running(&app);
             }
             for s in ended {
-                let _ = app.emit("conversation-updated", s);
+                tell_entry(&app, s);
             }
             for n in recorder.take_live() {
                 let _ = app.emit("agent-event", n);
@@ -1109,7 +1124,7 @@ pub fn load_conversation(agents: State<Agents>, hist: State<Hist>, id: String) -
 pub fn open_conversation(app: AppHandle, hist: State<Hist>, id: Option<String>) {
     let id = id.filter(|i| valid_id(i));
     if let Some(s) = hist.recorder.open_conv(id) {
-        let _ = app.emit("conversation-updated", s);
+        tell_entry(&app, s);
     }
 }
 
@@ -1210,7 +1225,7 @@ pub fn rename_conversation(app: AppHandle, hist: State<Hist>, id: String, title:
     }
     hist.durable()?;
     let s = hist.history.rename(&id, &title).map_err(|_| "history_failed".to_string())?.ok_or("not_found")?;
-    let _ = app.emit("conversation-updated", s);
+    tell_entry(&app, s);
     Ok(())
 }
 
@@ -1228,11 +1243,12 @@ pub async fn delete_conversation(app: AppHandle, id: String) -> Result<(), Strin
     let dir = app.path().app_data_dir().map_err(|_| "delete_failed".to_string())?;
     let files = app.state::<Hist>().files.clone();
     let recorder = app.state::<Hist>().recorder.clone();
+    let gone = history.clone();
     // Forgotten and announced while the chat is still blocked (a send reusing the id comes after).
     let r = delete_now(&mgr, &history, &files, &dir, &id, |id| {
         recorder.forget(id);
         if let Ok(mut r) = app.state::<crate::recovery::Shared>().lock() { r.forget(id); }
-        let _ = app.emit("conversation-deleted", id.to_string());
+        let _ = app.emit("conversation-deleted", serde_json::json!({ "id": id, "rev": gone.stamp() }));
     })
     .await;
     r.map(|_| ())
@@ -1248,10 +1264,11 @@ pub async fn delete_all_conversations(app: AppHandle) -> Result<(), String> {
     let ids: Vec<String> = history.list("", 0, u32::MAX).map_err(|_| "delete_failed".to_string())?.into_iter().map(|s| s.id).collect();
     let files = app.state::<Hist>().files.clone();
     let recorder = app.state::<Hist>().recorder.clone();
+    let gone = history.clone();
     let (_, failed, partial) = delete_many(&mgr, &history, &files, &dir, &ids, |id| {
         recorder.forget(id);
         if let Ok(mut r) = app.state::<crate::recovery::Shared>().lock() { r.forget(id); }
-        let _ = app.emit("conversation-deleted", id.to_string());
+        let _ = app.emit("conversation-deleted", serde_json::json!({ "id": id, "rev": gone.stamp() }));
     })
     .await;
     if !failed.is_empty() {
@@ -1556,7 +1573,7 @@ pub fn quit(app: &AppHandle, force: bool) {
         }
         let rec = app.state::<Hist>().recorder.clone();
         let left = drain_unsaved(&rec, 5, std::time::Duration::from_millis(400), |s| {
-            let _ = app.emit("conversation-updated", s);
+            tell_entry(&app, s);
         })
         .await;
         for n in rec.take_live() {
@@ -2060,6 +2077,29 @@ mod tests {
         let known = known_folders(&HashSet::new(), &h);
         assert_eq!(resolve_dir(Some("/home/u/old-proj"), &default, &known), PathBuf::from("/home/u/old-proj"));
         assert_eq!(resolve_dir(Some("/home/u/other"), &default, &known), default);
+    }
+
+    #[tokio::test]
+    async fn the_lists_are_told_when_the_agent_starts_a_turn_by_itself() {
+        use crate::agent::manager::SessionManager;
+        let agy = crate::config::AgentKind::Agy;
+        let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-acp-agent.mjs").display().to_string();
+        let mgr = SessionManager::new(move |_| crate::agent::launch::LaunchSpec { permission: Default::default(), kind: agy, program: "node".into(), args: vec![fake.clone()], envs: vec![] });
+        let h = Arc::new(crate::history::History::open_in_memory().unwrap());
+        h.ensure_conversation("c", "/w", &crate::history::ConvChoice { agent: agy, model: None, effort: None }, 1).unwrap();
+        let rec = Recorder::new(h.clone(), Arc::new(std::sync::Mutex::new(None)));
+        // The live session a finished turn leaves behind.
+        mgr.reserve_for("c", agy).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        mgr.run_reserved("c", agy, std::env::temp_dir(), crate::agent::Prompt::text("q"), tx).await;
+        let mut told = vec![];
+        assert!(open_auto_turn(&mgr, &rec, "c", agy, |s| told.push((s.id, s.running))).await);
+        assert_eq!(told, vec![("c".to_string(), true)]);
+        // One that cannot be opened (the chat is not in the history) tells nobody.
+        mgr.end_auto("c");
+        rec.forget("c");
+        h.delete("c").unwrap();
+        assert!(!open_auto_turn(&mgr, &rec, "c", agy, |s| panic!("told of {s:?}")).await);
     }
 
     #[tokio::test]

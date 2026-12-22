@@ -2,9 +2,36 @@ import type { AgentKind, ConvSummary } from "./api";
 import { fill, type Att } from "./attachments";
 import type { Lang } from "./i18n";
 
+/** Newest first (like Rust: then id descending). */
+export const byNewest = (a: ConvSummary, b: ConvSummary): number => b.updated_at - a.updated_at || (a.id < b.id ? 1 : -1);
+
 /** Insert or replace an entry; newest first. */
 export function upsertSummary(list: ConvSummary[], s: ConvSummary): ConvSummary[] {
-  return [s, ...list.filter((x) => x.id !== s.id)].sort((a, b) => b.updated_at - a.updated_at || (a.id < b.id ? 1 : -1)); // like Rust: id descending
+  return [s, ...list.filter((x) => x.id !== s.id)].sort(byNewest);
+}
+
+/** The newest entry seen of each chat, by Rust's own count (`rev`): entries, list pages and deletes
+ *  may arrive in another order than they were read. */
+export function createEntries() {
+  const seen = new Map<string, ConvSummary>();
+  const gone = new Map<string, number>();
+  return {
+    /** What to show for an entry that arrived: itself, the newer one already seen, or null (read
+     *  before its chat was deleted). */
+    newest(s: ConvSummary): ConvSummary | null {
+      const rev = s.rev ?? 0;
+      if (rev < (gone.get(s.id) ?? 0)) return null;
+      const k = seen.get(s.id);
+      if (k && rev < (k.rev ?? 0)) return k;
+      seen.set(s.id, s);
+      return s;
+    },
+    deleted(id: string, rev?: number) {
+      if (id === "*") seen.clear();
+      seen.delete(id);
+      if (rev !== undefined) gone.set(id, rev);
+    },
+  };
 }
 
 /** A typed name: one line, at most 60 characters (as Rust counts and cuts them). */

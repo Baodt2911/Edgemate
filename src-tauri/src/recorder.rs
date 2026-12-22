@@ -352,6 +352,9 @@ impl Recorder {
         if !q.iter().any(|(c, _)| c == conv) && self.write(conv, &op) {
             return true;
         }
+        if let Op::Finish { seq, unread, .. } = &op {
+            self.history.end_waits(conv, *seq, *unread);
+        }
         q.push((conv.to_string(), op));
         drop(q);
         if self.unsaved.lock().unwrap().insert(conv.to_string()) {
@@ -392,8 +395,9 @@ impl Recorder {
     }
 
     /// Every write of this chat is saved (retried now if one was not): a follow-up plans from it.
-    pub fn settle(&self, conv: &str) -> bool {
-        self.retry(|c| c == conv);
+    /// `changed` gets the list entry of each end written now, whatever is still unsaved.
+    pub fn settle(&self, conv: &str, changed: impl FnMut(ConvSummary)) -> bool {
+        self.retry(|c| c == conv).into_iter().for_each(changed);
         !self.queue.lock().unwrap().iter().any(|(c, _)| c == conv)
     }
 
@@ -438,13 +442,15 @@ impl Recorder {
     fn finish(&self, conv: String, r: Rec, status: MsgStatus, now: i64) -> Option<ConvSummary> {
         let open = self.open.lock().unwrap();
         let unread = open.as_deref() != Some(conv.as_str());
-        let ok = self.submit(&conv, Op::Finish { seq: r.seq, text: r.buf, status, at: now, unread });
+        self.submit(&conv, Op::Finish { seq: r.seq, text: r.buf, status, at: now, unread });
         drop(open);
-        if ok {
-            self.history.summary(&conv).ok().flatten()
-        } else {
-            None
-        }
+        // Saved or not, the answer ended: the lists hear of it now.
+        self.history.summary(&conv).ok().flatten()
+    }
+
+    /// The list entry of a chat now.
+    pub fn summary(&self, conv: &str) -> Option<ConvSummary> {
+        self.history.summary(conv).ok().flatten()
     }
 
     /// Write one conversation's buffered text (before it is loaded for the dock).
@@ -899,11 +905,59 @@ mod tests {
         let r = rec(&h);
         send(&h, &r, AgentKind::Codex, "q", &[ev("accepted"), delta("whole answer")]);
         h.fail_writes(true);
-        assert_eq!(r.on_event(&ev("end"), 3), None);
+        assert!(!r.on_event(&ev("end"), 3).expect("told before it is saved").running);
         h.fail_writes(false);
         r.flush_all();
         let c = h.load("c").unwrap().unwrap();
         assert_eq!((c.messages[1].text.as_str(), c.messages[1].status, c.running), ("whole answer", MsgStatus::Done, false));
+    }
+
+    #[test]
+    fn an_end_that_could_not_be_saved_shows_in_every_list_entry() {
+        let h = hist();
+        let r = rec(&h);
+        for id in ["other", "c"] {
+            h.begin_send(id, "/w", &ch(AgentKind::Claude), "q", &[], 1).unwrap();
+        }
+        let answer = h.last_answer("c").unwrap().unwrap();
+        r.begin_turn("c", answer, AgentKind::Claude, false, None);
+        let entry = |id: &str| h.list("", 0, 9).unwrap().into_iter().find(|s| s.id == id).unwrap();
+        h.fail_writes(true);
+        let s = r.on_event(&ev("end"), 3).expect("the dock is told at once");
+        assert!(!s.running && s.unread, "{s:?}");
+        assert!(!entry("c").running && entry("c").unread);
+        assert!(!h.list("q", 0, 9).unwrap().iter().find(|s| s.id == "c").unwrap().running, "a search too");
+        assert!(!h.rename("c", "named").unwrap().unwrap().running);
+        let s = r.open_conv(Some("c".into())).unwrap();
+        assert!(!s.running && !s.unread, "opened: read, also before it is saved");
+        assert!(!entry("c").unread);
+        assert!(entry("other").running, "another chat is not touched");
+        // The agent goes on by itself while that end still waits: the newer answer keeps the mark.
+        h.fail_only(Some("finish"));
+        h.fail_writes(false);
+        r.begin_auto_turn("c", AgentKind::Claude, 4).expect("recorded");
+        assert!(entry("c").running && h.summary("c").unwrap().unwrap().running);
+        r.flush_all();
+        assert!(entry("c").running, "still waiting");
+        h.fail_only(None);
+        assert!(r.flush_all().iter().all(|s| s.running), "the old end is saved now, the new answer runs");
+        assert!(entry("c").running);
+        assert!(!r.on_event(&ev("end"), 6).unwrap().running);
+        assert!(!entry("c").running);
+    }
+
+    #[test]
+    fn an_unsaved_end_never_marks_a_recreated_chat() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Codex, "q", &[ev("accepted")]);
+        h.fail_writes(true);
+        r.on_event(&ev("end"), 3);
+        h.fail_writes(false);
+        h.delete("c").unwrap().unwrap();
+        r.forget("c");
+        send(&h, &r, AgentKind::Codex, "new q", &[ev("accepted")]);
+        assert!(h.summary("c").unwrap().unwrap().running);
     }
 
     #[test]
@@ -929,9 +983,11 @@ mod tests {
         send(&h, &r, AgentKind::Codex, "q", &[ev("accepted"), delta("tail")]);
         h.fail_writes(true);
         r.on_event(&ev("end"), 5);
-        assert!(!r.settle("c"), "still unsaved");
+        assert!(!r.settle("c", |s| panic!("nothing was written: {s:?}")), "still unsaved");
         h.fail_writes(false);
-        assert!(r.settle("c"));
+        let mut told = vec![];
+        assert!(r.settle("c", |s| told.push((s.id, s.running, s.updated_at))));
+        assert_eq!(told, vec![("c".to_string(), false, 5)], "whatever becomes of the follow-up, the lists hear of the saved end");
         let c = h.load("c").unwrap().unwrap();
         assert_eq!((c.messages[1].text.as_str(), c.messages[1].status), ("tail", MsgStatus::Done));
         assert_eq!(h.summary("c").unwrap().unwrap().updated_at, 5, "the time the answer ended");
@@ -1221,7 +1277,7 @@ mod tests {
         r.on_event(&ev("end"), 3);
         h.fail_only(None);
         assert_eq!(h.load("c").unwrap().unwrap().messages.last().unwrap().status, MsgStatus::Running, "the end waits for the writes before it");
-        assert!(r.settle("c"));
+        assert!(r.settle("c", |_| {}));
         assert!(h.items("c").unwrap().iter().any(|i| i.title == "make" && i.text == "BUILD-OK"), "{:?}", h.items("c").unwrap());
         assert_eq!(h.session("c", AgentKind::Codex).unwrap(), Some(("th-1".into(), p.answer)));
         assert!(h.load("c").unwrap().unwrap().messages.iter().any(|m| m.text == "effort_next_chat"));
@@ -1239,7 +1295,7 @@ mod tests {
         h.fail_only(None);
         r.on_event(&session(AgentKind::Claude, "s-2"), 2);
         r.on_event(&ev("error"), 2);
-        assert!(r.settle("c"));
+        assert!(r.settle("c", |_| {}));
         let p = send(&h, &r, AgentKind::Claude, "q3", &[]);
         assert!(p.text.contains("OLD-Q") && p.text.contains("OLD-A") && p.text.contains("CODEX-Q"), "{}", p.text);
     }

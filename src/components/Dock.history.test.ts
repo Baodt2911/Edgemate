@@ -20,6 +20,8 @@ const fake = {
   leaseGate: null as null | ReturnType<typeof deferred<void>>,
   lease: {epoch:1,snapshot:null} as Lease, saveRecovery: vi.fn(async (_epoch:number, _seq:number, _snapshot:import("#lib/recovery").Snapshot) => true),
   list: [] as unknown[],
+  /** When set, each read of the list waits here (its rows are the ones of when it was asked). */
+  listGate: null as null | (() => void)[],
   sends: [] as ReturnType<typeof deferred<number>>[],
   sendPrompt: vi.fn(),
   steerPrompt: vi.fn(),
@@ -136,7 +138,7 @@ vi.mock("#lib/api", async () => {
     sendPrompt: (...a: unknown[]) => { fake.sendPrompt(...a); const d = deferred<number>(); fake.sends.push(d); return d.promise; },
     steerPrompt: (...a: unknown[]) => { fake.steerPrompt(...a); return fake.steerResult ?? Promise.resolve(); },
     cancelPrompt: (...a: unknown[]) => { fake.cancelPrompt(...a); return Promise.resolve(); },
-    listConversations: (q: string, offset: number, limit: number) => { fake.listConversations(q, offset, limit); return Promise.resolve(fake.list.slice(offset, offset + limit)); },
+    listConversations: (q: string, offset: number, limit: number) => { fake.listConversations(q, offset, limit); const rows = fake.list.slice(offset, offset + limit); const gate = fake.listGate; return gate ? new Promise((r) => gate.push(() => r(rows))) : Promise.resolve(rows); },
     loadConversation: (id: string) => {
       fake.loadConversation(id);
       fake.loads++;
@@ -188,6 +190,7 @@ beforeEach(() => {
   for (const k of Object.keys(handlers)) delete handlers[k];
   for (const k of Object.keys(listeners)) delete listeners[k];
   fake.list = [OLD];
+  fake.listGate = null;
   fake.sends = [];
   fake.switchFail = false;
   fake.loads = 0;
@@ -310,6 +313,144 @@ describe("history panel", () => {
     expect(rows()[0].querySelector(".dot.unread")).not.toBeNull();
     expect(rows()[1].querySelector(".dot.run")).not.toBeNull();
   });
+});
+
+const chat = (id: string, o = {}) => ({ id, title: "chat " + id, updated_at: Date.now() - 60_000, agent: "codex", running: false, unread: false, ...o });
+const chips = () => [...document.querySelectorAll<HTMLButtonElement>(".recent .chip")];
+const barOf = (id: string) => chips().find((c) => c.textContent?.includes("chat " + id));
+const find = async (q: string) => {
+  const s = document.querySelector(".hist input") as HTMLInputElement;
+  s.value = q;
+  s.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+};
+
+describe("the recent row and the search are apart", () => {
+  const ten = () => Array.from({ length: 10 }, (_, i) => chat("n" + i, { updated_at: Date.now() - 60_000 * (i + 1) }));
+  it("the recent row stays while searching and after opening a result, and History opens whole again", async () => {
+    fake.list = ten();
+    await launch();
+    const names = chips().map((c) => c.textContent);
+    expect(names.length).toBe(8);
+    await openHistory();
+    fake.list = [chat("n9")]; // what Rust finds
+    await find("n9");
+    await wait(200);
+    await settle();
+    expect(rows().length).toBe(1);
+    expect(chips().map((c) => c.textContent)).toEqual(names);
+    fake.list = ten();
+    (rows()[0].querySelector(".open") as HTMLElement).click();
+    await settle();
+    expect(chips().length).toBe(8);
+    await openHistory();
+    expect((document.querySelector(".hist input") as HTMLInputElement).value).toBe("");
+    expect(rows().length).toBe(10);
+  });
+  it("a search typed before the first list arrived does not leave the recent row empty", async () => {
+    fake.list = ten();
+    fake.listGate = [];
+    await launch();
+    await openHistory();
+    fake.listGate.splice(0).forEach((go, i) => { if (i === 1) go(); }); // the read of the opened History
+    await find("n9");
+    await settle();
+    expect(chips().length).toBe(8);
+    fake.listGate = null;
+  });
+  it("a chat that starts shows at once among the results, however many others start", async () => {
+    fake.list = [chat("a"), chat("b"), chat("d")];
+    await launch();
+    await openHistory();
+    await find("chat");
+    await wait(200);
+    await settle();
+    fake.listConversations.mockClear();
+    const runs = (id: string) => rows().find((r) => r.textContent?.includes("chat " + id))?.querySelector(".dot.run");
+    fake.list = fake.list.map((s) => ({ ...(s as object), running: true }));
+    for (const id of ["a", "b"]) {
+      handlers.updated(chat(id, { running: true }));
+      await settle();
+      expect(runs(id)).toBeTruthy();
+      await wait(180);
+    }
+    // The matches are asked for again 300 ms after the first change: the second did not put it off.
+    expect(fake.listConversations).toHaveBeenCalledTimes(1);
+    expect(runs("d")).toBeTruthy();
+  });
+});
+
+describe("list entries that arrive late", () => {
+  it("an older entry never replaces a newer one, in an event or in a list read before it", async () => {
+    fake.list = [chat("a", { rev: 1 })];
+    await launch();
+    handlers.updated(chat("a", { running: true, rev: 5 }));
+    handlers.updated(chat("a", { running: false, rev: 4 }));
+    await settle();
+    expect(barOf("a")?.querySelector(".agdot.run")).toBeTruthy();
+    handlers.updated(chat("a", { running: false, rev: 7 }));
+    handlers.updated(chat("a", { running: true, rev: 6 }));
+    await settle();
+    expect(barOf("a")?.querySelector(".agdot.run")).toBeFalsy();
+    fake.list = [chat("a", { running: true, rev: 3 })]; // read before, answered after
+    await openHistory();
+    expect(rows()[0].querySelector(".dot.run")).toBeNull();
+    expect(barOf("a")?.querySelector(".agdot.run")).toBeFalsy();
+  });
+  it("an entry read before its chat was deleted does not bring the chat back; the id used again does", async () => {
+    fake.list = [chat("a", { rev: 1 })];
+    await launch();
+    fake.list = [];
+    listeners.deleted.forEach((f) => (f as (id: string, rev: number) => void)("a", 5));
+    handlers.updated(chat("a", { running: true, rev: 4 }));
+    await settle();
+    expect(chips().length).toBe(0); // before the list is read again
+    handlers.updated(chat("a", { running: true, rev: 6 }));
+    await settle();
+    expect(chips().length).toBe(1);
+  });
+  it("an old end does not stop the following of a chat whose newer answer runs", async () => {
+    fake.oldRunning = true;
+    fake.list = [{ ...OLD, running: true, rev: 1 }];
+    await launch();
+    await openRow();
+    handlers.updated({ ...OLD, running: true, rev: 5 });
+    const n = fake.loads;
+    handlers.updated({ ...OLD, running: false, rev: 4 });
+    await settle();
+    expect(fake.loads).toBe(n); // no final read
+  });
+});
+
+describe("a followed chat that goes on by itself", () => {
+  for (const when of ["the final read", "a poll"]) {
+    it(`a turn that starts during ${when} is followed to its own end`, async () => {
+      fake.oldRunning = true;
+      fake.list = [{ ...OLD, running: true }];
+      await launch();
+      await openRow();
+      const gate: ReturnType<typeof deferred<unknown>>[] = (fake.loadGate = []);
+      if (when === "a poll") await wait(750);
+      else handlers.updated({ ...OLD, running: false });
+      await settle();
+      expect(gate.length).toBe(1);
+      fake.loadGate = null;
+      // The agent goes on by itself while the answer before is still being read.
+      handlers.updated({ ...OLD, running: true });
+      handlers.agent({ type: "auto_turn", conv_id: "c-old", agent: "codex" });
+      gate[0].resolve(stored("c-old", false, "the answer before"));
+      await settle();
+      await wait(750);
+      await settle();
+      expect(btn("Stop")).not.toBeNull();
+      expect(document.querySelector(".chat")!.textContent).toContain("snapshot v");
+      fake.oldRunning = false;
+      handlers.updated({ ...OLD, running: false });
+      await settle();
+      expect(btn("Stop")).toBeNull();
+      expect(document.querySelector(".chat")!.textContent).toContain("old answer");
+    });
+  }
 });
 
 describe("concurrent chats", () => {
