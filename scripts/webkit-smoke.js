@@ -3,7 +3,7 @@
   const callbacks = [], events = {}, widths = [], switches = [];
   const keys = { toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" };
   const config = {
-    language: "vi", default_agent: window.focusCase === "install" ? "agy" : "codex", last_agent: window.focusCase === "install" ? "agy" : "codex", default_cwd: "/mock",
+    language: window.testLang ?? "vi", default_agent: window.focusCase === "install" ? "agy" : "codex", last_agent: window.focusCase === "install" ? "agy" : "codex", default_cwd: "/mock",
     dock_width: 420, choices: {}, show_quota: true, glass_opacity: 100, autostart: false, auto_update_check: true, mac_push_windows: true, permissions: { claude: "full", codex: "full", agy: "full" },
     hotkey_toggle: keys.toggle, hotkey_new_chat: keys.new_chat, hotkey_model: keys.model,
   };
@@ -66,7 +66,7 @@
           ? ["agy", "codex", "claude"].map(agent => ({ agent, auth_status: "loading", version: null, plan: null, login: "idle" })) : ["agy", "codex", "claude"].map(agent => ({ agent, auth_status: "signed_in", version: "1.0", plan: null, login: "idle" }));
         case "list_conversations": return strict && !deleted && !args.offset && "A".includes(args.query)
           ? [{id:"a",title:"A",agent:"codex",updated_at:Date.now()}] : [];
-        case "delete_conversation": deleted = true; emit("conversation-deleted",args.id); return;
+        case "delete_conversation": deleted = true; emit("conversation-deleted",{id:args.id,rev:1}); return;
         case "load_conversation": return {id:args.id,folder:"/mock",choice:{agent:"codex"},running:false,
           messages:[{seq:1,role:"user",text:"A",images:[],tools:[]},{seq:2,role:"assistant",agent:"codex",text:"answer",images:[],tools:[]}]};
         case "pick_folder": return calls(cmd) === 1 ? "/mock/picked" : calls(cmd) === 2 ? null : new Promise(r => finishFolder = r);

@@ -63,6 +63,9 @@ pub struct ConvSummary {
     pub unread: bool,
     /// Grows with every rename: an entry with a lower one was read before it, and its title may be old.
     pub title_rev: u64,
+    /// Grows with every entry read (and every delete): of two entries of a chat, or an entry and its
+    /// delete, the one with the higher number is the newer, whichever arrives last.
+    pub rev: u64,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -321,10 +324,22 @@ CREATE INDEX IF NOT EXISTS image_path ON message_images(path);
 INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', '0');
 ";
 
+/// The answers of a chat whose end waits to be written, and whether the last one is unread.
+#[derive(Default)]
+struct Ended {
+    seqs: Vec<i64>,
+    unread: bool,
+}
+
 pub struct History {
     db: Mutex<Connection>,
     /// How many renames there were since the app started (changed and read under the `db` lock).
     renames: std::sync::atomic::AtomicU64,
+    /// See `ConvSummary::rev` (taken under the `db` lock).
+    revs: std::sync::atomic::AtomicU64,
+    /// Answers that ended while their end could not be written yet, by chat: every list entry read
+    /// here counts them as ended. Locked after `db`.
+    ended: Mutex<std::collections::HashMap<String, Ended>>,
     /// Tests: make the recorder's writes fail, as a full disk would (all of them, or one kind).
     #[cfg(test)]
     fail: std::sync::atomic::AtomicBool,
@@ -464,6 +479,8 @@ impl History {
         let h = History {
             db: Mutex::new(db),
             renames: Default::default(),
+            revs: Default::default(),
+            ended: Default::default(),
             #[cfg(test)]
             fail: Default::default(),
             #[cfg(test)]
@@ -576,13 +593,17 @@ impl History {
     }
 
     pub fn begin_answer(&self, conv: &str, c: &ConvChoice, now: i64) -> R<i64> {
-        let db = self.db.lock().unwrap();
-        let seq = Self::next_seq(&db, conv)?;
-        db.execute(
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let seq = Self::next_seq(&tx, conv)?;
+        tx.execute(
             "INSERT INTO messages(conv, seq, role, agent, model, effort, status, created_at) VALUES(?1, ?2, 'assistant', ?3, ?4, ?5, 'running', ?6)",
             params![conv, seq, agent_str(c.agent), c.model, c.effort, now],
         )?;
-        Self::touch(&db, conv, now)?;
+        // The list reads this flag; the end of the answer clears it.
+        tx.execute("UPDATE conversations SET running=1 WHERE id=?1", [conv])?;
+        Self::touch(&tx, conv, now)?;
+        tx.commit()?;
         Ok(seq)
     }
 
@@ -765,7 +786,15 @@ impl History {
             params![conv, unread],
         )?;
         Self::touch(&tx, conv, now)?;
-        tx.commit()
+        tx.commit()?;
+        let mut ended = self.ended.lock().unwrap();
+        if let Some(e) = ended.get_mut(conv) {
+            e.seqs.retain(|x| *x != seq);
+            if e.seqs.is_empty() {
+                ended.remove(conv);
+            }
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -894,6 +923,9 @@ impl History {
     }
 
     pub fn set_unread(&self, conv: &str, v: bool) -> R<()> {
+        if let Some(e) = self.ended.lock().unwrap().get_mut(conv) {
+            e.unread = v;
+        }
         self.db.lock().unwrap().execute("UPDATE conversations SET unread=?2 WHERE id=?1", params![conv, v])?;
         Ok(())
     }
@@ -970,16 +1002,39 @@ impl History {
             .optional()
     }
 
-    fn summary_row(&self, r: &rusqlite::Row) -> R<ConvSummary> {
+    fn summary_row(&self, db: &Connection, r: &rusqlite::Row) -> R<ConvSummary> {
+        let id: String = r.get(0)?;
+        let (mut running, mut unread) = (r.get(4)?, r.get(5)?);
+        if let Some(e) = self.ended.lock().unwrap().get(&id) {
+            // Only an answer that has not ended (a newer one) still runs.
+            let mut st = db.prepare("SELECT seq FROM messages WHERE conv=?1 AND status='running'")?;
+            let open: Vec<i64> = st.query_map([&id], |r| r.get(0))?.collect::<R<_>>()?;
+            running = open.iter().any(|seq| !e.seqs.contains(seq));
+            unread = e.unread;
+        }
         Ok(ConvSummary {
-            id: r.get(0)?,
+            id,
             title: r.get(1)?,
             updated_at: r.get(2)?,
             agent: agent_of(&r.get::<_, String>(3)?),
-            running: r.get(4)?,
-            unread: r.get(5)?,
+            running,
+            unread,
             title_rev: self.title_rev(),
+            rev: self.stamp(),
         })
+    }
+
+    /// The number of what happens now (a delete), see `ConvSummary::rev`.
+    pub fn stamp(&self) -> u64 {
+        self.revs.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+
+    /// Answer `seq` ended but its end is not written yet (`finish_with_text` comes later).
+    pub fn end_waits(&self, conv: &str, seq: i64, unread: bool) {
+        let mut ended = self.ended.lock().unwrap();
+        let e = ended.entry(conv.to_string()).or_default();
+        e.seqs.push(seq);
+        e.unread = unread;
     }
 
     /// Conversations, newest first; `query` matches title and question/answer text (not tool output).
@@ -989,22 +1044,20 @@ impl History {
         let order = "ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2";
         if query.trim().is_empty() {
             let mut st = db.prepare(&format!("{cols} {order}"))?;
-            let rows = st.query_map(params![limit, offset], |r| self.summary_row(r))?;
+            let rows = st.query_map(params![limit, offset], |r| self.summary_row(&db, r))?;
             return rows.collect();
         }
         let mut st = db.prepare(&format!(
             "{cols} WHERE c.title_fold LIKE ?3 ESCAPE '\\' OR EXISTS(SELECT 1 FROM messages m WHERE m.conv=c.id AND m.role!='notice' AND m.text_fold LIKE ?3 ESCAPE '\\') {order}"
         ))?;
-        let rows = st.query_map(params![limit, offset, like_pattern(query)], |r| self.summary_row(r))?;
+        let rows = st.query_map(params![limit, offset, like_pattern(query)], |r| self.summary_row(&db, r))?;
         rows.collect()
     }
 
     /// The list entry of one conversation.
     pub fn summary(&self, conv: &str) -> R<Option<ConvSummary>> {
-        self.db
-            .lock()
-            .unwrap()
-            .query_row("SELECT id, title, updated_at, COALESCE((SELECT m.agent FROM messages m WHERE m.conv=c.id AND m.role='assistant' ORDER BY m.seq DESC LIMIT 1), agent), running, unread FROM conversations c WHERE id=?1", [conv], |r| self.summary_row(r))
+        let db = self.db.lock().unwrap();
+        db.query_row("SELECT id, title, updated_at, COALESCE((SELECT m.agent FROM messages m WHERE m.conv=c.id AND m.role='assistant' ORDER BY m.seq DESC LIMIT 1), agent), running, unread FROM conversations c WHERE id=?1", [conv], |r| self.summary_row(&db, r))
             .optional()
     }
 
@@ -1194,6 +1247,7 @@ impl History {
             }
         }
         tx.commit()?;
+        self.ended.lock().unwrap().remove(conv);
         Ok(Some(free))
     }
 
@@ -1253,6 +1307,24 @@ mod tests {
         h.accept("c", AgentKind::Claude, 2, "s-1", true).unwrap();
         assert_eq!(h.pending("c", AgentKind::Claude).unwrap(), vec![(0, 5)]);
         assert_eq!(h.session("c", AgentKind::Claude).unwrap(), Some(("s-2".into(), 0)));
+    }
+
+    #[test]
+    fn a_later_entry_or_delete_has_a_higher_number() {
+        let h = History::open_in_memory().unwrap();
+        for id in ["a", "b"] {
+            h.begin_send(id, "/w", &choice(AgentKind::Codex), "q", &[], 1).unwrap();
+        }
+        let first = h.summary("a").unwrap().unwrap().rev;
+        let list = h.list("", 0, 9).unwrap();
+        assert!(list.iter().all(|s| s.rev > first), "{first} {list:?}");
+        let renamed = h.rename("a", "x").unwrap().unwrap().rev;
+        assert!(list.iter().all(|s| s.rev < renamed));
+        h.delete("a").unwrap().unwrap();
+        let gone = h.stamp();
+        assert!(gone > renamed);
+        h.begin_send("a", "/w", &choice(AgentKind::Codex), "again", &[], 2).unwrap();
+        assert!(h.summary("a").unwrap().unwrap().rev > gone, "the id used again");
     }
 
     #[test]

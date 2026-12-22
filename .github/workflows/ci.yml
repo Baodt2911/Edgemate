@@ -120,3 +120,13 @@ jobs:
         if: matrix.os == 'ubuntu-22.04'
         shell: bash
         run: bash scripts/ci-steps.sh focus-startfallback
+
+      - name: WebKitGTK recent chats and History (Linux, simulated IPC)
+        if: matrix.os == 'ubuntu-22.04'
+        shell: bash
+        run: bash scripts/ci-steps.sh focus-list
+
+      - name: WebKitGTK recent chats and History at 320 px (Linux, simulated IPC)
+        if: matrix.os == 'ubuntu-22.04'
+        shell: bash
+        run: bash scripts/ci-steps.sh focus-list-320

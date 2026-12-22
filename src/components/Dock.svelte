@@ -40,7 +40,7 @@
   import { createTicker } from "#lib/ticker";
   import Recent from "./Recent.svelte";
   import History from "./History.svelte";
-  import { createDrafts, placeInDrafts, removeSummary, upsertSummary, createTitles, cutName } from "#lib/conversations";
+  import { createDrafts, placeInDrafts, byNewest, removeSummary, upsertSummary, createEntries, createTitles, cutName } from "#lib/conversations";
   import { AGENTS, agentMeta } from "#lib/agents";
   import { canSwitchAgent, chipLabel, imagesAllowed, resolveChoice, effortForModel, acceptCatalog, type Choice } from "#lib/picker";
   import { skillRefs } from "#lib/autocomplete";
@@ -123,14 +123,21 @@
   const choice = $derived<Choice | null>(resolveChoice(catalog, convChoice ?? cfg?.choices?.[agent] ?? null) ?? convChoice ?? cfg?.choices?.[agent] ?? null);
   // Saved conversations (☰), and what was typed in each one.
   let convs = $state<api.ConvSummary[]>([]);
+  /** What the search in History found (the recent row always shows `convs`). */
+  let found = $state<api.ConvSummary[]>([]);
   let historyOpen = $state(false);
   /** The title is being edited. */
   let renaming = $state<{ id: string; from: string; text: string } | null>(null);
   let titleInput = $state<HTMLInputElement>();
   let histQuery = $state("");
+  const listed = $derived(histQuery ? found : convs);
   let histTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The matches are asked for again after a change (a later change does not put it off). */
+  let matchTimer: ReturnType<typeof setTimeout> | undefined;
   // The list answers one query at a time: older answers and pages are dropped.
   let histGen = 0;
+  /** The same for the whole list, which a search does not replace. */
+  let allGen = 0;
   let histOffset = 0;
   let histPaging = false;
   /** The last page came back short: nothing more to read for this query. */
@@ -196,6 +203,8 @@
   let chat = $state<ChatState>(createChat(crypto.randomUUID()));
   /** The saved title of a chat (kept by id: another chat on screen never shows it). */
   const freshTitle = createTitles();
+  const entries = createEntries();
+  const freshEntry = (s: api.ConvSummary) => entries.newest(freshTitle(s));
   let named = $state<{ id: string; title: string } | null>(null);
   const chatTitle = $derived((named?.id === chat.convId && named.title) || chat.messages[0]?.text.slice(0, 42) || t("newChat", lang));
   let composer: Composer;
@@ -486,6 +495,16 @@
       if (e.type === "approval") scrollToEnd();
       return;
     }
+    // The agent goes on by itself while the turn before is still being read: that read is too old,
+    // the new turn is followed.
+    if (e.type === "auto_turn" && e.conv_id === chat.convId && (following === e.conv_id || finalizing === e.conv_id)) {
+      stopFollowing(false);
+      finalizing = null;
+      lateResults = [];
+      followedTurn = null; // not read yet: a Stop goes to whatever turn the chat runs
+      follow(e.conv_id);
+      return;
+    }
     if (following === e.conv_id) {
       if (e.type === "turn_end" || e.type === "error") stopFollowing(true);
       return;
@@ -581,12 +600,16 @@
     un.push(api.onCatalogUpdated(keepCatalog));
     un.push(api.onConversationUpdated((raw) => {
       const s = freshTitle(raw);
+      if (entries.newest(s) !== s) return; // read before one already shown, or before its chat was deleted
       saved.add(s.id);
       if (s.id === chat.convId) named = { id: s.id, title: s.title };
       if (following === s.id && !s.running) stopFollowing(true);
-      // A search shows Rust's matches: another chat finishing asks again rather than joining.
-      if (histQuery) { clearTimeout(histTimer); histTimer = setTimeout(() => refreshList(Math.max(50, convs.length)), 300); }
-      else { convs = upsertSummary(convs, s); upserts.push(s); }
+      convs = upsertSummary(convs, s);
+      upserts.push(s);
+      if (!histQuery) return;
+      // A search shows Rust's matches: those shown change at once, which chats match is asked again.
+      if (found.some((x) => x.id === s.id)) found = upsertSummary(found, s);
+      matchTimer ??= setTimeout(() => { matchTimer = undefined; void refreshList(Math.max(50, found.length)); }, 300);
     }));
     un.push(api.onContextUpdated((c) => { if (c.conv_id === chat.convId && c.agent === agent) ctxState = c; }));
     un.push(api.onQuotaUpdated((q) => (quotas = putBy(quotas, q))));
@@ -598,9 +621,11 @@
     api.quotaStates().then((l) => (quotas = l)).catch(() => {});
     api.providerStatus().then((l) => { providers = l.reduce((acc, p) => (announced.has(p.agent) ? acc : putBy(acc, p)), providers); }).catch(() => {});
     for (const a of AGENTS) api.installHint?.(a.kind)?.then((h) => (installHints = { ...installHints, [a.kind]: h })).catch(() => {});
-    un.push(api.onConversationDeleted((id) => {
+    un.push(api.onConversationDeleted((id, rev) => {
       sendings.deleted(id);
+      entries.deleted(id, rev);
       convs = removeSummary(convs, id);
+      found = removeSummary(found, id);
       dropUnshownImages(); // images of a deleted chat go; the chat on screen keeps its own
       if (id === "*" || id === opening) { openSeq++; opening = null; }
       if (id === "*") {
@@ -613,7 +638,7 @@
       // The loaded rows moved up: ask again for the same window (once for a burst of deletes),
       // so the next page starts right.
       clearTimeout(listTimer);
-      const keep = Math.max(50, convs.length);
+      const keep = Math.max(50, listed.length);
       listTimer = setTimeout(() => refreshList(keep), 50);
       if (id === "*" || id === chat.convId) startFresh(pickUnsent());
       void acquireLease(false);
@@ -848,26 +873,33 @@
   }
   /** Read the first `limit` rows again (in pages Rust accepts); entries that arrived meanwhile win. */
   async function refreshList(limit = 50) {
-    const gen = ++histGen;
+    const q = histQuery, gen = ++histGen;
+    const all = q ? 0 : ++allGen;
+    const live = () => (q ? gen === histGen : all === allGen);
     histReady = false;
-    upserts = [];
+    if (!q) upserts = [];
     let rows: api.ConvSummary[] = [];
     try {
       while (rows.length < limit) {
-        const page = await api.listConversations(histQuery, rows.length, Math.min(200, limit - rows.length));
-        if (gen !== histGen) return;
-        rows = rows.concat(page.map(freshTitle));
+        const page = await api.listConversations(q, rows.length, Math.min(200, limit - rows.length));
+        if (!live()) return;
+        rows = rows.concat(page);
         if (page.length === 0 || page.length < Math.min(200, limit - (rows.length - page.length))) break;
       }
     } catch {
       return;
     }
-    if (gen !== histGen) return;
+    if (!live()) return;
+    const shown = rows.map(freshEntry).filter((s) => s !== null).sort(byNewest);
+    for (const s of shown) saved.add(s.id);
+    if (q) found = shown;
+    else {
+      convs = upserts.map(freshEntry).filter((s) => s !== null).reduce(upsertSummary, shown);
+      upserts = [];
+    }
+    if (gen !== histGen) return; // a search began meanwhile: its pages are read next
     histOffset = rows.length;
     histEnd = rows.length < limit;
-    for (const s of rows) saved.add(s.id);
-    convs = histQuery ? rows : upserts.reduce(upsertSummary, rows);
-    upserts = [];
     histReady = true;
   }
   function moreList() {
@@ -876,15 +908,18 @@
     const gen = histGen;
     api.listConversations(histQuery, histOffset, 50).then((page) => {
       if (gen !== histGen) return;
-      const l = page.map(freshTitle);
-      histOffset += l.length;
-      if (l.length < 50) histEnd = true;
+      const l = page.map(freshEntry).filter((s) => s !== null);
+      histOffset += page.length;
+      if (page.length < 50) histEnd = true;
       for (const s of l) saved.add(s.id);
-      const have = new Set(convs.map((c) => c.id));
-      convs = [...convs, ...l.filter((c) => !have.has(c.id))];
+      const have = new Set(listed.map((c) => c.id));
+      const longer = [...listed, ...l.filter((c) => !have.has(c.id))];
+      if (histQuery) found = longer;
+      else convs = longer;
     }).catch(() => {}).finally(() => (histPaging = false));
   }
   function searchList(q: string) {
+    if (!histQuery) found = convs; // shown until the first matches are read
     histQuery = q;
     histGen++; // answers to the old query (and its pages) are dropped from now on
     histReady = false;
@@ -1010,6 +1045,13 @@
     // layer replaces History (a layer that wants the keyboard takes it after it mounts).
     restore(".hist");
     historyOpen = false;
+    if (!histQuery) return;
+    // The search ends with the panel.
+    histQuery = "";
+    clearTimeout(histTimer);
+    clearTimeout(matchTimer);
+    matchTimer = undefined;
+    void refreshList();
   }
   /** Show a saved conversation (a running one keeps streaming into it). */
   async function openConv(id: string, restoring?: number) {
@@ -1764,7 +1806,7 @@
   {#if unsavedChats.includes(chat.convId)}
     <div class="toast persist unsaved" role="status">{t("history_unsaved", lang)}</div>
   {/if}
-  {#if !histQuery}<Recent {lang} items={convs} current={chat.convId} onopen={openConv} />{/if}
+  <Recent {lang} items={convs} current={chat.convId} onopen={openConv} safe={editor} />
   <div class="chat" bind:this={chatEl}>
     {#if chat.messages.length === 0}
       <div class="empty">
@@ -1830,7 +1872,7 @@
   {#if historyOpen}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="pickback" data-focus="keep" onclick={() => closeHistory()}></div>
-    <History {lang} items={convs} current={chat.convId} query={histQuery} onquery={searchList} onopen={openConv} ondelete={removeConv} ondeleteall={removeAll} onmore={moreList} hasMore={!histEnd} />
+    <History {lang} items={listed} current={chat.convId} query={histQuery} onquery={searchList} onopen={openConv} ondelete={removeConv} ondeleteall={removeAll} onmore={moreList} hasMore={!histEnd} />
   {/if}
   {#if settingsOpen && cfg}
     <Settings initialTab={settingsTab} {lang} {cfg} {providers} {bounds} glassAvailable={glassKind === "native" || (glassKind === "image" && bg !== null)} bind:confirming={logoutAsk} resetTick={hideTick} onrecording={(on) => (recording = on)} onglasspreview={(v) => (glassPreview = v)} onclose={closeSettings} onconfig={applyCfg} onprovider={(p) => (providers = putBy(providers, p))} onlogin={startLogin} oncancel={stopLogin} ontoast={(m) => showToast(m, 4000)} hints={installHints} />

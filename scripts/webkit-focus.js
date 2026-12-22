@@ -49,7 +49,7 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
       if (cmd === "save_attachment") return "/mock/test.png";
       if (cmd === "send_prompt") current = { id: args.convId, agent: args.agent, title: args.text, updated_at: Date.now(), running: false, unread: false };
       if (cmd === "list_conversations" && current && !args.offset) {
-        return withOldChat ? [current, { ...current, id: "old", title: "Earlier question" }] : [current];
+        return withOldChat ? [current, { ...current, id: "old", title: "Earlier question", updated_at: current.updated_at - 60000 }] : [current];
       }
       if (cmd === "load_conversation" && withOldChat) {
         const old = args.id === "old";
@@ -73,7 +73,15 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     const ago = [Date.now() - 1000, Date.now() - 2000, Date.now() - 3000, midnight - 0.3 * day, midnight - 0.6 * day, midnight - 3 * day, midnight - 20 * day];
     const rows = ["Fix crash when closing history", "Write plan 6A focus", "Compare Tauri and Electron", "Responsive toolbar under the chat box",
       "Dragging dock width is not smooth", "Model popover is clipped", "A very long title to check text truncation at the end of the line"].map((title, i) =>
-      ({ id: "c" + i, title, agent: agents[i % 3], updated_at: ago[i], running: false, unread: i === 0 }));
+      ({ id: "c" + i, title, agent: agents[i % 3], updated_at: ago[i], running: i === 1, unread: i === 0 }));
+    // Sorted by time, like Rust's list (the day groups need it).
+    window.longList = () => {
+      for (let i = 0; i < 23; i++) rows.push({ ...rows[3 + (i % 4)], id: "more" + i, title: "An older chat with quite a long title " + i });
+      rows.sort((a, b) => b.updated_at - a.updated_at);
+    };
+    // One chat changes in Rust and its new entry reaches the dock (returns the entry before).
+    window.changeRow = (id, change) => { const i = rows.findIndex(r => r.id === id), old = rows[i]; rows[i] = { ...old, ...change }; emit("conversation-updated", rows[i]); return old; };
+    window.setRunning = (running) => { rows[1] = { ...rows[1], running }; emit("conversation-updated", rows[1]); };
     ipc.invoke = async (cmd, args) => cmd === "list_conversations" ? (args.offset ? [] : rows) : invoke(cmd, args);
   }
   const box = q("textarea");
@@ -110,7 +118,7 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     await press("load", q(".history-toggle"), () => all(".hist .row").length === 7);
     key("Escape");
     await until("closed", () => !q(".hist") && document.activeElement === box);
-    await until("recent chips", () => all(".recent .chip").length === 4);
+    await until("recent chips", () => all(".recent .chip").length === 7);
     all(".recent .chip").forEach(c => oneLine(c, "recent chip"));
     if (q(".recent").getBoundingClientRect().right > innerWidth + 1) throw Error("recent row outside the dock");
     await press("history", q(".history-toggle"), () => q(".hist input") === document.activeElement && all(".hist .row").length === 7);
@@ -119,13 +127,149 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     if (panel.left < 0 || panel.right > innerWidth) throw Error("history panel outside the dock");
     if (all(".hist .grp").length !== 4) throw Error("day groups");
     for (const row of all(".hist .row")) if (row.scrollWidth > row.clientWidth + 1) throw Error("row overflows");
+    // A running chat shows a blinking dot, beside the time in History. The dot only fades: it keeps its size
+    // and has nothing around it. Both lists use the same `pulse`.
+    const plainDot = (dot) => ["::before", "::after"].every(p => getComputedStyle(dot, p).content === "none") && getComputedStyle(dot).boxShadow === "none" && dot.offsetWidth === 7 && dot.offsetHeight === 7;
+    const blinks = (dot) => {
+      const anims = dot.getAnimations();
+      if (anims.length !== 1 || anims[0].animationName !== "pulse" || !plainDot(dot)) return false;
+      const look = (ms) => { anims[0].currentTime = ms; const c = getComputedStyle(dot); return [+c.opacity, c.transform]; };
+      const [dim, bright] = [look(0), look(600)];
+      return bright[0] === 1 && dim[0] < 0.5 && bright[1] === "none" && dim[1] === "none";
+    };
+    const running = all(".hist .open")[1], mark = running.querySelector(".dot.run");
+    if (all(".hist .dot.run").length !== 1 || !mark || !blinks(mark) || !running.querySelector(".time")) throw Error("no plain blinking dot beside the time in History");
+    if (q(".hist .dot.unread").getAnimations().length) throw Error("the unread dot moves");
     document.title = "SNAP history";
     await wait(250);
     await press("filter", all(".hist .filters button")[2], () => all(".hist .row").length === 2 && document.activeElement === q(".hist input"));
     await press("all", all(".hist .filters button")[0], () => all(".hist .row").length === 7);
     key("Escape");
     await until("closed", () => !q(".hist") && document.activeElement === box);
+    // The recent row: the running mark, and a plain wheel that reaches the last chat.
+    const row = q(".recent"), chips = all(".recent .chip"), last = chips[chips.length - 1];
+    const dots = [...all(".recent .agdot")];
+    if (!blinks(dots[1])) throw Error("the running chat's dot is not a plain blinking dot");
+    if (dots.some((d, i) => i !== 1 && (d.getAnimations().length || !plainDot(d)))) throw Error("a chat that is not running has a blinking or decorated dot");
+    // Running or not, the chip is as wide and its title stands at the same place.
+    const place = () => { const c = all(".recent .chip")[1], r = c.getBoundingClientRect(), t = c.querySelector(".chiplabel").getBoundingClientRect(); return [r.left, r.width, r.height, t.left, t.width].join(" "); };
+    const asRunning = place();
+    window.setRunning(false);
+    await until("the chat ended", () => !q(".recent .agdot.run"));
+    if (all(".recent .agdot")[1].getAnimations().length) throw Error("the dot of an ended chat still blinks");
+    if (place() !== asRunning) throw Error("the running dot moves its chip: " + asRunning + " / " + place());
+    window.setRunning(true);
+    await until("the chat runs again", () => q(".recent .agdot.run"));
+    const end = row.scrollWidth - row.clientWidth;
+    if (end < 100) throw Error("the recent row has nothing to scroll");
+    document.title = "SNAP ov-recent";
+    await wait(250);
+    const clear = (what) => {
+      // The row fades over its last 22 px, and cuts what sticks out above it (the focus ring: 2 px).
+      const c = last.getBoundingClientRect(), r = row.getBoundingClientRect();
+      if (c.right > r.right - 22 || c.top < r.top + 3) throw Error(what + ": the last chip is faded or cut");
+    };
+    const at = row.getBoundingClientRect();
+    for (let i = 0; i < 6 && row.scrollLeft < end - 1; i++) {
+      document.title = ["WHEEL", Math.round(at.x + 60), Math.round(at.y + at.height / 2), i].join(" ");
+      await wait(350);
+    }
+    if (row.scrollLeft < end - 1) throw Error("a wheel does not scroll the recent row: " + row.scrollLeft + " of " + end);
+    clear("after the wheel");
+    row.scrollLeft = 0;
+    last.focus();
+    await wait(300);
+    clear("with the keyboard focus");
+    document.title = "SNAP ov-recent-end";
+    await wait(250);
+    box.focus();
+    row.scrollLeft = 0;
+    await wait(100);
     await press("recent", all(".recent .chip")[1], () => q(".ai") && document.activeElement === box);
+    // However long the list, the filters keep their height.
+    window.longList();
+    await press("long list", q(".history-toggle"), () => all(".hist .row").length === 30);
+    document.title = "SNAP ov-filters-long";
+    await wait(250);
+    const filters = q(".hist .filters").getBoundingClientRect();
+    for (const b of all(".hist .filters button")) {
+      const r = b.getBoundingClientRect();
+      // Sideways the row scrolls: with a wide font the last one may start past the edge.
+      if (r.height < 24 || r.top < filters.top || r.bottom > filters.bottom) throw Error("a long list cuts the filter " + b.textContent + ": " + r.height + " px");
+    }
+    key("Escape");
+    await until("closed after the long list", () => !q(".hist") && document.activeElement === box);
+    // The keyboard through eight chats with long titles: each chip it stops at is wholly visible.
+    const nav = q(".recent"), eight = () => [...all(".recent .chip")], now = () => document.activeElement;
+    const whole = (what) => {
+      const c = now().getBoundingClientRect(), r = nav.getBoundingClientRect();
+      if (c.left < r.left + 2 || c.right > r.right - 22) throw Error(what + ": the focused chip is cut: " + [c.left, c.right, r.right].map(Math.round));
+    };
+    if (eight().length !== 8 || nav.scrollWidth < 2 * innerWidth) throw Error("eight long chips expected");
+    nav.scrollLeft = 0;
+    eight()[0].focus();
+    await wait(100);
+    for (const [name, stops] of [["Tab", [1, 2, 3, 4, 5, 6, 7]], ["shift+Tab", [6, 5, 4, 3, 2, 1, 0]]]) {
+      for (const i of stops) {
+        key(name);
+        await until(name + " to chip " + i, () => now() === eight()[i]);
+        await wait(60);
+        whole(name + " to chip " + i);
+      }
+    }
+    // A chat before the focused one gets a longer title in place: its chip grows, the focused one stays in view.
+    const [firstChat, focusedChat] = [eight()[0].dataset.chat, eight()[2].dataset.chat];
+    const { title } = window.changeRow(firstChat, { title: "A" });
+    await until("the short title", () => eight()[0].textContent.trim() === "A");
+    nav.scrollLeft = 0;
+    eight()[2].focus();
+    await wait(100);
+    whole("before the rename");
+    let left = 0;
+    eight()[2].addEventListener("blur", () => left++);
+    window.changeRow(firstChat, { title });
+    await until("the long title", () => eight()[0].textContent.trim() === title);
+    await wait(60);
+    whole("after a rename before it");
+    if (left || now() !== eight()[2] || now().dataset.chat !== focusedChat) throw Error("a rename moved the focus");
+    // Chats that start while a chip has the focus: it is never dropped, not even for a moment.
+    let dropped = 0;
+    const onDrop = (e) => { if (!e.relatedTarget) dropped++; };
+    document.addEventListener("focusout", onDrop);
+    const chatOf = (el) => el.closest("[data-chat]")?.dataset.chat;
+    const ids = () => eight().map(chatOf);
+    const lastId = ids()[7];
+    eight()[7].focus();
+    window.changeRow(lastId, { running: true, updated_at: Date.now() });
+    await until("the focused chip moved to the start", () => ids()[0] === lastId && now() === eight()[0]);
+    await wait(60);
+    whole("moved to the start");
+    eight()[1].focus();
+    const second = ids()[1], third = ids()[7];
+    window.changeRow(third, { running: true, updated_at: Date.now() + 1 });
+    await until("another chat came first", () => ids()[0] === third && chatOf(now()) === second);
+    await wait(60);
+    whole("pushed on by another chat");
+    eight()[7].focus();
+    const pushedOut = ids()[7];
+    window.changeRow("more22", { running: true, updated_at: Date.now() + 2 });
+    await until("the focused chip left the row", () => !ids().includes(pushedOut) && now() === box);
+    // The same in History: a row that goes to another day, and one the agent filter drops.
+    await press("history for the focus", q(".history-toggle"), () => q(".hist input") === now() && all(".hist .row").length === 30);
+    const open = (id) => q('.hist [data-chat="' + id + '"] .open');
+    open("c5").focus();
+    window.changeRow("c5", { running: true, updated_at: Date.now() + 3 });
+    await until("the row moved to today", () => all(".hist .row")[0].dataset.chat === "c5" && now() === open("c5"));
+    await press("filter for the focus", all(".hist .filters button")[1], () => all(".hist .row").length < 30);
+    const kept = all(".hist .row")[0].dataset.chat;
+    open(kept).focus();
+    window.changeRow(kept, { agent: "codex" });
+    await until("the filtered row left", () => !open(kept) && now() === q(".hist input"));
+    document.removeEventListener("focusout", onDrop);
+    if (dropped) throw Error("the focus was dropped " + dropped + " times while the lists changed");
+    await wait(140);
+    key("Escape");
+    await until("closed after the focus checks", () => !q(".hist") && now() === box);
     // Settings covers the whole dock: nothing of the chat chrome may show through its tab bar.
     emit("open-settings");
     await until("settings", () => q(".settings"));

@@ -9,7 +9,7 @@ set -euo pipefail
 
 ALL_STEPS="versions npm-ci svelte-check frontend-tests rust-tests rust-build"
 # WebKitGTK on Xvfb with mocked IPC. It says nothing about WebView2 or WKWebView.
-LINUX_STEPS="workflow-checks frontend-build webkit-smoke focus-preview focus-approval focus-welcome focus-welcome-320 focus-install focus-install-320 focus-startfallback"
+LINUX_STEPS="workflow-checks frontend-build webkit-smoke focus-preview focus-approval focus-welcome focus-welcome-320 focus-install focus-install-320 focus-startfallback focus-list focus-list-320"
 
 run_step() {
   printf '\n==> %s\n' "$1"
@@ -43,6 +43,8 @@ run_step() {
     focus-install) EDGE_CASE=install npm run test:focus ;;
     focus-install-320) EDGE_WIDTH=320 EDGE_CASE=install npm run test:focus ;;
     focus-startfallback) EDGE_CASE=startfallback npm run test:focus ;;
+    focus-list) EDGE_CASE=list npm run test:focus ;;
+    focus-list-320) EDGE_WIDTH=320 EDGE_CASE=list npm run test:focus ;;
     *) printf 'ci-steps: unknown step %s\n' "$1" >&2; exit 2 ;;
   esac
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { createTitles, cutName, upsertSummary, removeSummary, createDrafts, relativeTime } from "./conversations";
+import { createEntries, createTitles, cutName, upsertSummary, removeSummary, createDrafts, relativeTime } from "./conversations";
 import type { ConvSummary } from "./api";
 
 const s = (id: string, updated_at: number, extra: Partial<ConvSummary> = {}): ConvSummary => ({ id, title: id, updated_at, agent: "codex", running: false, unread: false, ...extra });
@@ -26,6 +26,19 @@ describe("conversation list", () => {
     expect(fresh(s("a", 1, { title: "mine", title_rev: 1 })).title).toBe("mine");
     expect(fresh(s("a", 2, { title: "auto", title_rev: 0, running: true }))).toMatchObject({ title: "mine", title_rev: 1, running: true, updated_at: 2 });
     expect(fresh(s("b", 1, { title: "other", title_rev: 0 })).title).toBe("other");
+  });
+  it("of two entries of a chat the later read one counts, whichever arrives last", () => {
+    const e = createEntries();
+    const running = s("a", 1, { running: true, rev: 5 });
+    expect(e.newest(running)).toBe(running);
+    expect(e.newest(s("a", 9, { rev: 4 }))).toBe(running);
+    const ended = s("a", 1, { rev: 6 }); // the same millisecond
+    expect(e.newest(ended)).toBe(ended);
+    e.deleted("a", 8);
+    expect(e.newest(s("a", 9, { rev: 7 }))).toBeNull();
+    const again = s("a", 1, { rev: 9 });
+    expect(e.newest(again)).toBe(again);
+    expect(e.newest(s("b", 1, { rev: 1 }))).not.toBeNull();
   });
   it("a name is cut by characters, not by UTF-16 units", () => {
     expect([...cutName("😀".repeat(70))].length).toBe(60);

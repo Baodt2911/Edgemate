@@ -96,7 +96,7 @@ def check_ci(ci_path=CI_PATH, steps_path=STEPS_PATH, local_path=LOCAL_PATH) -> N
                      "npm run test -- --maxWorkers=50%", "npm run test:webkit", "/usr/bin/python3 scripts/check-workflows.py"]:
         assert required in steps_text, f"ci-steps.sh missing required command: {required}"
     assert "npx vitest run" not in steps_text
-    for case in ("preview", "approval", "welcome"):
+    for case in ("preview", "approval", "welcome", "list"):
         assert f"focus-{case}" in linux_steps, f"ci-steps.sh missing the {case} focus case"
     # Each focus-<case>[-<width>] step runs exactly that case (at that width).
     for name in linux_steps:

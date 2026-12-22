@@ -59,6 +59,10 @@ def main():
             png = base64.b64encode(icon.read_bytes()).decode("ascii")
             script = f"window.previewImage = 'data:image/png;base64,{png}';\n" + script
         script = f"window.focusCase = '{case}';\n" + (root / "scripts/webkit-focus.js").read_text(encoding="utf-8") + "\n" + script
+    if os.getenv("EDGE_LANG"):
+        if os.environ["EDGE_LANG"] not in ("vi", "en"):
+            raise ValueError(os.environ["EDGE_LANG"])
+        script = f"window.testLang = '{os.environ['EDGE_LANG']}';\n" + script
     if os.getenv("EDGE_LONG") or os.getenv("EDGE_RESTORE") or os.getenv("EDGE_CASE") == "actions":
         png = base64.b64encode((root / "src-tauri/icons/128x128.png").read_bytes()).decode("ascii")
         script = f"window.previewImage = 'data:image/png;base64,{png}';\n" + ((root / "scripts/webkit-long.js").read_text() if os.getenv("EDGE_LONG") else "") + "\n" + script
@@ -164,16 +168,16 @@ def main():
             xtest.fake_input(x, X.KeyRelease, v)
             xtest.fake_input(x, X.KeyRelease, ctrl)
             x.sync()
-        if title.startswith(("KEY Escape ", "KEY Tab ", "KEY Return ", "KEY ctrl+Return ")):
+        if title.startswith(("KEY Escape ", "KEY Tab ", "KEY Return ", "KEY ctrl+Return ", "KEY shift+Tab ")):
             name = title.split()[1]
-            ctrl = name.startswith("ctrl+")
-            code = x.keysym_to_keycode(XK.string_to_keysym(name.removeprefix("ctrl+")))
-            if ctrl:
-                xtest.fake_input(x, X.KeyPress, x.keysym_to_keycode(XK.XK_Control_L))
+            held = XK.XK_Control_L if name.startswith("ctrl+") else XK.XK_Shift_L if name.startswith("shift+") else None
+            code = x.keysym_to_keycode(XK.string_to_keysym(name.split("+")[-1]))
+            if held:
+                xtest.fake_input(x, X.KeyPress, x.keysym_to_keycode(held))
             xtest.fake_input(x, X.KeyPress, code)
             xtest.fake_input(x, X.KeyRelease, code)
-            if ctrl:
-                xtest.fake_input(x, X.KeyRelease, x.keysym_to_keycode(XK.XK_Control_L))
+            if held:
+                xtest.fake_input(x, X.KeyRelease, x.keysym_to_keycode(held))
             x.sync()
         if title.startswith("TYPE "):
             for char in title.split()[1]:
@@ -187,6 +191,15 @@ def main():
             xtest.fake_input(x, X.MotionNotify, x=left + int(px), y=top + int(py))
             xtest.fake_input(x, X.ButtonPress, 1)
             xtest.fake_input(x, X.ButtonRelease, 1)
+            x.sync()
+        if title.startswith("WHEEL "):
+            # Three notches down of a plain mouse wheel (X button 5).
+            _, px, py, _ = title.split()
+            _, left, top = window.get_window().get_origin()
+            xtest.fake_input(x, X.MotionNotify, x=left + int(px), y=top + int(py))
+            for _ in range(3):
+                xtest.fake_input(x, X.ButtonPress, 5)
+                xtest.fake_input(x, X.ButtonRelease, 5)
             x.sync()
         if title.startswith("DBLCLICK "):
             _, px, py, _ = title.split()
