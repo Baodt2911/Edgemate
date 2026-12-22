@@ -1002,6 +1002,20 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_the_agent_starts_by_itself_shows_as_running_in_the_list_until_it_ends() {
+        let h = hist();
+        let r = rec(&h);
+        send(&h, &r, AgentKind::Claude, "q", &[session(AgentKind::Claude, "s-1"), ev("accepted"), delta("first"), ev("end")]);
+        assert!(!h.list("", 0, 10).unwrap()[0].running);
+        r.begin_auto_turn("c", AgentKind::Claude, 5).expect("recorded");
+        assert!(h.list("", 0, 10).unwrap()[0].running, "the list says the chat answers");
+        assert!(h.summary("c").unwrap().unwrap().running, "and so does the entry sent to the dock");
+        let s = r.on_event(&ev("end"), 7).expect("list entry changed");
+        assert!(!s.running);
+        assert!(!h.list("", 0, 10).unwrap()[0].running);
+    }
+
+    #[test]
     fn a_turn_the_agent_starts_by_itself_is_recorded_as_an_answer_with_a_notice() {
         let h = hist();
         let r = rec(&h);

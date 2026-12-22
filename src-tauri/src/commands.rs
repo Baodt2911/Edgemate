@@ -636,6 +636,10 @@ async fn on_idle(app: &AppHandle, recorder: &Recorder, dropped: &mut HashSet<Str
             dropped.insert(conv_id.clone());
             return;
         }
+        // Like a send: the lists show at once that this chat answers.
+        if let Ok(Some(s)) = app.state::<Hist>().history.summary(conv_id) {
+            let _ = app.emit("conversation-updated", s);
+        }
     } else if !conv.is_empty() && dropped.contains(&conv) {
         // A turn that could not be opened: nothing of it may land in another answer.
         if matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. }) {

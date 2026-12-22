@@ -533,13 +533,17 @@ impl History {
     }
 
     pub fn begin_answer(&self, conv: &str, c: &ConvChoice, now: i64) -> R<i64> {
-        let db = self.db.lock().unwrap();
-        let seq = Self::next_seq(&db, conv)?;
-        db.execute(
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let seq = Self::next_seq(&tx, conv)?;
+        tx.execute(
             "INSERT INTO messages(conv, seq, role, agent, model, effort, status, created_at) VALUES(?1, ?2, 'assistant', ?3, ?4, ?5, 'running', ?6)",
             params![conv, seq, agent_str(c.agent), c.model, c.effort, now],
         )?;
-        Self::touch(&db, conv, now)?;
+        // The list reads this flag; the end of the answer clears it.
+        tx.execute("UPDATE conversations SET running=1 WHERE id=?1", [conv])?;
+        Self::touch(&tx, conv, now)?;
+        tx.commit()?;
         Ok(seq)
     }
 
