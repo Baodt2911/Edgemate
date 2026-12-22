@@ -1806,7 +1806,7 @@
   {#if unsavedChats.includes(chat.convId)}
     <div class="toast persist unsaved" role="status">{t("history_unsaved", lang)}</div>
   {/if}
-  <Recent {lang} items={convs} current={chat.convId} onopen={openConv} />
+  <Recent {lang} items={convs} current={chat.convId} onopen={openConv} safe={editor} />
   <div class="chat" bind:this={chatEl}>
     {#if chat.messages.length === 0}
       <div class="empty">

@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { tick, untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import { t, type Lang } from "#lib/i18n";
   import { agentMeta } from "#lib/agents";
   import { relativeTime, groupByDay } from "#lib/conversations";
   import { AGENTS } from "#lib/agents";
+  import { holdFocus } from "#lib/holdFocus";
   import type { ConvSummary } from "#lib/api";
 
   let { lang, items, current, query, onquery, onopen, ondelete, ondeleteall, onmore, hasMore = false }: {
@@ -23,6 +25,13 @@
   const groups = $derived(groupByDay(visible, now));
   const dayLabel = { today: "dayToday", yesterday: "dayYesterday", week: "dayWeek", older: "dayOlder" } as const;
   let rowsEl: HTMLElement;
+  const order = $derived(groups.map((g) => g.key + ": " + g.items.map((s) => s.id).join(" ")).join("; "));
+  // Before rows are moved (also to another day) or removed: the search field holds the focus meanwhile.
+  $effect.pre(() => {
+    void order;
+    const back = untrack(() => holdFocus(rowsEl, () => searchEl));
+    if (back) void tick().then(() => back()?.scrollIntoView({ block: "nearest" }));
+  });
   // A filter can leave too few rows to scroll, so the next page would never be asked for.
   $effect(() => {
     void visible.length;
@@ -49,7 +58,7 @@
       <div class="grp">{t(dayLabel[g.key], lang)}</div>
     {#each g.items as s (s.id)}
       {@const a = agentMeta(s.agent)}
-      <div class="row" class:cur={s.id === current}>
+      <div class="row" class:cur={s.id === current} data-chat={s.id}>
         <button class="open" type="button" onclick={() => onopen(s.id)}>
           <img class="agico" class:inv={a.invert} src={a.icon} alt="" />
           <span class="title">{s.title || t("newChat", lang)}</span>

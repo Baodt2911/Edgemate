@@ -76,9 +76,11 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
       ({ id: "c" + i, title, agent: agents[i % 3], updated_at: ago[i], running: i === 1, unread: i === 0 }));
     // Sorted by time, like Rust's list (the day groups need it).
     window.longList = () => {
-      for (let i = 0; i < 23; i++) rows.push({ ...rows[3 + (i % 4)], id: "more" + i, title: "An older chat " + i });
+      for (let i = 0; i < 23; i++) rows.push({ ...rows[3 + (i % 4)], id: "more" + i, title: "An older chat with quite a long title " + i });
       rows.sort((a, b) => b.updated_at - a.updated_at);
     };
+    // One chat changes in Rust and its new entry reaches the dock.
+    window.changeRow = (id, change) => { const i = rows.findIndex(r => r.id === id); rows[i] = { ...rows[i], ...change }; emit("conversation-updated", rows[i]); };
     window.setRunning = (running) => { rows[1] = { ...rows[1], running }; emit("conversation-updated", rows[1]); };
     ipc.invoke = async (cmd, args) => cmd === "list_conversations" ? (args.offset ? [] : rows) : invoke(cmd, args);
   }
@@ -196,6 +198,62 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
     }
     key("Escape");
     await until("closed after the long list", () => !q(".hist") && document.activeElement === box);
+    // The keyboard through eight chats with long titles: each chip it stops at is wholly visible.
+    const nav = q(".recent"), eight = () => [...all(".recent .chip")], now = () => document.activeElement;
+    const whole = (what) => {
+      const c = now().getBoundingClientRect(), r = nav.getBoundingClientRect();
+      if (c.left < r.left + 2 || c.right > r.right - 22) throw Error(what + ": the focused chip is cut: " + [c.left, c.right, r.right].map(Math.round));
+    };
+    if (eight().length !== 8 || nav.scrollWidth < 2 * innerWidth) throw Error("eight long chips expected");
+    nav.scrollLeft = 0;
+    eight()[0].focus();
+    await wait(100);
+    for (const [name, stops] of [["Tab", [1, 2, 3, 4, 5, 6, 7]], ["shift+Tab", [6, 5, 4, 3, 2, 1, 0]]]) {
+      for (const i of stops) {
+        key(name);
+        await until(name + " to chip " + i, () => now() === eight()[i]);
+        await wait(60);
+        whole(name + " to chip " + i);
+      }
+    }
+    // Chats that start while a chip has the focus: it is never dropped, not even for a moment.
+    let dropped = 0;
+    const onDrop = (e) => { if (!e.relatedTarget) dropped++; };
+    document.addEventListener("focusout", onDrop);
+    const chatOf = (el) => el.closest("[data-chat]")?.dataset.chat;
+    const ids = () => eight().map(chatOf);
+    const lastId = ids()[7];
+    eight()[7].focus();
+    window.changeRow(lastId, { running: true, updated_at: Date.now() });
+    await until("the focused chip moved to the start", () => ids()[0] === lastId && now() === eight()[0]);
+    await wait(60);
+    whole("moved to the start");
+    eight()[1].focus();
+    const second = ids()[1], third = ids()[7];
+    window.changeRow(third, { running: true, updated_at: Date.now() + 1 });
+    await until("another chat came first", () => ids()[0] === third && chatOf(now()) === second);
+    await wait(60);
+    whole("pushed on by another chat");
+    eight()[7].focus();
+    const pushedOut = ids()[7];
+    window.changeRow("more22", { running: true, updated_at: Date.now() + 2 });
+    await until("the focused chip left the row", () => !ids().includes(pushedOut) && now() === box);
+    // The same in History: a row that goes to another day, and one the agent filter drops.
+    await press("history for the focus", q(".history-toggle"), () => q(".hist input") === now() && all(".hist .row").length === 30);
+    const open = (id) => q('.hist [data-chat="' + id + '"] .open');
+    open("c5").focus();
+    window.changeRow("c5", { running: true, updated_at: Date.now() + 3 });
+    await until("the row moved to today", () => all(".hist .row")[0].dataset.chat === "c5" && now() === open("c5"));
+    await press("filter for the focus", all(".hist .filters button")[1], () => all(".hist .row").length < 30);
+    const kept = all(".hist .row")[0].dataset.chat;
+    open(kept).focus();
+    window.changeRow(kept, { agent: "codex" });
+    await until("the filtered row left", () => !open(kept) && now() === q(".hist input"));
+    document.removeEventListener("focusout", onDrop);
+    if (dropped) throw Error("the focus was dropped " + dropped + " times while the lists changed");
+    await wait(140);
+    key("Escape");
+    await until("closed after the focus checks", () => !q(".hist") && now() === box);
     // Settings covers the whole dock: nothing of the chat chrome may show through its tab bar.
     emit("open-settings");
     await until("settings", () => q(".settings"));

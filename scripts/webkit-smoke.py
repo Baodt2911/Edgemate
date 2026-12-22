@@ -168,16 +168,16 @@ def main():
             xtest.fake_input(x, X.KeyRelease, v)
             xtest.fake_input(x, X.KeyRelease, ctrl)
             x.sync()
-        if title.startswith(("KEY Escape ", "KEY Tab ", "KEY Return ", "KEY ctrl+Return ")):
+        if title.startswith(("KEY Escape ", "KEY Tab ", "KEY Return ", "KEY ctrl+Return ", "KEY shift+Tab ")):
             name = title.split()[1]
-            ctrl = name.startswith("ctrl+")
-            code = x.keysym_to_keycode(XK.string_to_keysym(name.removeprefix("ctrl+")))
-            if ctrl:
-                xtest.fake_input(x, X.KeyPress, x.keysym_to_keycode(XK.XK_Control_L))
+            held = XK.XK_Control_L if name.startswith("ctrl+") else XK.XK_Shift_L if name.startswith("shift+") else None
+            code = x.keysym_to_keycode(XK.string_to_keysym(name.split("+")[-1]))
+            if held:
+                xtest.fake_input(x, X.KeyPress, x.keysym_to_keycode(held))
             xtest.fake_input(x, X.KeyPress, code)
             xtest.fake_input(x, X.KeyRelease, code)
-            if ctrl:
-                xtest.fake_input(x, X.KeyRelease, x.keysym_to_keycode(XK.XK_Control_L))
+            if held:
+                xtest.fake_input(x, X.KeyRelease, x.keysym_to_keycode(held))
             x.sync()
         if title.startswith("TYPE "):
             for char in title.split()[1]:

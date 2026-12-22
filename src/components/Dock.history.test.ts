@@ -380,6 +380,63 @@ describe("the recent row and the search are apart", () => {
   });
 });
 
+describe("the focus when a list changes under it", () => {
+  const nine = () => Array.from({ length: 9 }, (_, i) => chat("n" + i, { updated_at: Date.now() - 60_000 * (i + 1) }));
+  const focused = () => document.activeElement?.closest<HTMLElement>("[data-chat]")?.dataset.chat;
+  /** The focus never falls to the body, not even for a moment. */
+  const watch = () => { const lost: string[] = []; const f = (e: FocusEvent) => { if (!e.relatedTarget) lost.push((e.target as HTMLElement).className); }; document.addEventListener("focusout", f); return () => { document.removeEventListener("focusout", f); return lost; }; };
+  it("a chip that moves keeps it, one that leaves the row hands it to the editor", async () => {
+    fake.list = nine();
+    await launch();
+    chips()[7].focus();
+    const lost = watch();
+    handlers.updated(chat("n7", { updated_at: Date.now(), running: true }));
+    await settle();
+    expect(chips()[0].textContent).toContain("chat n7");
+    expect(document.activeElement).toBe(chips()[0]);
+    chips()[7].focus();
+    handlers.updated(chat("n8", { updated_at: Date.now() + 1 })); // the ninth chat comes first
+    await settle();
+    expect(document.activeElement).toBe(box());
+    expect(lost()).toEqual([]);
+  });
+  it("a change that moves nothing leaves it where it is", async () => {
+    fake.list = nine();
+    await launch();
+    chips()[3].focus();
+    let left = 0;
+    chips()[3].addEventListener("blur", () => left++);
+    handlers.updated(chat("n3", { updated_at: (fake.list[3] as { updated_at: number }).updated_at, running: true }));
+    await settle();
+    expect(chips()[3].querySelector(".agdot.run")).not.toBeNull();
+    expect([left, document.activeElement === chips()[3]]).toEqual([0, true]);
+    box().focus();
+    handlers.updated(chat("n8", { updated_at: Date.now() }));
+    await settle();
+    expect(document.activeElement).toBe(box()); // someone else's focus
+  });
+  it("a row of History keeps it from one day to another, and gives it to the search when filtered out", async () => {
+    const old = Date.now() - 3 * 86400_000;
+    fake.list = [chat("a", { agent: "claude" }), chat("b", { agent: "claude", updated_at: old }), chat("d", { agent: "claude", updated_at: old - 1 })];
+    await launch();
+    await openHistory();
+    const control = (id: string, sel: string) => document.querySelector<HTMLElement>(`.hist [data-chat="${id}"] ${sel}`)!;
+    control("b", ".del").focus();
+    const lost = watch();
+    handlers.updated(chat("b", { agent: "claude", updated_at: Date.now() }));
+    await settle();
+    expect(focused()).toBe("b");
+    expect(document.activeElement).toBe(control("b", ".del"));
+    [...document.querySelectorAll<HTMLElement>(".hist .filters button")][1].click();
+    await settle();
+    control("d", ".open").focus();
+    handlers.updated(chat("d", { agent: "codex", updated_at: old - 1 }));
+    await settle();
+    expect(document.activeElement).toBe(document.querySelector(".hist input"));
+    expect(lost()).toEqual([]);
+  });
+});
+
 describe("list entries that arrive late", () => {
   it("an older entry never replaces a newer one, in an event or in a list read before it", async () => {
     fake.list = [chat("a", { rev: 1 })];
