@@ -40,6 +40,36 @@ struct Rec {
     /// A message sent into the turn is shown at that place.
     units: i64,
     calls: std::collections::HashSet<String>,
+    said: Said,
+}
+
+/// What the agent said since its last tool call (its conclusion, not the steps on the way), for
+/// the desktop notification. Only the beginning is kept.
+#[derive(Default)]
+struct Said {
+    text: String,
+    /// A tool ran since: the next words start anew.
+    stale: bool,
+}
+
+impl Said {
+    /// Bytes kept: far more than a notification shows, whatever Markdown takes away.
+    const MAX: usize = 4096;
+
+    fn add(&mut self, text: &str) {
+        if self.stale {
+            if text.trim().is_empty() {
+                return; // the gap between two blocks: nothing is said yet
+            }
+            self.text.clear();
+            self.stale = false;
+        }
+        let mut room = Self::MAX.saturating_sub(self.text.len()).min(text.len());
+        while !text.is_char_boundary(room) {
+            room -= 1;
+        }
+        self.text.push_str(&text[..room]);
+    }
 }
 
 /// One write of a chat's history. A chat's writes land in the order they were made: one that
@@ -135,6 +165,11 @@ impl Recorder {
         self.turns.lock().unwrap().contains_key(conv)
     }
 
+    /// What the open turn's agent said last (None: no turn is open).
+    pub fn said(&self, conv: &str) -> Option<String> {
+        self.turns.lock().unwrap().get(conv).map(|r| r.said.text.clone())
+    }
+
     /// The agent started a turn by itself: a new answer (no question) by `agent`, marked by a
     /// notice, recorded like any turn from here. None when the chat is not in the history.
     pub fn begin_auto_turn(&self, conv: &str, agent: AgentKind, now: i64) -> Option<i64> {
@@ -146,7 +181,7 @@ impl Recorder {
         // meanwhile (the choice's model and level then belong to that other agent).
         let by = if choice.agent == agent { choice } else { ConvChoice { agent, model: None, effort: None } };
         let seq = self.history.begin_answer(conv, &by, now).ok()?;
-        self.turns.lock().unwrap().insert(conv.to_string(), Rec { seq, agent, slash: false, accepted: true, native: None, lost: false, buf: String::new(), last: Instant::now(), units: 0, calls: Default::default() });
+        self.turns.lock().unwrap().insert(conv.to_string(), Rec { seq, agent, slash: false, accepted: true, native: None, lost: false, buf: String::new(), last: Instant::now(), units: 0, calls: Default::default(), said: Said::default() });
         self.notice(conv, "background_turn", now, Some(seq));
         Some(seq)
     }
@@ -167,7 +202,7 @@ impl Recorder {
 
     pub fn begin_turn(&self, conv: &str, answer: i64, agent: AgentKind, slash: bool, native: Option<String>) {
         self.clear_compacted(conv, agent);
-        self.turns.lock().unwrap().insert(conv.to_string(), Rec { seq: answer, agent, slash, accepted: false, native, lost: false, buf: String::new(), last: Instant::now(), units: 0, calls: Default::default() });
+        self.turns.lock().unwrap().insert(conv.to_string(), Rec { seq: answer, agent, slash, accepted: false, native, lost: false, buf: String::new(), last: Instant::now(), units: 0, calls: Default::default(), said: Said::default() });
     }
 
     /// The compaction mark lasts until the next turn begins; the dock is told when it clears.
@@ -603,6 +638,7 @@ impl Recorder {
             AgentEvent::TextDelta { text, .. } => {
                 let r = turns.get_mut(&conv)?;
                 r.buf.push_str(text);
+                r.said.add(text);
                 r.units += text.encode_utf16().count() as i64;
                 if r.last.elapsed() >= FLUSH_EVERY {
                     self.flush(&conv, r);
@@ -612,6 +648,7 @@ impl Recorder {
             AgentEvent::Tool { call_id, kind, title, .. } => {
                 let r = turns.get_mut(&conv)?;
                 r.calls.insert(call_id.clone());
+                r.said.stale = true;
                 let op = Op::Tool { seq: r.seq, call_id: call_id.clone(), kind: *kind, title: title.clone() };
                 drop(turns);
                 self.submit(&conv, op);
@@ -766,6 +803,30 @@ mod tests {
         assert_eq!(c.messages[1].text, "partial answer");
         assert_eq!(c.messages[1].status, MsgStatus::Interrupted);
         assert!(!c.running);
+    }
+
+    #[test]
+    fn what_was_said_last_is_known_until_the_turn_ends() {
+        let mut s = Said::default();
+        s.add("Let me look.");
+        s.stale = true;
+        s.add("\n\n");
+        assert_eq!(s.text, "Let me look.", "a gap says nothing");
+        s.add("Fixed");
+        s.add(" it.");
+        assert_eq!(s.text, "Fixed it.");
+        s.add(&"ề".repeat(3000));
+        assert!(s.text.len() <= Said::MAX && s.text.ends_with('ề'));
+
+        // A real turn: the words after its last tool call, until its end.
+        let h = hist();
+        let r = rec(&h);
+        assert_eq!(r.said("c"), None, "no turn");
+        let tool = AgentEvent::Tool { conv_id: "c".into(), call_id: "t".into(), kind: crate::agent::ToolKind::Command, title: "ls".into() };
+        send(&h, &r, AgentKind::Codex, "q", &[delta("Looking."), tool, delta("All good.")]);
+        assert_eq!(r.said("c").as_deref(), Some("All good."));
+        r.on_event(&ev("end"), 3);
+        assert_eq!(r.said("c"), None, "ended");
     }
 
     #[test]

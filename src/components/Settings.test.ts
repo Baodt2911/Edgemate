@@ -21,7 +21,7 @@ const { default: Settings } = await import("./Settings.svelte");
 
 const cfg = (o: Partial<AppConfig> = {}): AppConfig => ({
   hotkey_toggle: "Ctrl+Alt+A", dock_width: 420, language: "vi", default_agent: "agy", default_cwd: "/home/u", last_agent: "claude",
-  choices: {}, hotkey_new_chat: "Ctrl+N", hotkey_model: "Ctrl+Shift+M", glass_opacity: 100, show_quota: true, autostart: false, auto_update_check: true, mac_push_windows: true,
+  choices: {}, hotkey_new_chat: "Ctrl+N", hotkey_model: "Ctrl+Shift+M", glass_opacity: 100, show_quota: true, autostart: false, auto_update_check: true, notifications: true, mac_push_windows: true,
   permissions: { claude: "full", codex: "full", agy: "full" }, ...o,
 });
 const prov = (agent: ProviderStatus["agent"], o: Partial<ProviderStatus> = {}): ProviderStatus => ({ agent, auth_status: "signed_in", version: "1.2.3", plan: null, login: "idle", ...o });
@@ -126,6 +126,15 @@ describe("Settings general tab", () => {
     change(sw, false);
     await flush();
     expect(api.setConfig).toHaveBeenCalledWith({ auto_update_check: false });
+  });
+  it("the_notifications_switch_saves", async () => {
+    render();
+    const sw = q<HTMLInputElement>("input.notifications");
+    expect(sw.getAttribute("role")).toBe("switch");
+    expect(sw.checked).toBe(true);
+    change(sw, false);
+    await flush();
+    expect(api.setConfig).toHaveBeenCalledWith({ notifications: false });
   });
   describe("macos_push_windows", () => {
     const asMac = () => vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15");

@@ -4,7 +4,7 @@
   const keys = { toggle: "Ctrl+Alt+A", new_chat: "Ctrl+N", model: "Ctrl+Shift+M" };
   const config = {
     language: window.testLang ?? "vi", default_agent: window.focusCase === "install" ? "agy" : "codex", last_agent: window.focusCase === "install" ? "agy" : "codex", default_cwd: "/mock",
-    dock_width: 420, choices: {}, show_quota: true, glass_opacity: 100, autostart: false, auto_update_check: true, mac_push_windows: true, permissions: { claude: "full", codex: "full", agy: "full" },
+    dock_width: 420, choices: {}, show_quota: true, glass_opacity: 100, autostart: false, auto_update_check: true, notifications: true, mac_push_windows: true, permissions: { claude: "full", codex: "full", agy: "full" },
     hotkey_toggle: keys.toggle, hotkey_new_chat: keys.new_chat, hotkey_model: keys.model,
   };
   // `install`: Antigravity is not installed (its install page is a long URL), Claude needs a manual sign-in, Codex works.
@@ -156,7 +156,7 @@
 
   async function settings() {
     emit("open-settings");
-    await until("General controls", () => q(".dwidth") && all(".swtrack").length === 3 && q(".checknow"));
+    await until("General controls", () => q(".dwidth") && all(".swtrack").length === 4 && q(".checknow"));
     { const b = q(".checknow").getBoundingClientRect();
       if (b.height > 34 || b.right > innerWidth + 1) throw Error("Check now wraps or overflows"); }
     const toggle = q(".showquota");

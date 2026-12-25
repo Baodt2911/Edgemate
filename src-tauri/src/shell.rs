@@ -137,7 +137,23 @@ pub fn toggle_dock(app: &AppHandle) {
     }
 }
 
+/// The dock is shown (kept here so that any thread can ask without waiting for the main one).
+static ON_SCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn on_screen() -> bool {
+    ON_SCREEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub fn show(app: &AppHandle) {
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        show_now(&h);
+        crate::notify::seen(&h);
+    });
+}
+
+/// `show` for a chat that is opened next: the one still open is not seen.
+pub fn show_for_another_chat(app: &AppHandle) {
     let h = app.clone();
     let _ = app.run_on_main_thread(move || show_now(&h));
 }
@@ -147,6 +163,7 @@ fn show_now(app: &AppHandle) {
     let saved = app.state::<crate::AppState>().config.lock().unwrap().dock_width;
     let width = crate::dock::width_on_show(&crate::dock::COLLAPSED, saved);
     let _ = crate::dock::platform().show(app, &win, width);
+    ON_SCREEN.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = app.emit("dock-shown", ());
 }
 
@@ -158,6 +175,7 @@ pub fn hide(app: &AppHandle) {
 fn hide_now(app: &AppHandle) {
     let Some(win) = app.get_webview_window(DOCK) else { return };
     crate::dock::platform().hide(app, &win);
+    ON_SCREEN.store(false, std::sync::atomic::Ordering::SeqCst);
     crate::dock::forget_collapsed(&crate::dock::COLLAPSED);
     // The page parks its content off to the side so the next show can slide it in.
     let _ = app.emit("dock-hidden", ());

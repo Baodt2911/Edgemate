@@ -937,6 +937,28 @@ window.auditFocus = async ({ q, all, until, click, dblclickAt, emit, calls, defe
         !q(".hist") && q(".ai")?.textContent.includes(old ? "Earlier answer" : "Hello") &&
         document.activeElement === box && box.value === (old ? "" : "Draft"));
     }
+    // A clicked notification: Settings goes with the focus inside it, and the chat is there.
+    emit("open-settings");
+    await until("settings", () => q(".settings"));
+    q(".sw.notifications").focus();
+    emit("open-chat", "old");
+    await until("the notification's chat", () => !q(".settings") && q(".ai")?.textContent.includes("Earlier answer") && document.activeElement === box);
+    await press("history over the chat", q(".history-toggle"), () => q(".hist input") === document.activeElement);
+    emit("open-chat", "old");
+    await until("history gone, same chat", () => !q(".hist") && document.activeElement === box);
+    // Over the collapsed rail, which holds the focus: the dock is shown whole, then the chat.
+    const whole = innerWidth;
+    await press("collapse", q(".collapse-toggle"), () => innerWidth === 52 && q(".rail"));
+    q(".rail").focus();
+    let lost = false;
+    const watch = () => { if (document.activeElement === document.body) lost = true; };
+    const seenFocus = setInterval(watch, 1);
+    await window.__TAURI_INTERNALS__.invoke("set_dock_collapsed", { collapsed: false });
+    emit("dock-shown");
+    emit("open-chat", "old");
+    await until("the chat over the rail", () => innerWidth === whole && !q(".rail") && document.activeElement === box);
+    clearInterval(seenFocus);
+    if (lost) throw Error("the focus was dropped when the rail went away");
   }
   if (!target || target === "tab") {
     for (let i = 0; i < 6; i++) {

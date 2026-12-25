@@ -199,20 +199,28 @@ function copyIcon(): SVGSVGElement {
   return svg;
 }
 
+/** A hidden dock draws no frames: what waits for one is then handed over after this long (ms). */
+const NO_FRAME = 250;
+
 /** Queue items and hand them to `apply` together, at most once per animation frame. */
 export function createFrameBatcher<T>(apply: (items: T[]) => void): (item: T) => void {
   let queue: T[] = [];
   let scheduled = false;
-  const frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (cb: () => void) => setTimeout(cb, 16);
+  const frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (cb: () => void) => window.setTimeout(cb, 16);
+  const drop = typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : clearTimeout;
   return (item: T) => {
     queue.push(item);
     if (scheduled) return;
     scheduled = true;
-    frame(() => {
+    const hand = () => {
+      clearTimeout(timer);
+      drop(drawn);
       scheduled = false;
       const items = queue;
       queue = [];
       apply(items);
-    });
+    };
+    const timer = setTimeout(hand, NO_FRAME);
+    const drawn = frame(hand);
   };
 }

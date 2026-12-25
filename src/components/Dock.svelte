@@ -557,7 +557,13 @@
     clearDocumentCaret();
     loadBounds();
     nowSec = Math.floor(Date.now() / 1000);
-    if (shownAgain) { collapsed = false; railShown = false; railReady = false; }
+    if (shownAgain) {
+      collapsed = false;
+      railReady = false;
+      // Shown while it was the rail (a clicked notification): the editor takes the keyboard before
+      // the rail, which may hold it, goes away.
+      if (railShown) void tick().then(() => { composer?.focus(); railShown = false; });
+    }
     const focus = () => (railShown ? dockEl?.querySelector<HTMLElement>(".rail")?.focus() : composer?.focus());
     const reveal = () => {
       slideIn();
@@ -649,6 +655,19 @@
     for (const a of ["agy", "codex", "claude"] as const) loadCatalog(a);
     // (config arrives asynchronously; the default folder is resolved in Rust when none is given)
     un.push(api.onOpenSettings(() => openSettings()));
+    un.push(api.onOpenChat((id) => {
+      // What covers the chat goes first, as when the user closes it (the focus leaves it before).
+      if (lightbox) closeLightbox();
+      if (ringOpen) closeRing();
+      if (pickerOpen) closePicker();
+      if (menuOpen) restore(".menu");
+      closePopovers(null);
+      logoutAsk = null;
+      if (settingsOpen) closeSettings();
+      // The answers on screen are about to be replaced.
+      if (id !== chat.convId && chatEl?.contains(document.activeElement)) editor()?.focus({ preventScroll: true });
+      void openConv(id);
+    }));
     api.defaultHotkeys?.()?.then((d) => { if (d) defHotkeys = d; }).catch(() => {});
     const asked = api.glassMode?.();
     if (asked) asked.then((m) => { if (m) glassKind = m; modeKnown(m || "image"); }).catch(() => modeKnown("image"));
@@ -1057,7 +1076,7 @@
   async function openConv(id: string, restoring?: number) {
     closeHistory();
     const my = ++openSeq; // also cancels an open still loading
-    if (id === chat.convId) return;
+    if (id === chat.convId) { opening = null; return; }
     opening = id;
     const [c] = await sendings.read(() => Promise.all([readConv(id), readDraft(id)]));
     if (my === openSeq) opening = null;

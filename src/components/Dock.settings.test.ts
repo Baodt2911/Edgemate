@@ -60,6 +60,7 @@ vi.mock("#lib/api", async () => {
     onWallpaperChanged: listen("wall"),
     onAgentEvent: listen("agent"),
     onOpenSettings: listen("settings"),
+    onOpenChat: listen("openChat"),
     onHotkeyError: listen("hotkey"),
     onQuitBlocked: listen("quitBlocked"),
     onFilesDropping: listen("dropping"),
