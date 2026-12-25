@@ -219,6 +219,12 @@
           <span class="swtrack" aria-hidden="true"></span>
         </span>
       </label>
+      <label class="srow srow-toggle"><span>{t("setNotifications", lang)}</span>
+        <span class="swctl">
+          <input type="checkbox" role="switch" class="sw notifications" checked={cfg.notifications} onchange={(e) => { const sw = e.currentTarget; patch({ notifications: sw.checked }, () => { sw.checked = cfg.notifications; }); }} />
+          <span class="swtrack" aria-hidden="true"></span>
+        </span>
+      </label>
       <label class="srow srow-toggle"><span>{t("setAutostart", lang)}</span>
         <span class="swctl">
           <input type="checkbox" role="switch" class="sw autostart" checked={autostart} onchange={(e) => toggleAutostart(e.currentTarget.checked)} />

@@ -19,6 +19,8 @@ export interface AppConfig {
   permissions: Record<AgentKind, PermissionMode>;
   /** Look for a newer release on GitHub at start and once a day. */
   auto_update_check: boolean;
+  /** Tell the user on the desktop when an answer ends, or a request waits, in a chat they are not looking at. */
+  notifications: boolean;
   /** macOS: move other windows out of the dock's strip while it shows. */
   mac_push_windows: boolean;
 }
@@ -30,6 +32,7 @@ export interface ConfigPatch {
   glass_opacity?: number;
   show_quota?: boolean;
   auto_update_check?: boolean;
+  notifications?: boolean;
   mac_push_windows?: boolean;
 }
 
@@ -114,6 +117,8 @@ export const onAgentEvent = (f: (ev: import("./chatStore").AgentEvent) => void):
 export const onWallpaperChanged = (f: () => void): Promise<UnlistenFn> => listen("wallpaper-changed", () => f());
 export const onDockHidden = (f: () => void): Promise<UnlistenFn> => listen("dock-hidden", () => f());
 export const onDockShown = (f: () => void): Promise<UnlistenFn> => listen("dock-shown", () => f());
+/** A desktop notification was clicked: show its chat (the dock is coming up). */
+export const onOpenChat = (f: (id: string) => void): Promise<UnlistenFn> => listen<string>("open-chat", (e) => f(e.payload));
 export const onOpenSettings = (f: () => void): Promise<UnlistenFn> => listen("open-settings", () => f());
 // `null` means the problem is gone (a new hotkey was registered).
 export const onHotkeyError = (f: (message: string | null) => void): Promise<UnlistenFn> =>

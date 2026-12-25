@@ -121,6 +121,7 @@ vi.mock("#lib/api", async () => {
     onWallpaperChanged: listen("wall"),
     onAgentEvent: listen("agent"),
     onOpenSettings: listen("settings"),
+    onOpenChat: listen("openChat"),
     onConfigUpdated: listen("config"),
     dockBounds: () => Promise.resolve({ min_width: 320, max_width: 960 }),
     setDockWidth: (w: number, c: boolean) => { (globalThis as { __dw?: (w: number, c: boolean) => void }).__dw?.(w, c); return Promise.resolve(w); },
@@ -245,6 +246,28 @@ describe("history panel", () => {
     (rows()[0].querySelector(".open") as HTMLElement).click();
     await settle();
     expect(box().value).toBe("draft for old");
+  });
+
+  it("a clicked notification shows its chat, whatever covered it", async () => {
+    await launch();
+    type("a draft");
+    handlers.settings(undefined);
+    await settle();
+    expect(document.querySelector(".settings")).not.toBeNull();
+    handlers.openChat("c-old");
+    await settle();
+    expect(document.querySelector(".settings")).toBeNull();
+    expect(document.body.textContent).toContain("old answer");
+    expect(fake.openConversation).toHaveBeenLastCalledWith("c-old");
+    expect(document.activeElement).toBe(box());
+    // Again for the chat already shown: only what covers it goes.
+    await openHistory();
+    fake.loadConversation.mockClear();
+    handlers.openChat("c-old");
+    await settle();
+    expect(document.querySelector(".hist")).toBeNull();
+    expect(fake.loadConversation).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("old answer");
   });
 
   it("moves focus before removing history and preserves the draft selection", async () => {
@@ -2202,6 +2225,23 @@ describe("message queue", () => {
     expect(fake.sendPrompt).toHaveBeenCalledTimes(2);
     expect(fake.sendPrompt.mock.calls[1][2]).toBe("second");
     expect(queued()).toEqual([]);
+  });
+  it("a hidden dock, which draws no frames, still sends the next queued message", async () => {
+    await running();
+    type("second");
+    enter();
+    await settle();
+    handlers.hidden(undefined);
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    try {
+      handlers.agent({ type: "turn_end", conv_id: conv(), stop_reason: "end_turn" });
+      await wait(300);
+      await settle();
+      expect(fake.sendPrompt).toHaveBeenCalledTimes(2);
+      expect(fake.sendPrompt.mock.calls[1][2]).toBe("second");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
   it("a Stop or an error pauses the queue and keeps its messages", async () => {
     await running();

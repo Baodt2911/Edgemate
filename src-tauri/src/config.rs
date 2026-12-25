@@ -116,6 +116,8 @@ pub struct AppConfig {
     pub permissions: Permissions,
     /// Look for a newer Edgemate release on GitHub at start and once a day.
     pub auto_update_check: bool,
+    /// Tell the user on the desktop when an answer ends, or a request waits, in a chat they are not looking at.
+    pub notifications: bool,
     /// macOS: move other windows out of the dock's strip while it shows (needs Accessibility).
     pub mac_push_windows: bool,
 }
@@ -163,6 +165,7 @@ impl Default for AppConfig {
             autostart: false,
             permissions: Permissions::default(),
             auto_update_check: true,
+            notifications: true,
             mac_push_windows: true,
         }
     }
@@ -177,6 +180,7 @@ pub struct ConfigPatch {
     pub glass_opacity: Option<u8>,
     pub show_quota: Option<bool>,
     pub auto_update_check: Option<bool>,
+    pub notifications: Option<bool>,
     pub mac_push_windows: Option<bool>,
 }
 
@@ -188,6 +192,7 @@ pub fn apply_patch(current: &AppConfig, p: ConfigPatch) -> AppConfig {
     if let Some(v) = p.glass_opacity { c.glass_opacity = v.min(100); }
     if let Some(v) = p.show_quota { c.show_quota = v; }
     if let Some(v) = p.auto_update_check { c.auto_update_check = v; }
+    if let Some(v) = p.notifications { c.notifications = v; }
     if let Some(v) = p.mac_push_windows { c.mac_push_windows = v; }
     c
 }
@@ -355,6 +360,14 @@ mod tests {
         let c: AppConfig = serde_json::from_str(r#"{"show_quota":false}"#).unwrap();
         assert!(c.auto_update_check);
         assert!(!c.show_quota);
+    }
+
+    #[test]
+    fn notifications_are_on_until_the_user_turns_them_off() {
+        let old: AppConfig = serde_json::from_str(r#"{"show_quota":false}"#).unwrap();
+        assert!(old.notifications, "a config written before the setting");
+        let n = apply_patch(&old, ConfigPatch { notifications: Some(false), ..Default::default() });
+        assert_eq!(AppConfig { notifications: true, ..n }, old);
     }
 
     #[test]

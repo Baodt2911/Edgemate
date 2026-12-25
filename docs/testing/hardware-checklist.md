@@ -44,6 +44,7 @@ Record per run: OS version, runtime version, whether the accessibility tool was 
 - [ ] Folder picker appears in front of the dock and returns cleanly.
 - [ ] The dock window has no title bar or border, is transparent where the glass shows, and is not resizable by the OS frame.
 - [ ] After the maintainer creates the repo: CI green on all three OSes; run Release via `workflow_dispatch` and confirm six packages in the artifacts; only then a real tag (`v<version>`); the draft has six packages and `SHA256SUMS.txt`.
+- [ ] Installed build, dock hidden, an answer ends: a notification shows Edgemate's logo, the title "Edgemate" and the start of the answer once; a click brings the dock up with that chat. Repeat with 3 chats ending together. Record what a click does once the toast has moved to the notification center.
 
 ## macOS
 
@@ -66,3 +67,4 @@ Record per run: OS version, runtime version, whether the accessibility tool was 
 - [ ] Intel `.dmg`: ad-hoc signed app opens after download (Open Anyway flow).
 - [ ] The dock window has no title bar or border, is transparent where the glass shows, and is not resizable by the OS frame.
 - [ ] After the maintainer creates the repo: CI green on all three OSes; run Release via `workflow_dispatch` and confirm six packages in the artifacts; only then a real tag (`v<version>`); the draft has six packages and `SHA256SUMS.txt`.
+- [ ] Installed build, dock hidden, an answer ends: a notification shows Edgemate's logo, the title "Edgemate" and the start of the answer once; a click brings the dock up with that chat. Repeat with 3 chats ending together. The first one asks for permission: test both answers. With another chat open and Edgemate the active application the banner still shows. Opening the chat removes its notification.

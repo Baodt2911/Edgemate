@@ -41,6 +41,7 @@ Edgemate is **not** a coding IDE or a replacement for your workspace. It is a li
 - **Switch agents mid-chat.** If one agent hits its quota or gets stuck, hand the thread to another — earlier turns go with it.
 - **Your own CLIs, your own accounts.** Edgemate drives the official CLIs already installed and signed in on your machine. No proxy server, no API key to paste, and no telemetry.
 - **See your limits at a glance.** Live rings show context usage and remaining quota for each agent.
+- **Desktop notifications.** When an answer ends or an agent needs your permission while you look elsewhere, a notification shows the text; click it to open that chat.
 - **Local history.** Every chat stays on your machine, grouped by day, ready to reopen and continue.
 - **Screenshots & slash commands.** Paste or drop images straight into a message; type `/` for dock commands and each agent's own commands.
 

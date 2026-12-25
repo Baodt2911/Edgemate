@@ -1,4 +1,4 @@
-import { describe, expect, it, test } from "vitest";
+import { vi, describe, expect, it, test } from "vitest";
 import { createFrameBatcher, cutPoint, renderMarkdown } from "./markdown";
 
 const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
@@ -33,6 +33,30 @@ test("frame batcher applies all queued items once per frame", async () => {
   expect(calls.length).toBe(1);
   expect(calls[0].length).toBe(1000);
   expect(calls[0][999]).toBe(999);
+});
+
+test("a hidden page, which gets no frames, still hands over what waits, once, and leaves no frame behind", () => {
+  vi.useFakeTimers();
+  const frames = new Map<number, () => void>();
+  let last = 0;
+  vi.stubGlobal("requestAnimationFrame", (f: () => void) => { frames.set(++last, f); return last; });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  try {
+    const calls: number[][] = [];
+    const push = createFrameBatcher<number>((items) => calls.push(items));
+    push(1);
+    push(2);
+    vi.advanceTimersByTime(250);
+    expect(calls).toEqual([[1, 2]]);
+    expect(frames.size).toBe(0);
+    push(3);
+    [...frames.values()][0]();
+    vi.advanceTimersByTime(1000);
+    expect(calls).toEqual([[1, 2], [3]]);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });
 
 test("code blocks are never inside a link", () => {

@@ -632,6 +632,7 @@ pub fn refresh_running(app: &AppHandle) {
 /// notices to show).
 pub fn observer(app: AppHandle, recorder: Arc<Recorder>) -> crate::agent::manager::Observer {
     Arc::new(move |ev: &AgentEvent| {
+        crate::notify::on_event(&app, &recorder, ev);
         if let Some(s) = recorder.on_event(ev, now_ms()) {
             tell_entry(&app, s);
         }
@@ -677,7 +678,7 @@ async fn open_auto_turn(mgr: &SessionManager, recorder: &Recorder, conv: &str, a
 }
 
 /// One event that came while no turn of the manager's ran (see `telemetry_sink`).
-async fn on_idle(app: &AppHandle, recorder: &Recorder, dropped: &mut HashSet<String>, agent: AgentKind, ev: AgentEvent) {
+async fn on_idle(app: &AppHandle, recorder: &Arc<Recorder>, dropped: &mut HashSet<String>, agent: AgentKind, ev: AgentEvent) {
     let conv = match &ev {
         AgentEvent::AutoTurn { conv_id, .. } | AgentEvent::TurnEnd { conv_id, .. } | AgentEvent::Error { conv_id, .. } | AgentEvent::TextDelta { conv_id, .. } => conv_id.clone(),
         _ => String::new(),
@@ -694,8 +695,11 @@ async fn on_idle(app: &AppHandle, recorder: &Recorder, dropped: &mut HashSet<Str
             dropped.remove(&conv);
         }
         return;
-    } else if let Some(s) = recorder.on_event(&ev, now_ms()) {
-        tell_entry(&app, s);
+    } else {
+        crate::notify::on_event(app, recorder, &ev);
+        if let Some(s) = recorder.on_event(&ev, now_ms()) {
+            tell_entry(app, s);
+        }
     }
     // A turn the agent started by itself ended (or its CLI died): what still waits is answered.
     if matches!(ev, AgentEvent::TurnEnd { .. } | AgentEvent::Error { .. }) && !conv.is_empty() {
@@ -1126,6 +1130,7 @@ pub fn open_conversation(app: AppHandle, hist: State<Hist>, id: Option<String>) 
     if let Some(s) = hist.recorder.open_conv(id) {
         tell_entry(&app, s);
     }
+    crate::notify::seen(&app);
 }
 
 /// The skills of a send, checked at the trust boundary: each must be one the agent's catalog
@@ -1247,6 +1252,7 @@ pub async fn delete_conversation(app: AppHandle, id: String) -> Result<(), Strin
     // Forgotten and announced while the chat is still blocked (a send reusing the id comes after).
     let r = delete_now(&mgr, &history, &files, &dir, &id, |id| {
         recorder.forget(id);
+        crate::notify::withdraw(&app, id);
         if let Ok(mut r) = app.state::<crate::recovery::Shared>().lock() { r.forget(id); }
         let _ = app.emit("conversation-deleted", serde_json::json!({ "id": id, "rev": gone.stamp() }));
     })
@@ -1267,6 +1273,7 @@ pub async fn delete_all_conversations(app: AppHandle) -> Result<(), String> {
     let gone = history.clone();
     let (_, failed, partial) = delete_many(&mgr, &history, &files, &dir, &ids, |id| {
         recorder.forget(id);
+        crate::notify::withdraw(&app, id);
         if let Ok(mut r) = app.state::<crate::recovery::Shared>().lock() { r.forget(id); }
         let _ = app.emit("conversation-deleted", serde_json::json!({ "id": id, "rev": gone.stamp() }));
     })

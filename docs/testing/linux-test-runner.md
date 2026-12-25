@@ -66,7 +66,7 @@ Run `npm run build` to update the test UI. The standalone test `npm run test:foc
 | `history`, `outside` | Empty History, closed with Esc or by clicking outside |
 | `saved`, `saved-outside` | History with the current conversation, closed with Esc or by clicking outside |
 | `row` | Click the row of the current conversation again |
-| `switch-chat` | Switch back and forth 10 times between two conversations, checking content, focus and draft |
+| `switch-chat` | Switch back and forth 10 times between two conversations, checking content, focus and draft; then a clicked notification (`open-chat`) opens its chat over Settings and over History, with the focus on the editor |
 | `preview` | Open an old conversation, paste a PNG with Ctrl+V in Xvfb, open the image, try Enter, close with Esc, the ✕ button and by clicking outside, then remove the image |
 | `tab` | Move across the buttons with Tab |
 | `menu` | Open Settings, Provider, refresh, record and cancel a shortcut |

@@ -87,6 +87,7 @@ vi.mock("#lib/api", async () => {
     onWallpaperChanged: listen("wall"),
     onAgentEvent: listen("agent"),
     onOpenSettings: listen("settings"),
+    onOpenChat: listen("openChat"),
     onConfigUpdated: listen("config"),
     dockBounds: () => Promise.resolve({ min_width: 320, max_width: 960 }),
     setDockWidth: (w: number, c: boolean) => { (globalThis as { __dw?: (w: number, c: boolean) => void }).__dw?.(w, c); return Promise.resolve(w); },

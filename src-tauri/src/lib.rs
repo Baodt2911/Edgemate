@@ -11,6 +11,7 @@ pub mod glass;
 pub mod handoff;
 pub mod local_file;
 pub mod history;
+pub mod notify;
 pub mod platform;
 pub mod private_dir;
 pub mod provider;
@@ -129,6 +130,7 @@ pub fn run() {
             glass::watch_wallpaper(app.handle());
             app.manage(recovery::Shared::default());
             app.manage(shell::HotkeyStatus::default());
+            app.manage(notify::Notifier::default());
             shell::setup_tray(app.handle(), &cfg)?;
             let _ = shell::register_hotkey(app.handle(), &cfg.hotkey_toggle);
             app.manage(attachments::Drops::default());

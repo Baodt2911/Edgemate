@@ -149,7 +149,12 @@ pub async fn set_dock_collapsed(app: AppHandle, collapsed: bool) -> Result<u32, 
     })
     .map_err(|e| e.to_string())?;
     match tokio::time::timeout(std::time::Duration::from_secs(3), rx).await {
-        Ok(Ok(outcome)) => outcome.map(|_| logical),
+        Ok(Ok(outcome)) => {
+            if !collapsed && outcome.is_ok() {
+                crate::notify::seen(&app);
+            }
+            outcome.map(|_| logical)
+        }
         _ => Err("resize_timeout".into()),
     }
 }

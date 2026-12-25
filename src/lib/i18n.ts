@@ -254,6 +254,7 @@ const MESSAGES = {
   glassNone: { vi: "Kính không khả dụng trên máy này", en: "Glass is not available on this machine" },
   setShowQuota: { vi: "Hiện quota", en: "Show quota" },
   setAutostart: { vi: "Mở cùng máy", en: "Start with the computer" },
+  setNotifications: { vi: "Thông báo khi trả lời xong", en: "Notify when an answer is ready" },
   setAutoUpdate: { vi: "Tự kiểm tra bản cập nhật", en: "Check for updates automatically" },
   setMacPush: { vi: "Đẩy cửa sổ khác sang khi hiện dock", en: "Move other windows aside when the dock shows" },
   macPushNeedsPermission: { vi: "Cần quyền Trợ năng (Accessibility) để làm việc này.", en: "Needs Accessibility permission." },
